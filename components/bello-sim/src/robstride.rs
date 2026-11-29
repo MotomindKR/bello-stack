@@ -23,7 +23,6 @@ struct Bus {
 pub struct RobstrideSimulation {
     pub simulation: Simulation,
     buses: BTreeMap<String, Bus>,
-    gains: [f64; 2],
     startup_positions: Option<Vec<f64>>,
 }
 
@@ -97,18 +96,8 @@ impl RobstrideSimulation {
         Ok(Self {
             simulation,
             buses,
-            gains: [1., 1.],
             startup_positions: None,
         })
-    }
-
-    pub fn set_gain_scales(&mut self, kp: f64, kd: f64) -> Result<()> {
-        ensure!(
-            [kp, kd].iter().all(|v| v.is_finite() && *v >= 0.),
-            "invalid motor gain scale"
-        );
-        self.gains = [kp, kd];
-        Ok(())
     }
 
     pub fn handle(&mut self, bus: &str, frame: Frame) -> Result<()> {
@@ -136,8 +125,6 @@ impl RobstrideSimulation {
                 all_commanded &= active.is_some();
                 let mut command = active.unwrap_or_default();
                 command.position -= binding.offset;
-                command.kp *= self.gains[0];
-                command.kd *= self.gains[1];
                 self.simulation
                     .set_impedance(binding.actuator, command, binding.torque_limit)?;
             }
@@ -255,19 +242,23 @@ mod tests {
             RobstrideSimulation::new(crate::tests::simulation(), vec![(config(), mapping)])
                 .unwrap();
         let params = MotorParams::for_model("RS_03", -1).unwrap();
+        let command = control_frame(
+            params,
+            ControlCommand {
+                motor_id: 1,
+                position: 0.6,
+                velocity: 1.,
+                kp: 12.,
+                kd: 2.,
+                ..Default::default()
+            },
+        );
+        let target = robstride_protocol::parse_control(&command, params).unwrap();
         for frame in [
             active_report_frame(0xfd, 1, true),
             param_write_u8_frame(0xfd, 1, 0x7005, 0),
             enable_frame(0xfd, 1),
-            control_frame(
-                params,
-                ControlCommand {
-                    motor_id: 1,
-                    position: 10.,
-                    kp: 100.,
-                    ..Default::default()
-                },
-            ),
+            command,
         ] {
             runtime.handle("vcan-test", frame).unwrap();
         }
@@ -278,6 +269,13 @@ mod tests {
         assert!((wire.torque - native.2).abs() < 0.01);
         assert_eq!(wire.mode_status, 2);
         assert!(native.2.abs() <= params.torque_max);
+
+        let (position, velocity, torque) = native;
+        let expected = target.kp * (target.position - 0.2 - position)
+            + target.kd * (target.velocity - velocity)
+            + target.torque;
+        assert!((torque - expected).abs() < 1e-9);
+
         runtime
             .handle("vcan-test", stop_frame(0xfd, 1, false))
             .unwrap();

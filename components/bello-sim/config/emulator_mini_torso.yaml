@@ -7,8 +7,6 @@ bus_interfaces:
 feedback_rate_hz: 100
 temperature_c: 25
 command_latency_seconds: 0.0
-motor_kp_scale: 1.0
-motor_kd_scale: 1.0
 imu:
   name: imu
   pty_link: /tmp/bello-sim/imu
