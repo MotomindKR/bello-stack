@@ -67,9 +67,7 @@ Read measured positions to observe motion. Each active hand reserves up to 50
 outgoing frames and 50 replies per second, or 1.5% of a 1 Mbit/s bus under the
 daemon's 150-bit frame budget. Hardwared polls positions and faults only.
 
-Run the [standalone commissioning tool](../components/bello-hand/) with
-`hand_mode: disabled` so only one process drives the hand. Physical control
-requires bench measurements of the installed hands' hold/stop behavior, arm
+Physical control requires bench measurements of the installed hands' hold/stop behavior, arm
 feedback age and stop latency. [Qualification checklist](https://github.com/MotomindKR/bello-stack/issues/73)
 
 ## Document structure

@@ -16,7 +16,6 @@ updates:
     directories:
       - /components/bello-hardware-api/bindings/python/api
       - /components/bello-hardware-api/bindings/python/client
-      - /components/bello-hand
     schedule:
       interval: weekly
     versioning-strategy: increase-if-necessary
