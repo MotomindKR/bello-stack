@@ -14,8 +14,8 @@ mod robot;
 mod state;
 
 pub use bello_hardware_api::{
-    CommandBehavior, CommandPolicyCheck, CommandResult, DeviceState, FaultResponse, GroupCause,
-    GroupState,
+    CommandBehavior, CommandPolicyCheck, CommandResult, DeviceState, FaultResponse,
+    GetHandStateResponse as HandState, GroupCause, GroupState, HandInfo, HandMode, HandSample,
 };
 pub use command::CommandReceipt;
 pub use control::{ControlOptions, ControlSession, ControlState};

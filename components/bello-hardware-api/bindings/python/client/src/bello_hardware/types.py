@@ -4,7 +4,7 @@ import math
 from dataclasses import dataclass
 from enum import Enum
 
-from bello_hardware_api.hardware_pb2 import DeviceState, GroupCause, GroupState
+from bello_hardware_api.hardware_pb2 import DeviceState, GroupCause, GroupState, HandMode
 
 
 class ControlState(Enum):
@@ -64,6 +64,32 @@ class SerialDevice:
     port: str
     baud_rate: int
     status: DeviceStatus | None
+
+
+@dataclass(frozen=True, slots=True)
+class HandInfo:
+    name: str
+    model: str
+    group: str
+    bus: str
+    can_id: int
+    palm_frame: str
+    axes: tuple[str, ...]
+    mode: HandMode
+
+
+@dataclass(frozen=True, slots=True)
+class HandSample:
+    values: bytes
+    received_monotonic_ns: int
+    stale: bool
+
+
+@dataclass(frozen=True, slots=True)
+class HandState:
+    positions: HandSample | None
+    faults: HandSample | None
+    captured_monotonic_ns: int
 
 
 @dataclass(frozen=True, slots=True)

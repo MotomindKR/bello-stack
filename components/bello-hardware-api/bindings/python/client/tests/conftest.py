@@ -98,6 +98,8 @@ class FakeHardware:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.inventory = valid_inventory_response()
+        self.hand_state = proto.GetHandStateResponse()
+        self.hand_commands: list[proto.SetHandPositionsRequest] = []
         self.inventory_failure: grpc.StatusCode | None = None
         self.state = proto.GROUP_STATE_IDLE
         self.token = "test-token"
@@ -131,6 +133,21 @@ class FakeHardware:
             if group.name == "leg":
                 group.state = self.state
         return snapshot
+
+    def GetHandState(
+        self, request: proto.GetHandStateRequest, context: Any
+    ) -> proto.GetHandStateResponse:
+        if request.name != "test_hand":
+            context.abort(grpc.StatusCode.NOT_FOUND, "unknown hand")
+        return self.hand_state
+
+    def SetHandPositions(
+        self, request: proto.SetHandPositionsRequest, context: Any
+    ) -> proto.SetHandPositionsResponse:
+        self.hand_commands.append(request)
+        if request.name != "test_hand":
+            context.abort(grpc.StatusCode.NOT_FOUND, "unknown hand")
+        return proto.SetHandPositionsResponse()
 
     def AcquireLease(self, request: Any, context: Any) -> proto.AcquireLeaseResponse:
         del context
@@ -340,6 +357,9 @@ def hardware_server() -> Iterator[RunningServer]:
     server = grpc.server(ThreadPoolExecutor(max_workers=8))
     service = FakeHardware()
     hardware_pb2_grpc.add_HardwareServiceServicer_to_server(  # type: ignore[no-untyped-call]
+        service, server
+    )
+    hardware_pb2_grpc.add_HandServiceServicer_to_server(  # type: ignore[no-untyped-call]
         service, server
     )
     port = server.add_insecure_port("127.0.0.1:0")
