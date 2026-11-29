@@ -139,10 +139,20 @@ hands:
         }
         if positions == 11 {
             drop(peer);
-            sleep(Duration::from_millis(350)).await;
             for side in ["left", "right"] {
-                let state = hands.get_hand_state(query(side)).await?.into_inner();
-                assert!(state.positions.unwrap().stale && state.faults.unwrap().stale);
+                timeout(Duration::from_secs(2), async {
+                    loop {
+                        let state = hands.get_hand_state(query(side)).await?.into_inner();
+                        if state.positions.is_some_and(|sample| sample.stale)
+                            && state.faults.is_some_and(|sample| sample.stale)
+                        {
+                            return anyhow::Ok(());
+                        }
+                        sleep(Duration::from_millis(10)).await;
+                    }
+                })
+                .await
+                .with_context(|| format!("{side} hand feedback stayed fresh after disconnect"))??;
             }
             let inventory = support::scenario::inventory(&client).await?;
             assert!(
