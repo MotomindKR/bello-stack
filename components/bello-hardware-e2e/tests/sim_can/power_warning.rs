@@ -9,8 +9,8 @@ async fn cog_overcurrent_damps_running_motors_and_revokes_control() -> Result<()
 
 #[cfg(feature = "camera-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires the sibling bello-camera-worker executable and GStreamer unixfd"]
-async fn camera_restart_preserves_motor_lease_and_overcurrent_response() -> Result<()> {
+#[ignore = "requires GStreamer unixfd"]
+async fn camera_reconnect_preserves_motor_lease_and_overcurrent_response() -> Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     exercise_overcurrent(Some(&tmp.path().join("sim.sock"))).await
 }
@@ -20,8 +20,10 @@ async fn exercise_overcurrent(camera_socket: Option<&std::path::Path>) -> Result
     let port = nix::unistd::ttyname(&pty.slave)?;
     let mut board = fs::File::from(pty.master);
     let [ports] = sim::available_ports()?;
-    let (_directory, endpoint, mut daemon, mut emulator) =
-        spawn_pair_with_config(&ports, &ports, |dir| {
+    let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair_with_config(
+        &ports,
+        &ports,
+        |dir| {
             let mut description = fs::OpenOptions::new()
                 .append(true)
                 .open(dir.join("e2e-hardware.yaml"))?;
@@ -47,12 +49,14 @@ power_boards:
                     fs::OpenOptions::new()
                         .append(true)
                         .open(dir.join("hardwared.yaml"))?,
-                    "cameras:\n  stereo: {{ type: mujoco, socket: {} }}",
-                    socket.display()
+                    "cameras:\n  stereo: {{ type: mujoco, socket: {} }}\n  side: {{ type: mujoco, socket: {} }}",
+                    socket.display(),
+                    socket.with_file_name("side.sock").display()
                 )?;
             }
             Ok(())
-        })?;
+        },
+    )?;
     let deadline = Duration::from_secs(5);
     let mut client =
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;

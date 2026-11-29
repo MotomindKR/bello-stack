@@ -18,7 +18,7 @@ under the same user. For concurrent simulations, choose distinct `pty_link`
 paths in MuJoCo and matching `serial_ports` in hardwared. Use `device` in
 MuJoCo to open an externally provisioned port.
 
-Each shipped model profile names its hardwared `deployment`. Both processes read the robot description path, CAN transports and simulated camera sockets from that file. The paired simulator needs a mapping for each logical CAN bus in the model. To switch to a local deployment, pass its path to `bello-sim run --deployment PATH` and `bello-hardwared --config PATH`. For Linux vCAN, set the deployment bus transport to `{type: socketcan, interface: vcan0}`. Use `check --export-physics PATH`
+Each shipped model profile names its hardwared `deployment`. Both processes read the robot description path, CAN transports and simulated camera sockets from that file. Map the CAN buses used by the enabled motor groups. Disabled motors remain passive in the physics model. To switch to a local deployment, pass its path to `bello-sim run --deployment PATH` and `bello-hardwared --config PATH`. For Linux vCAN, set the deployment bus transport to `{type: socketcan, interface: vcan0}`. Use `check --export-physics PATH`
 to inspect the compiled MJCF. Loading a URDF directly with `Simulation::load`
 skips actuator transmissions. For the fixed-base Mini Torso, pair the [emulator](config/emulator_mini_torso.yaml)
 with the [hardwared simulation profile](../bello-hardwared/config/bello-mini-torso-sim.yaml).
@@ -33,7 +33,7 @@ all motors. Use `--duration-seconds N` for a bounded run.
 ### Supported HIL startup
 
 Set `startup_hold_until_commanded: true` to hold the starting pose while the
-controller connects. Physics resumes once every mapped motor is in impedance
+controller connects. Physics resumes once every enabled motor is in impedance
 mode, enabled, and has received a command. A missing command leaves the
 fixture held. Stopping or disabling motors after release does not reapply it.
 
@@ -121,7 +121,7 @@ cargo test --locked -p bello-sim \
 
 ## Dual Milly stereo
 
-Build the supervised worker with `cargo build -p bello-camera-worker` in the development shell. Start the dual 7-DOF fixture and its stereo camera with the following commands in separate terminals. The simulator holds the initial pose until the motors receive commands.
+Start the dual 7-DOF fixture and its stereo camera with the following commands in separate terminals. The simulator holds the initial pose until the motors receive commands.
 
 ```sh
 cargo run -p bello-sim -- run --config components/bello-sim/config/emulator_milly_7dof_gimbal.yaml

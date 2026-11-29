@@ -1,28 +1,7 @@
-pub use bello_hardware_api::camera as proto;
+use bello_hardware_api::camera as proto;
 use std::{pin::Pin, sync::Arc};
 use tokio::sync::{broadcast, watch};
 use tonic::{Request, Response, Status};
-pub mod media;
-pub mod sim_pipe;
-#[cfg(test)]
-const NAMES: [&str; 3] = ["birds_eye", "right_gripper", "left_gripper"];
-pub const WIDTH: u32 = 640;
-pub const HEIGHT: u32 = 360;
-pub const FPS: u32 = 30;
-#[cfg(unix)]
-pub fn monotonic_ns() -> u64 {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // CLOCK_MONOTONIC is common to all local source, recorder and controller processes.
-    assert_eq!(
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut time) },
-        0
-    );
-    time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
-}
-
 struct Slot {
     ordered: broadcast::Sender<Arc<proto::Frame>>,
     latest: watch::Sender<Option<Arc<proto::Frame>>>,
@@ -30,11 +9,21 @@ struct Slot {
 #[derive(Clone)]
 pub struct Frames {
     cameras: Arc<Vec<proto::Camera>>,
-    local_sources: Arc<std::collections::HashMap<String, proto::LocalCameraSource>>,
+    pub(super) local_sources: Arc<std::collections::HashMap<String, proto::LocalCameraSource>>,
     slots: Arc<Vec<Slot>>,
 }
 impl Frames {
+    pub(super) fn append_catalog(&self, catalog: &mut proto::GetCamerasResponse) {
+        catalog.cameras.extend(self.cameras.iter().cloned());
+        catalog.local_sources.extend(
+            self.local_sources
+                .iter()
+                .map(|(name, source)| (name.clone(), source.clone())),
+        );
+    }
+
     /// Accepts independently named logical streams with their encoded dimensions.
+    #[cfg(any(test, all(unix, feature = "cameras")))]
     pub fn new(cameras: Vec<proto::Camera>) -> Result<Self, Status> {
         let names: std::collections::BTreeSet<_> = cameras.iter().map(|c| &c.name).collect();
         if cameras.is_empty()
@@ -66,13 +55,16 @@ impl Frames {
             slots: Arc::new(slots),
         })
     }
+    #[cfg(test)]
     pub fn cameras(&self) -> &[proto::Camera] {
         &self.cameras
     }
+    #[cfg(test)]
     pub fn publish(&self, frame: proto::Frame) -> Result<(), Status> {
         self.publish_shared(Arc::new(frame))
     }
-    fn publish_shared(&self, frame: Arc<proto::Frame>) -> Result<(), Status> {
+    #[cfg(any(test, all(unix, feature = "cameras")))]
+    pub(super) fn publish_shared(&self, frame: Arc<proto::Frame>) -> Result<(), Status> {
         let i = self
             .cameras
             .iter()
@@ -104,31 +96,21 @@ impl Frames {
     }
 }
 
-#[tonic::async_trait]
-impl proto::camera_source_service_server::CameraSourceService for Frames {
-    async fn get_cameras(
-        &self,
-        _: Request<proto::GetCamerasRequest>,
-    ) -> Result<Response<proto::GetCamerasResponse>, Status> {
-        Ok(Response::new(proto::GetCamerasResponse {
-            cameras: self.cameras.as_ref().clone(),
-            local_sources: self.local_sources.as_ref().clone(),
-        }))
-    }
-    type WatchFramesStream = Pin<
-        Box<dyn tokio_stream::Stream<Item = Result<proto::WatchFramesResponse, Status>> + Send>,
-    >;
-    async fn watch_frames(
+pub(super) type FrameStream =
+    Pin<Box<dyn futures_core::Stream<Item = Result<proto::WatchFramesResponse, Status>> + Send>>;
+
+impl Frames {
+    pub(super) fn watch_frames(
         &self,
         request: Request<proto::WatchFramesRequest>,
-    ) -> Result<Response<Self::WatchFramesStream>, Status> {
+    ) -> Result<Response<FrameStream>, Status> {
         let r = request.into_inner();
         let index = self
             .cameras
             .iter()
             .position(|c| c.name == r.name)
             .ok_or_else(|| Status::not_found("unknown camera"))?;
-        let stream: Self::WatchFramesStream = if r.latest_only {
+        let stream: FrameStream = if r.latest_only {
             let mut receiver = self.slots[index].latest.subscribe();
             Box::pin(async_stream::try_stream! {
                 loop {
@@ -154,17 +136,17 @@ impl proto::camera_source_service_server::CameraSourceService for Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use proto::camera_source_service_server::CameraSourceService;
     use tokio_stream::StreamExt;
+    const NAMES: [&str; 3] = ["birds_eye", "right_gripper", "left_gripper"];
     fn frames() -> Frames {
         Frames::new(
             NAMES
                 .iter()
                 .map(|n| proto::Camera {
                     name: (*n).into(),
-                    width: WIDTH,
-                    height: HEIGHT,
-                    fps: FPS,
+                    width: 640,
+                    height: 360,
+                    fps: 30,
                     source: "mujoco".into(),
                     metadata_json: "{}".into(),
                 })
@@ -191,7 +173,6 @@ mod tests {
                 name: NAMES[0].into(),
                 latest_only: true,
             }))
-            .await
             .unwrap()
             .into_inner();
         let mut recording = source
@@ -199,7 +180,6 @@ mod tests {
                 name: NAMES[0].into(),
                 latest_only: false,
             }))
-            .await
             .unwrap()
             .into_inner();
         for seq in 0..20 {

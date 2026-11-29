@@ -1,5 +1,5 @@
 mod config;
-pub use bello_camera_worker::proto::config::Camera;
+pub use bello_hardware_api::camera::config::Camera;
 pub use config::Config;
 pub(crate) use config::default_samples;
 mod context;
@@ -7,7 +7,7 @@ mod jpeg;
 mod projection;
 use crate::{Simulation, model};
 use anyhow::{Context, Result, ensure};
-use bello_camera_worker::{monotonic_ns, proto, sim_pipe};
+use bello_hardware_api::camera::{self as proto, monotonic_ns, sim_pipe};
 use mujoco_rs::prelude::*;
 use nalgebra::{Isometry3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use std::{

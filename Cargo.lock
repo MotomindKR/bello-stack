@@ -222,30 +222,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
-name = "bello-camera-worker"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-stream",
- "bello-hardware-api",
- "gstreamer",
- "gstreamer-app",
- "libc",
- "prost",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-stream",
- "tonic",
- "v4l",
-]
-
-[[package]]
 name = "bello-hardware-api"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "bello-sim-can",
+ "gstreamer",
+ "gstreamer-app",
  "hyper-util",
  "libc",
  "prost",
@@ -277,7 +260,6 @@ name = "bello-hardware-e2e"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bello-camera-worker",
  "bello-hardware-api",
  "bello-hardware-client",
  "bello-hardwared",
@@ -312,6 +294,8 @@ dependencies = [
  "crossbeam-channel",
  "futures-core",
  "garde",
+ "gstreamer",
+ "gstreamer-app",
  "gsusbio",
  "nalgebra",
  "nix 0.32.0",
@@ -331,6 +315,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "v4l",
 ]
 
 [[package]]
@@ -359,7 +344,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-stream",
- "bello-camera-worker",
  "bello-hardware-api",
  "bello-pose-api",
  "bello-robot-description",

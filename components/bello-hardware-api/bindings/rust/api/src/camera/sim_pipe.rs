@@ -1,6 +1,6 @@
 //! Private GStreamer handoff. Caps describe all cameras, including for late joiners.
 //! Each buffer contains one protobuf Frame so all clocks travel with its JPEG.
-use crate::proto;
+use crate::camera as proto;
 use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use prost::Message;

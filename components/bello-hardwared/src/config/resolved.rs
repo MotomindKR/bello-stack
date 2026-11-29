@@ -40,6 +40,22 @@ pub(crate) struct ResolvedTopology {
 
 impl ResolvedTopology {
     pub(crate) fn validate_platform(&self) -> Result<()> {
+        if let Some(source) = &self.cameras {
+            anyhow::ensure!(
+                cfg!(all(unix, feature = "cameras")),
+                "this build does not support camera capture"
+            );
+            if !cfg!(target_os = "linux")
+                && source.0.iter().any(|b| {
+                    matches!(
+                        b.transport,
+                        bello_hardware_api::camera::config::Transport::V4l2 { .. }
+                    )
+                })
+            {
+                bail!("V4L2 camera capture requires Linux");
+            }
+        }
         for (name, bus) in &self.buses {
             if !cfg!(target_os = "linux")
                 && matches!(bus.transport, super::BusTransportConfig::Socketcan { .. })
@@ -68,7 +84,7 @@ impl ResolvedTopology {
                     config.robot_description.display()
                 )
             })?;
-        for camera in config.camera_inventory.values() {
+        for camera in &config.camera_declarations {
             anyhow::ensure!(
                 robot_description.link(&camera.link).is_some(),
                 "camera {} refers to unknown URDF link {}",
@@ -76,10 +92,12 @@ impl ResolvedTopology {
                 camera.link
             );
         }
-        let cameras = bello_hardware_api::camera::config::Source::bind(
-            config.camera_inventory,
-            config.cameras,
+        let inventory = bello_hardware_api::camera::config::inventory(
+            config.camera_declarations,
+            &config.description_path,
+            |name| config.cameras.contains_key(name),
         )?;
+        let cameras = bello_hardware_api::camera::config::Source::bind(inventory, config.cameras)?;
         let grpc = GrpcSpec::try_from(&config.grpc)?;
 
         let mut serial_devices = HashMap::new();
@@ -440,7 +458,12 @@ mod tests {
                 .contains("unknown camera typo")
         );
         profile.cameras.clear();
-        profile.camera_inventory.get_mut("stereo").unwrap().link = "missing_mount".into();
+        profile
+            .camera_declarations
+            .iter_mut()
+            .find(|c| c.name == "stereo")
+            .unwrap()
+            .link = "missing_mount".into();
         assert!(
             ResolvedTopology::resolve(profile)
                 .err()

@@ -35,7 +35,7 @@ pub struct Config {
     pub motor_kp_scale: f64,
     #[garde(custom(finite), range(min = 0.0))]
     pub motor_kd_scale: f64,
-    /// Simulation fixture: hold the initial pose until every motor is commanded once.
+    /// Simulation fixture: hold the initial pose until every enabled motor is commanded once.
     #[serde(default)]
     pub startup_hold_until_commanded: bool,
     #[garde(dive)]
@@ -85,6 +85,7 @@ pub struct RunConfig {
     pub model: model::ModelConfig,
     pub bus_interfaces: BTreeMap<String, CanInterface>,
     pub camera_outputs: Vec<cameras::Config>,
+    pub enabled_groups: Vec<String>,
 }
 
 impl RunConfig {
@@ -141,6 +142,7 @@ impl RunConfig {
             model,
             bus_interfaces,
             camera_outputs,
+            enabled_groups: deployment.enabled_groups,
         })
     }
 }
@@ -215,6 +217,7 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         model: mut model_config,
         bus_interfaces,
         camera_outputs,
+        enabled_groups,
     } = run;
     ensure!(
         model_config.torso_guide.is_none(),
@@ -222,26 +225,35 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
     );
     model_config.torso_guide = config.torso_guide;
     let robot = model::build(&model_config, None)?;
-    let mut cameras = camera_outputs
-        .into_iter()
-        .map(|output| cameras::Capture::start(output, &model_config, &robot.simulation))
-        .collect::<Result<Vec<_>>>()?;
-    let mut video = config
-        .video
-        .map(|config| crate::video::Capture::new(config, &robot.simulation))
-        .transpose()?;
+    let mut enabled = BTreeSet::new();
+    for name in &enabled_groups {
+        let group = robot
+            .hardware
+            .motor_groups
+            .iter()
+            .find(|g| &g.name == name)
+            .with_context(|| format!("unknown enabled motor group {name}"))?;
+        for motor in &group.motors {
+            ensure!(
+                enabled.insert(motor.as_str()),
+                "motor {motor} enabled twice"
+            );
+        }
+    }
+    let active: Vec<_> = robot
+        .hardware
+        .motors
+        .iter()
+        .filter(|m| enabled.contains(m.name.as_str()))
+        .collect();
     ensure!(
-        bus_interfaces
-            .keys()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>()
-            == robot
-                .hardware
-                .logical_buses
-                .iter()
-                .map(|b| b.name.as_str())
-                .collect(),
-        "interface mapping must cover every logical bus exactly"
+        !active.is_empty() && active.len() == enabled.len(),
+        "enabled groups must name existing motors"
+    );
+    let active_buses: BTreeSet<_> = active.iter().map(|m| m.bus.as_str()).collect();
+    ensure!(
+        active_buses == bus_interfaces.keys().map(String::as_str).collect(),
+        "CAN mappings must match buses used by the enabled motor groups"
     );
     match &config.imu {
         Some(imu) => ensure!(
@@ -267,13 +279,23 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
             "emulated power board must name a canonical AGX board"
         );
     }
+    let mut cameras = camera_outputs
+        .into_iter()
+        .map(|output| cameras::Capture::start(output, &model_config, &robot.simulation))
+        .collect::<Result<Vec<_>>>()?;
+    let mut video = config
+        .video
+        .map(|config| crate::video::Capture::new(config, &robot.simulation))
+        .transpose()?;
     let mut buses = Vec::new();
     let mut endpoints = BTreeMap::new();
     for bus in &robot.hardware.logical_buses {
-        let interface = &bus_interfaces[&bus.name];
+        let Some(interface) = bus_interfaces.get(&bus.name) else {
+            continue;
+        };
         let mut coordinates = BTreeMap::new();
         let mut actuators = Vec::new();
-        for motor in robot.hardware.motors.iter().filter(|m| m.bus == bus.name) {
+        for motor in active.iter().filter(|m| m.bus == bus.name) {
             coordinates.insert(motor.id, robot.coordinates[&motor.coordinate]);
             actuators.push(ActuatorConfig {
                 id: motor.id,
@@ -304,7 +326,7 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
     physics.set_gain_scales(config.motor_kp_scale, config.motor_kd_scale)?;
     if config.startup_hold_until_commanded {
         physics.hold_for_startup();
-        eprintln!("Startup support active; waiting for commands to every motor.");
+        eprintln!("Startup support active; waiting for commands to enabled motors.");
     }
     let mut guide = robot.guide;
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use bello_camera_worker::proto::config::{Camera, Declaration, inventory};
+use bello_hardware_api::camera::config::{Camera, Declaration, inventory};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -56,7 +56,9 @@ impl Config {
             cameras: Vec<Declaration>,
         }
         let hardware: Hardware = serde_yaml::from_str(&std::fs::read_to_string(hardware_path)?)?;
-        let mut inventory = inventory(hardware.cameras, hardware_path)?;
+        let mut inventory = inventory(hardware.cameras, hardware_path, |name| {
+            names.iter().any(|n| n == name)
+        })?;
         ensure!(socket.is_absolute(), "camera socket must be absolute");
         ensure!(
             [0, 2, 4, 8].contains(&offscreen_samples),

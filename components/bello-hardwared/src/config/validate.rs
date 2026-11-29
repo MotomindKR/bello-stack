@@ -191,10 +191,8 @@ impl Config {
             simulation: deployment.simulation,
             runtime: deployment.runtime,
             grpc: deployment.grpc,
-            camera_inventory: bello_hardware_api::camera::config::inventory(
-                description.cameras,
-                description_path,
-            )?,
+            camera_declarations: description.cameras,
+            description_path: description_path.to_owned(),
             cameras: deployment.cameras,
             serial_devices,
             imus: description.imus,
@@ -225,6 +223,26 @@ mod tests {
             .join("../bello-hardware-e2e/tests/fixtures/vcan.urdf");
         ResolvedTopology::resolve(config.clone())?;
         Ok(config)
+    }
+
+    #[test]
+    fn motor_only_deployment_starts_without_camera_calibration() -> Result<()> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root.join("../../descriptions/milly-7dof-gimbal/hardware.yaml");
+        let mut hardware: HardwareDescription = load_yaml(&path)?;
+        let deployment: DeploymentConfig =
+            load_yaml(&root.join("config/milly-7dof-gimbal-sim.yaml"))?;
+        hardware.cameras[0].calibration = "missing-camera-calibration.yaml".into();
+        let mut motor_only = deployment.clone();
+        motor_only.cameras.clear();
+        let config = Config::compose(hardware.clone(), motor_only, &path)?;
+        assert!(ResolvedTopology::resolve(config)?.cameras.is_none());
+        let enabled = Config::compose(hardware, deployment, &path)?;
+        let error = ResolvedTopology::resolve(enabled)
+            .err()
+            .expect("missing calibration");
+        assert!(format!("{error:#}").contains("missing-camera-calibration.yaml"));
+        Ok(())
     }
 
     #[test]

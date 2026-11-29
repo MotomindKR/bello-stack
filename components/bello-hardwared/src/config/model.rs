@@ -1,4 +1,4 @@
-use bello_hardware_api::camera::config::{Camera, Declaration, Transport};
+use bello_hardware_api::camera::config::{Declaration, Transport};
 pub use bello_hardware_api::deployment::BusTransportConfig;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::SocketAddr;
@@ -64,7 +64,9 @@ pub(crate) struct Config {
     #[serde(default)]
     pub cameras: BTreeMap<String, Transport>,
     #[serde(skip)]
-    pub camera_inventory: BTreeMap<String, Camera>,
+    pub camera_declarations: Vec<Declaration>,
+    #[serde(skip)]
+    pub description_path: PathBuf,
     #[serde(default)]
     pub serial_devices: Vec<SerialDeviceConfig>,
     #[serde(default)]

@@ -391,7 +391,7 @@ YAML merge keys (`<<`) are unsupported.
 
 ## Cameras
 
-On camera hosts, install `bello-camera-worker` next to `bello-hardwared`. The Linux and macOS desktop bundles include both. For a source build, use `cargo build --release -p bello-hardwared -p bello-camera-worker`. The worker uses the GStreamer 1.28+ unixfd plugin. Camera clients connect to the configured hardware gRPC listeners and use their TLS settings.
+Hardwared captures cameras in-process on dedicated threads. The default Unix build links GStreamer. Capture requires GStreamer 1.28+ with the unixfd plugin. Camera clients connect to the configured hardware gRPC listeners and use their TLS settings.
 
 Declare each logical stream in the robot's `hardware.yaml`. The mount is a URDF link. The per-eye calibration file resolves relative to the hardware description and supplies the image dimensions, optical transforms, intrinsics, and optional fisheye coefficients.
 
@@ -418,6 +418,6 @@ cameras:
   stereo: { type: v4l2, device: /dev/v4l/by-id/REPLACE-WITH-CAMERA-video-index0 }
 ```
 
-A deployment may enable a subset of the declared streams. Each physical device must support the declared MJPEG dimensions and FPS. Stereo capture uses twice the calibrated per-eye width. The camera worker checks the simulator’s stream catalog against the description before hardwared publishes frames.
+A deployment may enable a subset of the declared streams. Hardwared loads calibration only for enabled cameras. Each physical device must support the declared MJPEG dimensions and FPS. Stereo capture uses twice the calibrated per-eye width. Hardwared checks the simulator’s stream catalog against the description before hardwared publishes frames.
 
-Grant the daemon user access to each configured video device. One worker owns the configured set. If a source stops, hardwared restarts that worker and its camera streams together.
+Grant the daemon user access to each configured video device. Each USB device or simulator input socket reconnects independently. Streams sharing a simulator socket reconnect together. A native crash in the GStreamer runtime terminates hardwared.

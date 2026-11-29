@@ -129,11 +129,19 @@ impl ModelConfig {
 pub struct Hardware {
     pub robot_description: PathBuf,
     pub logical_buses: Vec<Bus>,
+    #[serde(default)]
+    pub motor_groups: Vec<MotorGroup>,
     pub motors: Vec<Motor>,
     #[serde(default)]
     pub imus: Vec<Imu>,
     #[serde(default)]
     pub power_boards: Vec<PowerBoard>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct MotorGroup {
+    pub name: String,
+    pub motors: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -11,6 +11,7 @@ use std::{
 #[derive(Debug, Deserialize)]
 pub(crate) struct Deployment {
     pub description: PathBuf,
+    pub enabled_groups: Vec<String>,
     #[serde(default)]
     pub bus_transports: BTreeMap<String, BusTransportConfig>,
     #[serde(default)]

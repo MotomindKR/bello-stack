@@ -99,13 +99,23 @@ impl Camera {
 pub fn inventory(
     declarations: Vec<Declaration>,
     hardware_path: &Path,
+    selected: impl Fn(&str) -> bool,
 ) -> Result<BTreeMap<String, Camera>> {
     let mut cameras = BTreeMap::new();
+    let mut names = BTreeSet::new();
     for decl in declarations {
+        ensure!(
+            names.insert(decl.name.clone()),
+            "duplicate camera declaration {}",
+            decl.name
+        );
         ensure!(
             !decl.name.is_empty() && !decl.link.is_empty(),
             "camera name and mount are required"
         );
+        if !selected(&decl.name) {
+            continue;
+        }
         let path = hardware_path.with_file_name(&decl.calibration);
         let calibration: Calibration = serde_yaml::from_str(
             &std::fs::read_to_string(&path)
@@ -148,10 +158,7 @@ pub fn inventory(
                 camera.name
             );
         }
-        ensure!(
-            cameras.insert(camera.name.clone(), camera).is_none(),
-            "duplicate camera declaration"
-        );
+        cameras.insert(camera.name.clone(), camera);
     }
     Ok(cameras)
 }

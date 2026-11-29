@@ -21,7 +21,6 @@ and Windows x86-64. [Linux workflow](../.github/workflows/ci.yml) · [Desktop wo
 | [bello-state-estimatord](../components/bello-state-estimatord) | CI | Tested | Unverified | Estimates pose from encoder and IMU readings served by hardwared. |
 | [bello-hardware-api](../components/bello-hardware-api) | CI | CI | CI | Hardware gRPC contract. Rust bindings run in desktop CI. The standalone Python bindings are tested on Linux and macOS. |
 | [bello-pose-api](../components/bello-pose-api) | CI | CI | CI | Pose gRPC service definitions and Rust bindings. |
-| [bello-camera-worker](../components/bello-camera-worker) | CI | Simulation | Unsupported | Optional capture executable for hardwared. Physical capture uses Linux V4L2. |
 | [bello-robot-description](../components/bello-robot-description) | CI | CI | CI | Loads robot models from URDF. |
 | [bello-sim-can](../components/bello-sim-can) | CI | CI | CI | Loopback UDP transport for simulated CAN frames. |
 | [cog-protocol](../components/cog-protocol) | CI | CI | CI | Power-board serial protocol. |
@@ -34,7 +33,7 @@ The Desktop GitHub Actions workflow builds and tests the portable components on
 Linux x86-64, macOS Apple Silicon, and Windows x86-64. Each successful job uploads
 a `bello-desktop-<platform>` artifact containing the release daemon, robot
 descriptions and meshes, deployment examples, and the license.
-The Linux and macOS bundles include the camera worker. Camera deployments need GStreamer 1.28 or newer with the unixfd plugin on the host. The daemon starts without GStreamer on motor-only deployments.
+The Linux and macOS bundles link the GStreamer runtime. Camera capture requires GStreamer 1.28+ with the unixfd plugin. Linux supports USB cameras and simulator inputs. macOS supports simulator inputs. For a motor-only binary without GStreamer, build hardwared with `cargo build --release -p bello-hardwared --no-default-features`.
 Extract the entire archive and keep its directory layout. Rust and `protoc` are
 needed only to build from source.
 
@@ -82,7 +81,7 @@ See the [nusb platform notes](https://docs.rs/nusb/latest/nusb/#platform-support
 Install Rust 1.95 or newer, a native C/C++ toolchain, and `protoc` on `PATH`.
 On Windows use the MSVC Rust toolchain and Visual Studio C++ Build Tools. On
 macOS install the Xcode command line tools. On Linux install `pkg-config` and
-the libudev development headers, or use the Nix development shell.
+the libudev development headers, GStreamer base development headers, and libclang, or use the Nix development shell. The default macOS build uses Homebrew GStreamer.
 
 ```sh
 cargo build --locked --release
