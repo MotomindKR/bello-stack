@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "$0")/../../.."
+args=(test --locked -p bello-hardware-e2e)
+flags=(--exact --nocapture)
+case "${1:-}" in
+  control) test_name=control_fault_and_recovery ;;
+  overcurrent) test_name=power_warning::cog_overcurrent_damps_running_motors_and_revokes_control ;;
+  maintenance) test_name=configuration::re_zero_and_update_with_another_group_on_the_bus ;;
+  stereo|reconnect)
+    args+=(--features camera-tests)
+    flags+=(--ignored)
+    if [[ "$1" == stereo ]]; then
+      test_name=milly_camera::rendered_stereo_frame
+    else
+      test_name=power_warning::camera_reconnect_preserves_motor_lease_and_overcurrent_response
+    fi ;;
+  *) echo "Usage: verify {control|overcurrent|maintenance|stereo|reconnect}" >&2; exit 2 ;;
+esac
+
+proof=$(mktemp -d "/tmp/bello-verify-$1.XXXXXX")
+log=$proof/run.log
+echo "Evidence: $log"
+run() {
+  printf '%s ' "$@" >> "$log"
+  printf '\n' >> "$log"
+  "$@" 2>&1 | tee -a "$log"
+}
+run git rev-parse HEAD
+run git status --short
+if [[ "$1" == stereo ]]; then
+  if [[ "$OSTYPE" == darwin* && -n "${MUJOCO_DYNAMIC_LINK_DIR:-}" ]]; then
+    export DYLD_LIBRARY_PATH="${MUJOCO_DYNAMIC_LINK_DIR}${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+  fi
+  run cargo build --locked -p bello-sim
+fi
+run cargo "${args[@]}" --test sim_can "$test_name" -- "${flags[@]}"
+grep -Fq "test $test_name ... ok" "$log" || {
+  echo "Cargo did not report a pass for $test_name" >&2
+  exit 1
+}

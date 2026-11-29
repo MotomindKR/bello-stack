@@ -267,6 +267,7 @@ dependencies = [
  "cog-protocol",
  "gstreamer",
  "gstreamer-app",
+ "image",
  "nix 0.32.0",
  "rcgen",
  "robstride-emulator",

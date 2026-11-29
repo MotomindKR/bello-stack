@@ -71,6 +71,9 @@ parsing boundaries. The URDF and hardware descriptions own joint geometry, limit
 and wiring. Exercise the description parser and kinematics with small test
 fixtures. Use the daemon's `--check` command to validate a shipped profile.
 
+For individual gRPC journeys, commands and expected results, see the
+[Bello verification feature map](../.agents/skills/verify-bello/features/README.md).
+
 ## Host-vcan integration test
 
 Run `cargo e2e` for gRPC and simulated motor behavior, including faults, recovery,

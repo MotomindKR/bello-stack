@@ -13,6 +13,10 @@ mod lower_body;
 #[path = "sim_can/cameras.rs"]
 mod cameras;
 
+#[cfg(feature = "camera-tests")]
+#[path = "sim_can/milly_camera.rs"]
+mod milly_camera;
+
 #[path = "sim_can/power_warning.rs"]
 mod power_warning;
 
