@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bello_hardware_api::hand_service_server::{HandService, HandServiceServer};
 use bello_hardware_api::hardware_service_server::{HardwareService, HardwareServiceServer};
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::*;
@@ -16,6 +17,14 @@ use tonic::transport::Server;
 use tonic::{Request, Response, Status, Streaming};
 
 const GROUP: &str = "test_group";
+const AXES: [&str; 6] = [
+    "thumb_pitch",
+    "thumb_yaw",
+    "index",
+    "middle",
+    "ring",
+    "pinky",
+];
 const TOKEN: &str = "550e8400-e29b-41d4-a716-446655440000";
 
 type ResponseStream<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send + 'static>>;
@@ -81,6 +90,7 @@ struct Recorded {
     starts: Vec<StartControlRequest>,
     commands: Vec<StreamCommandsRequest>,
     telemetry: Vec<WatchTelemetryRequest>,
+    hand_commands: Vec<SetHandPositionsRequest>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -114,6 +124,13 @@ impl HardwareService for FakeHardware {
         _: Request<ListHardwareRequest>,
     ) -> Result<Response<ListHardwareResponse>, Status> {
         Ok(Response::new(ListHardwareResponse {
+            hands: vec![HandInfo {
+                name: "test_hand".into(),
+                group: GROUP.into(),
+                axes: AXES.map(String::from).into(),
+                mode: HandMode::Control.into(),
+                ..Default::default()
+            }],
             power_boards: vec![],
             buses: vec![BusInfo {
                 name: "test_bus".into(),
@@ -498,6 +515,39 @@ impl HardwareService for FakeHardware {
     }
 }
 
+#[tonic::async_trait]
+impl HandService for FakeHardware {
+    async fn get_hand_state(
+        &self,
+        request: Request<GetHandStateRequest>,
+    ) -> Result<Response<GetHandStateResponse>, Status> {
+        if request.into_inner().name != "test_hand" {
+            return Err(Status::not_found("unknown hand"));
+        }
+        Ok(Response::new(GetHandStateResponse {
+            positions: None,
+            faults: Some(HandSample {
+                values: vec![0, 0, 0, 0, 0, 1],
+                received_monotonic_ns: 30,
+                stale: true,
+            }),
+            captured_monotonic_ns: 100,
+        }))
+    }
+
+    async fn set_hand_positions(
+        &self,
+        request: Request<SetHandPositionsRequest>,
+    ) -> Result<Response<SetHandPositionsResponse>, Status> {
+        self.state
+            .lock()
+            .unwrap()
+            .hand_commands
+            .push(request.into_inner());
+        Ok(Response::new(SetHandPositionsResponse {}))
+    }
+}
+
 struct FakeServer {
     endpoint: String,
     state: Arc<Mutex<Recorded>>,
@@ -518,6 +568,7 @@ impl FakeServer {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             Server::builder()
+                .add_service(HandServiceServer::new(service.clone()))
                 .add_service(HardwareServiceServer::new(service))
                 .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
                     let _ = shutdown_rx.await;
@@ -542,6 +593,68 @@ impl FakeServer {
             .expect("join fake server")
             .expect("run fake server");
     }
+}
+
+#[tokio::test]
+async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let hand = robot.hands().next().unwrap();
+    assert_eq!(hand.axes, AXES);
+    assert_eq!(hand.mode(), bello_hardware_client::HandMode::Control);
+    let state = robot.hand_state(&hand.name).await.unwrap();
+    assert!(state.positions.is_none());
+    let faults = state.faults.unwrap();
+    assert_eq!(faults.values, [0, 0, 0, 0, 0, 1]);
+    assert_eq!(faults.received_monotonic_ns, 30);
+    assert!(faults.stale);
+    assert_eq!(state.captured_monotonic_ns, 100);
+    assert!(matches!(
+        robot.hand_state("missing").await,
+        Err(Error::RequestFailed(_))
+    ));
+
+    let group = robot.group(&hand.group).unwrap();
+    let mut session = group.control("test").await.unwrap();
+    let positions = [0, 1, 2, 3, 128, 255];
+    let valid_for = Duration::from_micros(100_100);
+    assert!(matches!(
+        session
+            .set_hand_positions(&hand.name, positions, valid_for)
+            .await,
+        Err(Error::InvalidSessionState { .. })
+    ));
+    let frame = group
+        .frame([("coordinate_a", CoordinateTarget::damping(0.0))])
+        .unwrap();
+    session.start(frame).await.unwrap();
+    session
+        .set_hand_positions(&hand.name, positions, valid_for)
+        .await
+        .unwrap();
+    session.stop().await.unwrap();
+    assert!(matches!(
+        session
+            .set_hand_positions(&hand.name, positions, valid_for)
+            .await,
+        Err(Error::InvalidSessionState { .. })
+    ));
+    session.shutdown().await.unwrap();
+
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.acquired.len(), 1);
+        assert_eq!(
+            recorded.hand_commands,
+            [SetHandPositionsRequest {
+                name: hand.name.clone(),
+                lease_token: TOKEN.into(),
+                positions: positions.into(),
+                valid_for_ms: 101,
+            }]
+        );
+    }
+    server.stop().await;
 }
 
 #[tokio::test]

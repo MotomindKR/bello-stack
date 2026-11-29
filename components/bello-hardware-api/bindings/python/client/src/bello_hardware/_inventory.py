@@ -11,6 +11,7 @@ from .types import (
     Bus,
     CoordinateTarget,
     DeviceStatus,
+    HandInfo,
     Imu,
     Motor,
     MotorLimits,
@@ -65,6 +66,19 @@ class Inventory:
                 _optional_status(b, "status"),
             )
             for b in _index_unique_names(response.power_boards, "power board").values()
+        )
+        self.hands = tuple(
+            HandInfo(
+                item.name,
+                item.model,
+                item.group,
+                item.bus,
+                item.can_id,
+                item.palm_frame,
+                tuple(item.axes),
+                item.mode,
+            )
+            for item in _index_unique_names(response.hands, "hand").values()
         )
         self.buses = tuple(
             Bus(item.name, item.transport, item.host_id, _optional_status(item, "status"))

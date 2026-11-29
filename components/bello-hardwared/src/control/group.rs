@@ -97,6 +97,9 @@ pub(super) struct ControllerInputs {
 
 pub(super) struct GroupController {
     spec: GroupSpec,
+    pub(super) hands: Vec<Arc<crate::hardware::hand::HandHandle>>,
+    pub(super) hand_epoch: Arc<AtomicU64>,
+    pub(super) stop_revision: Arc<AtomicU64>,
     motors: Vec<GroupMotor>,
     periodic_buses: Vec<(PeriodicControl, Vec<usize>)>,
     lifecycle_rx: Receiver<LifecycleRequest>,
@@ -148,6 +151,9 @@ impl GroupController {
         }
         Self {
             spec,
+            hands: Vec::new(),
+            hand_epoch: Arc::default(),
+            stop_revision: Arc::default(),
             motors,
             periodic_buses: periodic_buses.into_values().collect(),
             lifecycle_rx: inputs.lifecycle_rx,
@@ -315,6 +321,7 @@ impl GroupController {
             LifecycleRequest::Operation {
                 action,
                 lease_generation,
+                stop_revision,
                 reply,
             } => {
                 if lease_generation == 0
@@ -328,7 +335,22 @@ impl GroupController {
                     });
                     return;
                 }
+                let starting_hands =
+                    !self.hands.is_empty() && matches!(action, LifecycleAction::Start { .. });
+                let epoch = self.hand_epoch.load(Ordering::Acquire);
+                if starting_hands && self.stop_revision.load(Ordering::Acquire) != stop_revision {
+                    let _ = reply.send(self.fsm.reject("control start interrupted by stop"));
+                    return;
+                }
                 let transition = self.handle_action(action, lease_generation);
+                if starting_hands && transition.ok {
+                    let _ = self.hand_epoch.compare_exchange(
+                        epoch,
+                        epoch | 1,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
                 let _ = reply.send(transition);
             }
         }
@@ -373,6 +395,13 @@ impl GroupController {
                 if let Some(rejection) = self.fsm.validate_start() {
                     rejection
                 } else {
+                    if let Some(error) = self.hands.iter().find_map(|hand| {
+                        hand.arm_control_feedback()
+                            .err()
+                            .map(|fault| format!("{}: {fault}", hand.spec.name))
+                    }) {
+                        return self.fsm.reject(error);
+                    }
                     match self.accept_commands(
                         batch,
                         lease_generation,
@@ -476,6 +505,7 @@ impl GroupController {
     }
 
     fn clear_command_state(&mut self) {
+        super::group_handle::close_hand_session(&self.hand_epoch);
         self.revoke_periodic_targets();
         if let Some(pending) = self.command_mailbox.lock().take() {
             let _ = pending.reply.send(Err(CommandError::Superseded));
@@ -761,6 +791,14 @@ impl GroupController {
             return;
         }
         if self.fsm.state() == GroupState::Running {
+            if let Some((cause, detail)) = self.hands.iter().find_map(|hand| {
+                hand.check_control_feedback()
+                    .err()
+                    .map(|fault| (fault.cause(), format!("{}: {fault}", hand.spec.name)))
+            }) {
+                self.enter_fault(cause, detail);
+                return;
+            }
             if let Some(detail) = self
                 .periodic_buses
                 .iter()

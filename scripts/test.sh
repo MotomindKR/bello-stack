@@ -63,7 +63,6 @@ workspace() {
    run mypy src/bello_hardware tests
    run pytest)
   run uv run --isolated --no-project --with numpy --with scipy --with trimesh python -m unittest discover -s scripts
-  run cmp components/bello-hand/LICENSE LICENSE
   run python3 scripts/test-python-packages.py "$scratch"
 }
 
@@ -76,9 +75,13 @@ can() (
   run sudo ip link add dev "$BELLO_E2E_CAN_INTERFACE" type vcan
   trap 'sudo ip link del dev "$BELLO_E2E_CAN_INTERFACE"' EXIT
   run sudo ip link set dev "$BELLO_E2E_CAN_INTERFACE" up
+  export BELLO_E2E_HAND_HOST="o6host$$" BELLO_E2E_HAND_PEER="o6peer$$"
+  run sudo ip link add "$BELLO_E2E_HAND_HOST" type vxcan peer name "$BELLO_E2E_HAND_PEER"
+  trap 'sudo ip link del dev "$BELLO_E2E_HAND_HOST"; sudo ip link del dev "$BELLO_E2E_CAN_INTERFACE"' EXIT
+  run sudo ip link set dev "$BELLO_E2E_HAND_HOST" up
+  run sudo ip link set dev "$BELLO_E2E_HAND_PEER" up
   run cargo e2e-vcan
   run cargo test --locked -p bello-hardwared --lib vcan_confirms_own_writes_and_delivers_peer_frames -- --ignored
-  run sudo env PATH=/usr/sbin:/usr/bin:/sbin:/bin bash components/bello-hand/tests/run-socketcan.sh "$(command -v python3)"
 )
 
 desktop() {

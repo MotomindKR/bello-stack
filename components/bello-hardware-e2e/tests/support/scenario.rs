@@ -50,6 +50,41 @@ pub async fn connect(
     }
 }
 
+pub async fn poll_until<T>(
+    duration: Duration,
+    mut read: impl AsyncFnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    timeout(duration, async {
+        loop {
+            if let Some(value) = read().await? {
+                return Ok(value);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+pub async fn wait_for_hand(
+    client: &mut proto::hand_service_client::HandServiceClient<Channel>,
+    name: &str,
+    stale: bool,
+    duration: Duration,
+) -> Result<proto::GetHandStateResponse> {
+    poll_until(duration, async || {
+        let state = client
+            .get_hand_state(proto::GetHandStateRequest { name: name.into() })
+            .await?
+            .into_inner();
+        let matches = [&state.positions, &state.faults]
+            .into_iter()
+            .all(|sample| sample.as_ref().is_some_and(|s| s.stale == stale));
+        Ok(matches.then_some(state))
+    })
+    .await
+    .with_context(|| format!("waiting for {name} hand samples with stale={stale}"))
+}
+
 pub async fn queued_feedback_keeps_its_age(
     endpoint: &str,
     daemon: &mut ManagedProcess,
@@ -312,6 +347,14 @@ pub struct CommandStream(JoinHandle<()>);
 
 impl CommandStream {
     pub async fn start(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<Self> {
+        Self::with_commands(client, lease, command()).await
+    }
+
+    pub async fn with_commands(
+        client: &HardwareClient,
+        lease: &AcquireLeaseResponse,
+        commands: Vec<MotorCommand>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(1);
         let mut replies = client
             .clone()
@@ -323,7 +366,7 @@ impl CommandStream {
             lease_token: lease.token.clone(),
             sequence: 1,
             valid_for_ms: 200,
-            commands: command(),
+            commands,
         };
         tx.send(request.clone()).await?;
         require_accepted(&mut replies, request.sequence).await?;
@@ -555,7 +598,7 @@ pub async fn wait_for_motors_online(
     }
 }
 
-async fn motors_online(client: &HardwareClient) -> Result<bool> {
+pub async fn motors_online(client: &HardwareClient) -> Result<bool> {
     let inventory = inventory(client).await?;
     Ok(MOTORS.iter().all(|expected| {
         inventory.motors.iter().any(|motor| {
@@ -613,20 +656,16 @@ pub async fn wait_for_frame(
     client: &HardwareClient,
     ready: impl Fn(&GetStateFrameResponse) -> bool,
 ) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match client
-                .clone()
-                .get_state_frame(GetStateFrameRequest::default())
-                .await
-            {
-                Ok(frame) if ready(frame.get_ref()) => return anyhow::Ok(()),
-                Ok(_) => (),
-                Err(status) if status.code() == tonic::Code::FailedPrecondition => (),
-                Err(status) => return Err(status.into()),
-            }
-            sleep(Duration::from_millis(10)).await;
+    poll_until(Duration::from_secs(5), async || {
+        match client
+            .clone()
+            .get_state_frame(GetStateFrameRequest::default())
+            .await
+        {
+            Ok(frame) => Ok(ready(frame.get_ref()).then_some(())),
+            Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
+            Err(status) => Err(status.into()),
         }
     })
-    .await?
+    .await
 }

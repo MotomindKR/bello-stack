@@ -109,6 +109,7 @@ pub(crate) struct Inventory {
     pub(crate) motors: BTreeMap<String, Motor>,
     pub(crate) coordinates: BTreeMap<String, String>,
     pub(crate) serial_devices: BTreeMap<String, SerialDeviceInfo>,
+    pub(crate) hands: BTreeMap<String, proto::HandInfo>,
     pub(crate) imus: BTreeMap<String, ImuInfo>,
     pub(crate) power_boards: BTreeMap<String, crate::PowerBoard>,
 }
@@ -219,6 +220,10 @@ impl Inventory {
             )));
         }
 
+        let mut hands = BTreeMap::new();
+        for hand in response.hands {
+            insert_named(&mut hands, "hand", hand.name.clone(), hand)?;
+        }
         let mut imus = BTreeMap::new();
         for imu in response.imus {
             insert_named(&mut imus, "IMU", imu.name.clone(), imu)?;
@@ -245,6 +250,7 @@ impl Inventory {
             motors,
             coordinates,
             serial_devices,
+            hands,
             imus,
             power_boards,
         })

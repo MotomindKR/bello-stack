@@ -318,7 +318,7 @@ fn has_duplicates(values: &[String]) -> bool {
     values.iter().any(|value| !seen.insert(value))
 }
 
-fn lease_status(error: LeaseError) -> Status {
+pub(super) fn lease_status(error: LeaseError) -> Status {
     let message = error.to_string();
     match error {
         LeaseError::AlreadyHeld { .. } => Status::failed_precondition(message),

@@ -21,6 +21,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 ```
 
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
+- `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
 - Each `changed()` applies one telemetry event. `generation()` changes when a reconnect clears cached state.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
@@ -48,6 +49,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 
 | Operation | Behavior |
 | --- | --- |
+| `set_hand_positions("left", [64; 6], Duration::from_millis(200)).await?` | Send a one-shot O6 target on the running arm session. |
 | `send(frame).await?` | Wait for capacity and daemon acknowledgement. |
 | `try_submit(frame)?` | Return an awaitable receipt or `Error::QueueFull`. Default capacity is one. |
 | `stop().await?` / `resume(frame).await?` | Hold damping or resume with fresh targets. Repeated stops keep the group damped. |

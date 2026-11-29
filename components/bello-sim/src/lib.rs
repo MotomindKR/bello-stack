@@ -14,6 +14,7 @@ pub mod guide;
 pub mod model;
 mod model_physics;
 mod model_visual;
+mod o6;
 pub mod pose;
 pub mod power_board;
 pub mod robstride;

@@ -15,6 +15,7 @@ from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import RobotStateReader
 from .power import PowerBoardReader
 from .tls import TlsCredentials
+from .types import HandSample, HandState
 
 
 class _Closeable(Protocol):
@@ -32,6 +33,7 @@ class Robot:
         self._stub = hardware_pb2_grpc.HardwareServiceStub(  # type: ignore[no-untyped-call]
             channel
         )
+        self._hand_stub = hardware_pb2_grpc.HandServiceStub(channel)  # type: ignore[no-untyped-call]
         self._rpc_timeout = rpc_timeout
         self._children: set[_Closeable] = set()
         self._lifecycle = threading.Condition()
@@ -96,6 +98,25 @@ class Robot:
             self,
             groups=groups,
             imus=imus,
+        )
+
+    def hand_state(self, name: str) -> HandState:
+        """Read the latest position and fault samples, each absent until first received."""
+        self._ensure_open()
+        try:
+            state = self._hand_stub.GetHandState(
+                proto.GetHandStateRequest(name=name), timeout=self._rpc_timeout
+            )
+        except grpc.RpcError as error:
+            raise rpc_error("get hand state", error) from error
+
+        def sample(value: proto.HandSample) -> HandSample:
+            return HandSample(value.values, value.received_monotonic_ns, value.stale)
+
+        return HandState(
+            sample(state.positions) if state.HasField("positions") else None,
+            sample(state.faults) if state.HasField("faults") else None,
+            state.captured_monotonic_ns,
         )
 
     def power(self, *, boards: tuple[str, ...] = ()) -> PowerBoardReader:

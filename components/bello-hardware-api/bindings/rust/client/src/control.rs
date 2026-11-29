@@ -1,7 +1,7 @@
 use crate::command::{CommandReceipt, CommandStream};
 use crate::duration::requested_milliseconds;
 use crate::lease::active_health;
-use bello_hardware_api::{MotorCommand, StreamCommandsRequest};
+use bello_hardware_api::{MotorCommand, SetHandPositionsRequest, StreamCommandsRequest};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -250,6 +250,33 @@ impl ControlSession {
     pub async fn send(&mut self, frame: CommandFrame) -> Result<(), Error> {
         let slot = self.running_stream()?.slot().await?;
         self.submit(frame, slot)?.await
+    }
+
+    /// Sends one O6 position target in inventory axis order using the running group's lease.
+    pub async fn set_hand_positions(
+        &self,
+        name: &str,
+        positions: [u8; 6],
+        valid_for: Duration,
+    ) -> Result<(), Error> {
+        self.require_state(ControlState::Running, "set hand positions")?;
+        self.check_renewal()?;
+        active_health(&self.lease.health)?;
+        let milliseconds = requested_milliseconds(Some(valid_for), "hand command validity")?;
+        let valid_for_ms = u32::try_from(milliseconds)
+            .map_err(|_| Error::InvalidArgument("hand command validity is too large".into()))?;
+        self.group
+            .robot
+            .hand_service
+            .clone()
+            .set_hand_positions(SetHandPositionsRequest {
+                name: name.into(),
+                lease_token: self.lease.token.clone(),
+                positions: positions.into(),
+                valid_for_ms,
+            })
+            .await?;
+        Ok(())
     }
 
     /// Submits immediately or returns `QueueFull`. The receipt resolves on acknowledgement.

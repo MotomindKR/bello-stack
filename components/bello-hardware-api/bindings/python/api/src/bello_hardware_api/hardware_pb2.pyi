@@ -102,6 +102,13 @@ class CommandResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     COMMAND_RESULT_SUPERSEDED: _ClassVar[CommandResult]
     COMMAND_RESULT_CONTROLLER_STOPPED: _ClassVar[CommandResult]
     COMMAND_RESULT_EXPIRED: _ClassVar[CommandResult]
+
+class HandMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    HAND_MODE_UNSPECIFIED: _ClassVar[HandMode]
+    HAND_MODE_DISABLED: _ClassVar[HandMode]
+    HAND_MODE_MONITOR: _ClassVar[HandMode]
+    HAND_MODE_CONTROL: _ClassVar[HandMode]
 MOTOR_CONFIGURATION_KIND_UNSPECIFIED: MotorConfigurationKind
 MOTOR_CONFIGURATION_KIND_ZERO: MotorConfigurationKind
 MOTOR_CONFIGURATION_KIND_FIRMWARE: MotorConfigurationKind
@@ -170,6 +177,10 @@ COMMAND_RESULT_UNSAFE: CommandResult
 COMMAND_RESULT_SUPERSEDED: CommandResult
 COMMAND_RESULT_CONTROLLER_STOPPED: CommandResult
 COMMAND_RESULT_EXPIRED: CommandResult
+HAND_MODE_UNSPECIFIED: HandMode
+HAND_MODE_DISABLED: HandMode
+HAND_MODE_MONITOR: HandMode
+HAND_MODE_CONTROL: HandMode
 
 class PrepareMotorConfigurationRequest(_message.Message):
     __slots__ = ("motor", "kind")
@@ -353,21 +364,85 @@ class ListHardwareRequest(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
 
+class HandInfo(_message.Message):
+    __slots__ = ("name", "model", "group", "bus", "can_id", "palm_frame", "axes", "mode")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    MODEL_FIELD_NUMBER: _ClassVar[int]
+    GROUP_FIELD_NUMBER: _ClassVar[int]
+    BUS_FIELD_NUMBER: _ClassVar[int]
+    CAN_ID_FIELD_NUMBER: _ClassVar[int]
+    PALM_FRAME_FIELD_NUMBER: _ClassVar[int]
+    AXES_FIELD_NUMBER: _ClassVar[int]
+    MODE_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    model: str
+    group: str
+    bus: str
+    can_id: int
+    palm_frame: str
+    axes: _containers.RepeatedScalarFieldContainer[str]
+    mode: HandMode
+    def __init__(self, name: _Optional[str] = ..., model: _Optional[str] = ..., group: _Optional[str] = ..., bus: _Optional[str] = ..., can_id: _Optional[int] = ..., palm_frame: _Optional[str] = ..., axes: _Optional[_Iterable[str]] = ..., mode: _Optional[_Union[HandMode, str]] = ...) -> None: ...
+
+class GetHandStateRequest(_message.Message):
+    __slots__ = ("name",)
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    def __init__(self, name: _Optional[str] = ...) -> None: ...
+
+class HandSample(_message.Message):
+    __slots__ = ("values", "received_monotonic_ns", "stale")
+    VALUES_FIELD_NUMBER: _ClassVar[int]
+    RECEIVED_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
+    STALE_FIELD_NUMBER: _ClassVar[int]
+    values: bytes
+    received_monotonic_ns: int
+    stale: bool
+    def __init__(self, values: _Optional[bytes] = ..., received_monotonic_ns: _Optional[int] = ..., stale: _Optional[bool] = ...) -> None: ...
+
+class GetHandStateResponse(_message.Message):
+    __slots__ = ("positions", "faults", "captured_monotonic_ns")
+    POSITIONS_FIELD_NUMBER: _ClassVar[int]
+    FAULTS_FIELD_NUMBER: _ClassVar[int]
+    CAPTURED_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
+    positions: HandSample
+    faults: HandSample
+    captured_monotonic_ns: int
+    def __init__(self, positions: _Optional[_Union[HandSample, _Mapping]] = ..., faults: _Optional[_Union[HandSample, _Mapping]] = ..., captured_monotonic_ns: _Optional[int] = ...) -> None: ...
+
+class SetHandPositionsRequest(_message.Message):
+    __slots__ = ("name", "lease_token", "positions", "valid_for_ms")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    POSITIONS_FIELD_NUMBER: _ClassVar[int]
+    VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    lease_token: str
+    positions: bytes
+    valid_for_ms: int
+    def __init__(self, name: _Optional[str] = ..., lease_token: _Optional[str] = ..., positions: _Optional[bytes] = ..., valid_for_ms: _Optional[int] = ...) -> None: ...
+
+class SetHandPositionsResponse(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
 class ListHardwareResponse(_message.Message):
-    __slots__ = ("buses", "motors", "groups", "serial_devices", "imus", "power_boards")
+    __slots__ = ("buses", "motors", "groups", "serial_devices", "imus", "power_boards", "hands")
     BUSES_FIELD_NUMBER: _ClassVar[int]
     MOTORS_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     SERIAL_DEVICES_FIELD_NUMBER: _ClassVar[int]
     IMUS_FIELD_NUMBER: _ClassVar[int]
     POWER_BOARDS_FIELD_NUMBER: _ClassVar[int]
+    HANDS_FIELD_NUMBER: _ClassVar[int]
     buses: _containers.RepeatedCompositeFieldContainer[BusInfo]
     motors: _containers.RepeatedCompositeFieldContainer[MotorInfo]
     groups: _containers.RepeatedCompositeFieldContainer[GroupInfo]
     serial_devices: _containers.RepeatedCompositeFieldContainer[SerialDeviceInfo]
     imus: _containers.RepeatedCompositeFieldContainer[ImuInfo]
     power_boards: _containers.RepeatedCompositeFieldContainer[PowerBoardInfo]
-    def __init__(self, buses: _Optional[_Iterable[_Union[BusInfo, _Mapping]]] = ..., motors: _Optional[_Iterable[_Union[MotorInfo, _Mapping]]] = ..., groups: _Optional[_Iterable[_Union[GroupInfo, _Mapping]]] = ..., serial_devices: _Optional[_Iterable[_Union[SerialDeviceInfo, _Mapping]]] = ..., imus: _Optional[_Iterable[_Union[ImuInfo, _Mapping]]] = ..., power_boards: _Optional[_Iterable[_Union[PowerBoardInfo, _Mapping]]] = ...) -> None: ...
+    hands: _containers.RepeatedCompositeFieldContainer[HandInfo]
+    def __init__(self, buses: _Optional[_Iterable[_Union[BusInfo, _Mapping]]] = ..., motors: _Optional[_Iterable[_Union[MotorInfo, _Mapping]]] = ..., groups: _Optional[_Iterable[_Union[GroupInfo, _Mapping]]] = ..., serial_devices: _Optional[_Iterable[_Union[SerialDeviceInfo, _Mapping]]] = ..., imus: _Optional[_Iterable[_Union[ImuInfo, _Mapping]]] = ..., power_boards: _Optional[_Iterable[_Union[PowerBoardInfo, _Mapping]]] = ..., hands: _Optional[_Iterable[_Union[HandInfo, _Mapping]]] = ...) -> None: ...
 
 class PowerBoardInfo(_message.Message):
     __slots__ = ("name", "serial_device", "profile", "stale_timeout_ms", "sync_period_ms", "status")

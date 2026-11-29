@@ -26,6 +26,7 @@ impl GroupWorker {
     pub(crate) fn spawn(
         group: &GroupSpec,
         motor_manager: &MotorManager,
+        hands: Vec<Arc<crate::hardware::hand::HandHandle>>,
         telemetry: Telemetry,
     ) -> Result<Self> {
         let motors = group
@@ -42,7 +43,7 @@ impl GroupWorker {
         let lease_loss_waiters = Arc::new(Mutex::new(Vec::new()));
         let shutdown = Arc::new(AtomicBool::new(false));
         let snapshot = Arc::new(RwLock::new(GroupSnapshot::default()));
-        let controller = GroupController::new(
+        let mut controller = GroupController::new(
             group.clone(),
             motors,
             ControllerInputs {
@@ -58,6 +59,9 @@ impl GroupWorker {
             },
             telemetry.clone(),
         );
+        controller.hands = hands;
+        let hand_epoch = controller.hand_epoch.clone();
+        let stop_revision = controller.stop_revision.clone();
         let panic_snapshot = snapshot.clone();
         let exit_mailbox = command_mailbox.clone();
         let exit_shutdown = shutdown.clone();
@@ -101,6 +105,8 @@ impl GroupWorker {
                 lease_lost,
                 emergency_pending,
                 lease_generation,
+                hand_epoch,
+                stop_revision,
                 lease_loss_waiters,
                 shutdown,
                 snapshot,

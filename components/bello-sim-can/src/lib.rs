@@ -11,6 +11,43 @@ const MAX_EXTENDED_ID: u32 = 0x1fff_ffff;
 const FRAME_BYTES: usize = 12;
 const PACKET_BYTES: usize = FRAME_BYTES + size_of::<u64>();
 
+const STANDARD_FLAG: u32 = 1 << 31;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StandardFrame {
+    id: u16,
+    len: u8,
+    payload: [u8; 8],
+}
+
+impl StandardFrame {
+    pub fn new(id: u16, data: &[u8]) -> Option<Self> {
+        if id > 0x7ff || data.len() > 8 {
+            return None;
+        }
+        let mut payload = [0; 8];
+        payload[..data.len()].copy_from_slice(data);
+        Some(Self {
+            id,
+            len: data.len() as u8,
+            payload,
+        })
+    }
+
+    pub fn id(self) -> u16 {
+        self.id
+    }
+    pub fn data(&self) -> &[u8] {
+        &self.payload[..usize::from(self.len)]
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WireFrame {
+    Extended(Frame),
+    Standard(StandardFrame),
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct SimBus {
@@ -79,20 +116,41 @@ impl SimSocket {
                 "invalid extended CAN id",
             ));
         }
+        self.send_packet(frame.id, &frame.data)
+    }
+
+    pub fn send_standard(&self, frame: StandardFrame) -> io::Result<()> {
+        self.send_packet(
+            STANDARD_FLAG | (u32::from(frame.len) << 16) | u32::from(frame.id),
+            frame.data(),
+        )
+    }
+
+    fn send_packet(&self, header: u32, data: &[u8]) -> io::Result<()> {
         let mut packet = [0; PACKET_BYTES];
-        packet[..4].copy_from_slice(&frame.id.to_be_bytes());
-        packet[4..FRAME_BYTES].copy_from_slice(&frame.data);
+        packet[..4].copy_from_slice(&header.to_be_bytes());
+        packet[4..4 + data.len()].copy_from_slice(data);
         packet[FRAME_BYTES..].copy_from_slice(&clock::monotonic_ns()?.to_be_bytes());
         self.socket.send_to(&packet, self.peer)?;
         Ok(())
     }
 
     pub fn recv(&self) -> io::Result<Frame> {
-        self.recv_packet().map(|(frame, _)| frame)
+        match self.recv_packet().map_err(skip_invalid)?.0 {
+            WireFrame::Extended(frame) => Ok(frame),
+            WireFrame::Standard(_) => Err(ErrorKind::WouldBlock.into()),
+        }
     }
 
     /// Receive a frame and its loopback peer's send time on the local monotonic timeline.
     pub fn recv_timestamped(&self) -> io::Result<(Frame, Instant)> {
+        match self.recv_wire_timestamped().map_err(skip_invalid)? {
+            (WireFrame::Extended(frame), received) => Ok((frame, received)),
+            (WireFrame::Standard(_), _) => Err(ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    pub fn recv_wire_timestamped(&self) -> io::Result<(WireFrame, Instant)> {
         let (frame, sent_ns) = self.recv_packet()?;
         // Sample Instant first so a pause between clock reads can only increase the age.
         let now = Instant::now();
@@ -105,7 +163,7 @@ impl SimSocket {
         Ok((frame, sent))
     }
 
-    fn recv_packet(&self) -> io::Result<(Frame, u64)> {
+    fn recv_packet(&self) -> io::Result<(WireFrame, u64)> {
         // One extra byte distinguishes an oversized datagram from a valid packet.
         let mut packet = [0; PACKET_BYTES + 1];
         let (size, source) = match self.socket.recv_from(&mut packet) {
@@ -122,16 +180,39 @@ impl SimSocket {
             Err(error) => return Err(error),
         };
         let id = u32::from_be_bytes(packet[..4].try_into().unwrap());
-        if size != PACKET_BYTES || source != self.peer.into() || id > MAX_EXTENDED_ID {
+        if source != self.peer.into() {
             return Err(ErrorKind::WouldBlock.into());
         }
-        Ok((
-            Frame {
+        if size != PACKET_BYTES {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let frame = if id <= MAX_EXTENDED_ID {
+            WireFrame::Extended(Frame {
                 id,
                 data: packet[4..FRAME_BYTES].try_into().unwrap(),
-            },
+            })
+        } else {
+            if id & !(STANDARD_FLAG | 0xf0000 | 0x7ff) != 0 || id & STANDARD_FLAG == 0 {
+                return Err(ErrorKind::InvalidData.into());
+            }
+            let len = ((id >> 16) & 0xf) as usize;
+            let data = packet[4..FRAME_BYTES]
+                .get(..len)
+                .ok_or(ErrorKind::InvalidData)?;
+            WireFrame::Standard(StandardFrame::new((id & 0x7ff) as u16, data).unwrap())
+        };
+        Ok((
+            frame,
             u64::from_be_bytes(packet[FRAME_BYTES..PACKET_BYTES].try_into().unwrap()),
         ))
+    }
+}
+
+fn skip_invalid(error: io::Error) -> io::Error {
+    if error.kind() == ErrorKind::InvalidData {
+        ErrorKind::WouldBlock.into()
+    } else {
+        error
     }
 }
 
@@ -205,6 +286,15 @@ mod tests {
             endpoint.recv_timestamped().unwrap_err().kind(),
             ErrorKind::WouldBlock
         );
+
+        for data in [&[][..], &[0x35], &[0x01, 1, 2, 3, 4, 5, 6], &[0xff; 8]] {
+            let frame = StandardFrame::new(0x7ff, data).unwrap();
+            sender.send_standard(frame).unwrap();
+            assert_eq!(
+                endpoint.recv_wire_timestamped().unwrap().0,
+                WireFrame::Standard(frame)
+            );
+        }
 
         let frame = Frame {
             id: 1,

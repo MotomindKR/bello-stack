@@ -37,7 +37,6 @@
                 grpcio-tools
                 hatchling
                 mypy
-                pyyaml
                 pytest
               ]))
               ruff

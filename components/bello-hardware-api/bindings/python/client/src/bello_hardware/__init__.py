@@ -1,6 +1,12 @@
 """Blocking Python interface to the Bello hardware daemon."""
 
-from bello_hardware_api.hardware_pb2 import CommandResult, DeviceState, GroupCause, GroupState
+from bello_hardware_api.hardware_pb2 import (
+    CommandResult,
+    DeviceState,
+    GroupCause,
+    GroupState,
+    HandMode,
+)
 
 from ._inventory import Inventory, MotorGroup
 from .control import CommandReceipt, ControlSession
@@ -44,6 +50,9 @@ from .types import (
     ControlState,
     CoordinateTarget,
     DeviceStatus,
+    HandInfo,
+    HandSample,
+    HandState,
     HardwareStateFrame,
     Imu,
     Motor,
@@ -76,6 +85,10 @@ __all__ = [
     "DeviceStatus",
     "GroupCause",
     "GroupState",
+    "HandInfo",
+    "HandMode",
+    "HandSample",
+    "HandState",
     "HardwareStateFrame",
     "Imu",
     "InvalidSessionStateError",

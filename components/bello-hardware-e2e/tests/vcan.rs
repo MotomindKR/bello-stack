@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "vcan/hands.rs"]
+mod hands;
 #[allow(dead_code)]
 mod support;
 

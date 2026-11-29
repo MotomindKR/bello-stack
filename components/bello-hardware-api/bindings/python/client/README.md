@@ -20,6 +20,7 @@ with Robot.connect() as robot:
 
 | Call | Result |
 | --- | --- |
+| `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
 | `robot.refresh_inventory()` | Fetch and cache new inventory. Existing groups and readers keep their snapshot. |
 | `robot.states(groups=..., imus=...).read(timeout=...)` | One complete frame for the selection. Check sample ages, round-trip time, and sample span before using it for control. |
 | `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
@@ -43,6 +44,7 @@ with Robot.connect() as robot:
 
 | Operation | Behavior |
 | --- | --- |
+| `control.set_hand_positions("left", bytes([64] * 6), valid_for=0.2)` | Send a one-shot O6 target on the running arm session. Validity is in seconds. |
 | `control.send(targets)` | Wait for capacity and daemon acknowledgement. |
 | `control.try_submit(targets)` | Return a receipt or raise `CommandQueueFullError`. Call `receipt.result()` to wait. Default capacity is one. |
 | `control.stop()` / `control.resume(targets)` | Hold damping or resume with fresh targets. Repeated stops keep the group damped. |
