@@ -1,13 +1,9 @@
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::HashSet, time::Duration};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 
-use super::{HardwareDescription, validate::load_yaml};
+use super::{GroupConfig, LogicalBusConfig};
 use crate::domain::{BusName, GroupName};
 
 pub(crate) const O6_AXES: [&str; 6] = [
@@ -40,16 +36,10 @@ pub(crate) struct HandSpec {
     pub mode: HandMode,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Inventory {
-    hardware: PathBuf,
-    hands: BTreeMap<String, Hand>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Hand {
+pub(crate) struct HandConfig {
+    name: String,
     model: String,
     group: String,
     bus: String,
@@ -57,33 +47,20 @@ struct Hand {
     palm_frame: String,
 }
 
-pub(super) fn load(
-    description_path: &Path,
-    description: &HardwareDescription,
+pub(super) fn resolve(
+    declarations: Vec<HandConfig>,
+    groups: &[GroupConfig],
+    buses: &[LogicalBusConfig],
     mode: HandMode,
 ) -> Result<Vec<HandSpec>> {
-    let path = description_path.with_file_name("hands.yaml");
-    if mode == HandMode::Disabled && !path.try_exists()? {
-        return Ok(Vec::new());
-    }
-    let inventory: Inventory = load_yaml(&path)?;
-    let owner = path.with_file_name(inventory.hardware);
     ensure!(
-        owner
-            .canonicalize()
-            .with_context(|| format!("invalid hardware path {}", owner.display()))?
-            == description_path.canonicalize()?,
-        "{} belongs to a different hardware description",
-        path.display()
-    );
-    ensure!(
-        !inventory.hands.is_empty(),
-        "empty hand inventory in {}",
-        path.display()
+        mode == HandMode::Disabled || !declarations.is_empty(),
+        "hand_mode requires hands in the hardware description"
     );
     let mut addresses = HashSet::new();
     let mut hands = Vec::new();
-    for (name, hand) in inventory.hands {
+    for hand in declarations {
+        let name = hand.name;
         ensure!(!name.trim().is_empty(), "empty hand name");
         ensure!(
             hand.model == "linker_o6",
@@ -91,16 +68,12 @@ pub(super) fn load(
             hand.model
         );
         ensure!(
-            description
-                .motor_groups
-                .iter()
-                .any(|group| group.name == hand.group),
+            groups.iter().any(|group| group.name == hand.group),
             "hand {name}: unknown parent group {}",
             hand.group
         );
         ensure!(
-            description
-                .logical_buses
+            buses
                 .iter()
                 .any(|bus| bus.name == hand.bus && bus.bitrate == 1_000_000),
             "hand {name}: expected a declared 1 Mbit/s bus, got {}",
@@ -125,5 +98,10 @@ pub(super) fn load(
             mode,
         });
     }
+    hands.sort_by(|a, b| a.name.cmp(&b.name));
+    ensure!(
+        hands.windows(2).all(|pair| pair[0].name != pair[1].name),
+        "duplicate hand name"
+    );
     Ok(hands)
 }

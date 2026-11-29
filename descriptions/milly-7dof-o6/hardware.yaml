@@ -16,6 +16,20 @@ logical_buses:
     maximum_utilization: 0.75
     reconnect: { initial_delay_ms: 100, maximum_delay_ms: 5000 }
 
+hands:
+  - name: left
+    model: linker_o6
+    group: dual_arm
+    bus: can0
+    can_id: 0x28
+    palm_frame: left_palm_eef
+  - name: right
+    model: linker_o6
+    group: dual_arm
+    bus: can1
+    can_id: 0x27
+    palm_frame: right_palm_eef
+
 motors:
   - name: left_joint_1
     coordinate: left_joint_1

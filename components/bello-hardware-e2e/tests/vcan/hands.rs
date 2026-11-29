@@ -41,13 +41,14 @@ async fn mixed_bus_accepts_only_polled_hand_replies_and_survives_hand_loss() -> 
         OpenOptions::new().append(true).open(&hardware)?,
         "hand_mode: monitor"
     )?;
-    fs::write(
-        directory.path().join("hands.yaml"),
-        "\
-hardware: e2e-hardware.yaml
+    let mut description = OpenOptions::new()
+        .append(true)
+        .open(directory.path().join("e2e-hardware.yaml"))?;
+    description.write_all(
+        b"
 hands:
-  left: {model: linker_o6, group: e2e_group, bus: e2e_can, can_id: 0x28, palm_frame: second}
-  right: {model: linker_o6, group: e2e_group, bus: e2e_can, can_id: 0x27, palm_frame: tip}
+  - {name: left, model: linker_o6, group: e2e_group, bus: e2e_can, can_id: 0x28, palm_frame: second}
+  - {name: right, model: linker_o6, group: e2e_group, bus: e2e_can, can_id: 0x27, palm_frame: tip}
 ",
     )?;
     fs::write(&motors, support::config::emulator(PEER))?;

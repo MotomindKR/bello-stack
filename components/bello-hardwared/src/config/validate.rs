@@ -99,7 +99,12 @@ impl Config {
                 bail!("deployment maps unknown logical bus {bus}");
             }
         }
-        let hands = super::hands::load(description_path, &description, deployment.hand_mode)?;
+        let hands = super::hands::resolve(
+            description.hands,
+            &description.motor_groups,
+            &description.logical_buses,
+            deployment.hand_mode,
+        )?;
         let buses = description
             .logical_buses
             .into_iter()

@@ -42,8 +42,8 @@ The [seven-axis Milly](../descriptions/milly-7dof/) and [dual stereo fixture](..
 
 ### Linker O6 hands
 
-On the dual Milly O6 profiles, `ListHardware` returns the two hands from
-`hands.yaml` separately from the 14 arm motors. The deployment's top-level
+On the dual Milly O6 profiles, `ListHardware` returns the two hands from the
+`hands` section of `hardware.yaml` separately from the 14 arm motors. The deployment's top-level
 `hand_mode` selects how hardwared uses the existing arm buses.
 
 | `hand_mode` | Traffic | Transports |
