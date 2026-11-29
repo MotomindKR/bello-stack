@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,7 @@ struct State {
     // Some transports queue frames before exposing them without a host timestamp.
     received_count: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     receive_cutoff: u64,
+    standard_cutoff: HashMap<u16, u64>,
     traffic: Traffic,
 }
 
@@ -72,6 +73,7 @@ impl Default for BusAccess {
                 connected: false,
                 received_count: None,
                 receive_cutoff: 0,
+                standard_cutoff: HashMap::new(),
                 traffic: Traffic::Ordinary(FeedbackWindow::INITIAL),
             }),
             received: Condvar::new(),
@@ -96,11 +98,59 @@ impl BusAccess {
         }
     }
 
+    pub(super) fn begin_standard_write(&self, window: FeedbackWindow, id: u16) -> bool {
+        let mut state = self.state.lock();
+        if !state.connected
+            || !matches!(state.traffic, Traffic::Ordinary(current) if current == window)
+        {
+            return false;
+        }
+        // GS-USB counts arrivals before waking its receiver. Exclude replies already queued at TX.
+        if let Some(count) = state.received_count.as_ref().map(|count| count()) {
+            state.standard_cutoff.insert(id, count);
+        }
+        true
+    }
+
+    pub(super) fn reject_during_maintenance(&self, received: Instant, sequence: Option<u64>) {
+        let mut state = self.state.lock();
+        if sequence.is_none_or(|n| n > state.receive_cutoff)
+            && matches!(state.traffic, Traffic::Maintenance(Reservation::Active { since, .. }) if received >= since)
+        {
+            state.traffic = Traffic::Maintenance(Reservation::Failed(
+                "unexpected frame outside the extended eight-byte firmware protocol during maintenance".into()
+            ));
+            self.received.notify_all();
+        }
+    }
+
+    pub(super) fn standard_receive_window(
+        &self,
+        id: u16,
+        received: Instant,
+        sequence: Option<u64>,
+    ) -> Option<FeedbackWindow> {
+        let state = self.state.lock();
+        if let Traffic::Ordinary(window) = state.traffic
+            && state.connected
+            && window.accepts(received)
+            && sequence.is_none_or(|sequence| {
+                sequence > state.receive_cutoff
+                    && sequence > state.standard_cutoff.get(&id).copied().unwrap_or(0)
+            })
+        {
+            Some(window)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn connected(&self, received_count: Option<Box<dyn Fn() -> u64 + Send + Sync>>) {
         let mut state = self.state.lock();
         state.connected = true;
         state.received_count = received_count;
         state.receive_cutoff = 0;
+        state.standard_cutoff.clear();
     }
 
     pub(super) fn disconnected(&self, detail: &str) {
@@ -160,25 +210,6 @@ impl BusAccess {
                 frames: VecDeque::new(),
             });
         }
-    }
-
-    pub(super) fn reject_unrepresentable_frame(
-        &self,
-        received: Instant,
-        sequence: Option<u64>,
-    ) -> Result<(), String> {
-        let mut state = self.state.lock();
-        if sequence.is_none_or(|sequence| sequence > state.receive_cutoff)
-            && let Traffic::Maintenance(reservation @ Reservation::Active { .. }) =
-                &mut state.traffic
-            && matches!(reservation, Reservation::Active { since, .. } if received >= *since)
-        {
-            let detail = "maintenance received a frame outside the extended eight-byte CAN format";
-            *reservation = Reservation::Failed(detail.into());
-            self.received.notify_all();
-            return Err(detail.into());
-        }
-        Ok(())
     }
 
     pub(super) fn route(
@@ -362,6 +393,27 @@ mod tests {
             });
             access.reserve(BusName::from("test"), requests).unwrap()
         })
+    }
+
+    #[test]
+    fn usb_hand_poll_discards_preexisting_replies_for_only_its_id() {
+        let access = BusAccess::default();
+        access.connected(Some(Box::new(|| 12)));
+        let window = access.feedback_window().unwrap();
+        assert!(access.begin_standard_write(window, 0x27));
+        let received = Instant::now();
+        assert_eq!(
+            access.standard_receive_window(0x27, received, Some(12)),
+            None
+        );
+        assert_eq!(
+            access.standard_receive_window(0x27, received, Some(13)),
+            Some(window)
+        );
+        assert_eq!(
+            access.standard_receive_window(0x28, received, Some(12)),
+            Some(window)
+        );
     }
 
     #[test]

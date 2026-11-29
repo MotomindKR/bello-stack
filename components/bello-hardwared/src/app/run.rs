@@ -13,6 +13,7 @@ use crate::api::grpc::GrpcListenSpec;
 use crate::api::grpc::HardwareGrpc;
 use crate::config::ResolvedTopology;
 use crate::telemetry::Telemetry;
+use bello_hardware_api::hand_service_server::HandServiceServer;
 use bello_hardware_api::hardware_service_server::HardwareServiceServer;
 use bello_hardware_api::motor_configuration_service_server::MotorConfigurationServiceServer;
 
@@ -73,12 +74,14 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
         let grpc = HardwareGrpc::new(daemon.clone(), shutdown.clone());
         let maintenance = maintenance.then(|| MotorConfigurationServiceServer::new(grpc.clone()));
         let cameras = bello_hardware_api::camera::camera_source_service_server::CameraSourceServiceServer::new(cameras.clone());
+        let hands = HandServiceServer::new(grpc.clone());
         let service = HardwareServiceServer::new(grpc);
         let future: ServerFuture = match incoming {
             GrpcIncoming::Tcp(incoming) => Box::pin(
                 server
                     .add_service(service)
                     .add_service(cameras)
+                    .add_service(hands)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown)),
             ),
@@ -88,6 +91,7 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
                 server
                     .add_service(service)
                     .add_service(cameras)
+                    .add_service(hands)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown))
                     .await

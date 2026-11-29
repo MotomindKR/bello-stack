@@ -25,6 +25,7 @@ pub(crate) struct ResolvedMotor {
 
 #[derive(Clone)]
 pub(crate) struct ResolvedTopology {
+    pub(crate) hands: Vec<super::HandSpec>,
     pub(crate) cameras: Option<bello_hardware_api::camera::config::Source>,
     telemetry_capacity: usize,
     motor_velocity_filter: MotorVelocityFilterConfig,
@@ -282,12 +283,43 @@ impl ResolvedTopology {
             used_buses.insert(bus.clone());
             motors.insert(name, ResolvedMotor { spec, group });
         }
+        let mut hands = config.hands;
+        for hand in &hands {
+            anyhow::ensure!(
+                robot_description.link(&hand.palm_frame).is_some(),
+                "hand {} refers to unknown URDF link {}",
+                hand.name,
+                hand.palm_frame
+            );
+        }
+        hands.retain(|hand| groups.contains_key(&hand.group));
+        for hand in hands
+            .iter()
+            .filter(|hand| hand.mode != super::HandMode::Disabled)
+        {
+            let bus = buses.get(&hand.bus).with_context(|| {
+                format!(
+                    "missing transport for CAN bus {} used by hand {}",
+                    hand.bus, hand.name
+                )
+            })?;
+            if hand.mode == super::HandMode::Control
+                && !matches!(bus.transport, super::BusTransportConfig::Sim(_))
+            {
+                bail!(
+                    "hand {}: control requires a sim CAN transport until physical stop and bus timing have been verified",
+                    hand.name
+                );
+            }
+            used_buses.insert(hand.bus.clone());
+        }
         if let Some(unused) = buses.keys().find(|name| !used_buses.contains(*name)) {
-            bail!("CAN bus {unused} has no motors in the enabled groups");
+            bail!("CAN bus {unused} has no devices in the enabled groups");
         }
 
-        validate_bus_utilization(&buses, &motors, &groups)?;
+        validate_bus_utilization(&buses, &motors, &groups, &hands)?;
         Ok(Self {
+            hands,
             cameras,
             telemetry_capacity: config.runtime.telemetry_capacity,
             motor_velocity_filter: config.runtime.motor_velocity_filter,
@@ -353,9 +385,15 @@ fn validate_bus_utilization(
     buses: &HashMap<BusName, BusSpec>,
     motors: &HashMap<MotorName, ResolvedMotor>,
     groups: &HashMap<GroupName, GroupSpec>,
+    hands: &[super::HandSpec],
 ) -> Result<()> {
     for bus in buses.values() {
-        let mut frames_per_second = 0.0;
+        // Reserve one reply per outgoing request, including when a target uses the slot.
+        let hands_on_bus = hands
+            .iter()
+            .filter(|hand| hand.bus == bus.name && hand.mode != super::HandMode::Disabled)
+            .count();
+        let mut frames_per_second = 2.0 * hands_on_bus as f64 / super::O6_TX_PERIOD.as_secs_f64();
         for group in groups.values() {
             let motors_on_bus = group
                 .motors

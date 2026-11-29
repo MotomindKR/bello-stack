@@ -14,6 +14,7 @@ use crate::domain::{
     BusName, CommandBatch, CommandError, GroupName, ImuName, MotorName, SerialDeviceName,
 };
 use crate::hardware::can::BusManager;
+use crate::hardware::hand::{HandState, Hands};
 use crate::hardware::imu::{ImuHandle, ImuWorker};
 use crate::hardware::lifecycle::DeviceStatus;
 use crate::hardware::power_board::PowerBoardWorker;
@@ -40,6 +41,7 @@ pub struct HardwareDaemon {
     group_workers: Mutex<Vec<GroupWorker>>,
     imu_workers: Vec<ImuWorker>,
     pub(crate) power_workers: Mutex<HashMap<PowerBoardName, PowerBoardWorker>>,
+    hands: Hands,
     motor_workers: MotorManager,
     bus_workers: BusManager,
     serial_workers: SerialManager,
@@ -69,10 +71,16 @@ impl HardwareDaemon {
             imus.insert(name.clone(), worker.handle.clone());
             imu_workers.push(worker);
         }
+        let hands = Hands::start(&topology.hands, &bus_workers)?;
         let mut groups = HashMap::new();
         let mut group_workers = Vec::new();
         for (name, group) in topology.groups() {
-            let worker = GroupWorker::spawn(group, &motor_workers, telemetry.clone())?;
+            let worker = GroupWorker::spawn(
+                group,
+                &motor_workers,
+                hands.controlled_by(name),
+                telemetry.clone(),
+            )?;
             groups.insert(name.clone(), worker.handle());
             group_workers.push(worker);
         }
@@ -97,6 +105,7 @@ impl HardwareDaemon {
             group_workers: Mutex::new(group_workers),
             imu_workers,
             power_workers: Mutex::new(HashMap::new()),
+            hands,
             motor_workers,
             bus_workers,
             serial_workers,
@@ -164,6 +173,60 @@ impl HardwareDaemon {
 
     pub(crate) fn motor_feedback(&self, name: &MotorName) -> Option<TimedFeedback> {
         self.motor_workers.feedback(name)
+    }
+
+    pub(crate) fn hand_state(&self, name: &str) -> Option<HandState> {
+        if let Some(hand) = self.hands.handles.get(name) {
+            return Some(hand.state());
+        }
+        self.topology
+            .hands
+            .iter()
+            .find(|hand| hand.name == name)
+            .map(|_| HandState {
+                captured: Instant::now(),
+                positions: None,
+                faults: None,
+            })
+    }
+
+    pub(crate) async fn set_hand_positions(
+        &self,
+        name: &str,
+        token: crate::domain::LeaseToken,
+        positions: [u8; 6],
+        valid_for: Duration,
+    ) -> Result<()> {
+        let expires = Instant::now() + valid_for;
+        let caller = Arc::new(());
+        let (reply, deadline) = {
+            let _gate = self.lease_gate.lock();
+            anyhow::ensure!(
+                !self.shutting_down.load(Ordering::Acquire),
+                "hardware daemon is shutting down"
+            );
+            let hand = self
+                .hands
+                .handles
+                .get(name)
+                .ok_or_else(|| anyhow!("unknown or disabled hand {name}"))?;
+            let (_, lease_expires) = self.leases.verify_until(&hand.spec.group, token)?;
+            let (session, generation) = self.group(&hand.spec.group)?.hand_session()?;
+            let deadline = expires.min(lease_expires);
+            (
+                hand.submit(
+                    positions,
+                    deadline,
+                    session,
+                    generation,
+                    Arc::downgrade(&caller),
+                )?,
+                deadline,
+            )
+        };
+        tokio::time::timeout_at(deadline.into(), reply)
+            .await
+            .map_err(|_| anyhow!("hand target deadline elapsed"))??
     }
 
     pub(crate) fn imu(&self, name: &ImuName) -> Option<&ImuHandle> {
@@ -343,6 +406,7 @@ impl HardwareDaemon {
             if self.shutting_down.swap(true, Ordering::AcqRel) {
                 return;
             }
+            self.hands.request_shutdown();
         }
         for (name, handle) in &self.groups {
             if !self.configuration.blocks(name) {

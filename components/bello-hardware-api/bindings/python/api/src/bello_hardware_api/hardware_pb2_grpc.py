@@ -574,6 +574,121 @@ class HardwareService:
             _registered_method=True)
 
 
+class HandServiceStub:
+    """Missing associated documentation comment in .proto file."""
+
+    def __init__(self, channel):
+        """Constructor.
+
+        Args:
+            channel: A grpc.Channel.
+        """
+        self.GetHandState = channel.unary_unary(
+                '/bello.hardware.v1.HandService/GetHandState',
+                request_serializer=hardware__pb2.GetHandStateRequest.SerializeToString,
+                response_deserializer=hardware__pb2.GetHandStateResponse.FromString,
+                _registered_method=True)
+        self.SetHandPositions = channel.unary_unary(
+                '/bello.hardware.v1.HandService/SetHandPositions',
+                request_serializer=hardware__pb2.SetHandPositionsRequest.SerializeToString,
+                response_deserializer=hardware__pb2.SetHandPositionsResponse.FromString,
+                _registered_method=True)
+
+
+class HandServiceServicer:
+    """Missing associated documentation comment in .proto file."""
+
+    def GetHandState(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SetHandPositions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+
+def add_HandServiceServicer_to_server(servicer, server):
+    rpc_method_handlers = {
+            'GetHandState': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetHandState,
+                    request_deserializer=hardware__pb2.GetHandStateRequest.FromString,
+                    response_serializer=hardware__pb2.GetHandStateResponse.SerializeToString,
+            ),
+            'SetHandPositions': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetHandPositions,
+                    request_deserializer=hardware__pb2.SetHandPositionsRequest.FromString,
+                    response_serializer=hardware__pb2.SetHandPositionsResponse.SerializeToString,
+            ),
+    }
+    generic_handler = grpc.method_handlers_generic_handler(
+            'bello.hardware.v1.HandService', rpc_method_handlers)
+    server.add_generic_rpc_handlers((generic_handler,))
+    server.add_registered_method_handlers('bello.hardware.v1.HandService', rpc_method_handlers)
+
+
+ # This class is part of an EXPERIMENTAL API.
+class HandService:
+    """Missing associated documentation comment in .proto file."""
+
+    @staticmethod
+    def GetHandState(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bello.hardware.v1.HandService/GetHandState',
+            hardware__pb2.GetHandStateRequest.SerializeToString,
+            hardware__pb2.GetHandStateResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SetHandPositions(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bello.hardware.v1.HandService/SetHandPositions',
+            hardware__pb2.SetHandPositionsRequest.SerializeToString,
+            hardware__pb2.SetHandPositionsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+
 class MotorConfigurationServiceStub:
     """Inspect and maintain stopped RobStride motors under an exclusive CAN bus reservation.
     """

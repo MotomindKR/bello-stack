@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
@@ -10,15 +11,16 @@ use super::PeriodicControl;
 use super::maintenance::{MaintenanceRequest, MaintenanceWork};
 use super::periodic::PeriodicBatch;
 use super::{
-    BatchFailure, BusSpec, BusTxQueues, CanFrame, ControlBatch, PriorityBatch, PriorityBatchKind,
-    ReceivedFrame,
+    BatchFailure, BusSpec, BusTxQueues, CanFrame, ControlBatch, FrameSinks, PriorityBatch,
+    PriorityBatchKind, StandardFrame, StandardWrite,
 };
-use crate::config::BusTransportConfig;
+use crate::config::{BusTransportConfig, O6_REPLY_TIMEOUT, O6_TX_PERIOD};
 use crate::hardware::lifecycle::{DeviceLifecycle, wait_for_stop};
 
 enum Outbound {
     Maintenance(MaintenanceRequest),
     Control(ControlBatch),
+    Standard(StandardWrite),
     Priority(PriorityBatch),
     Periodic(PeriodicControl, Arc<PeriodicBatch>),
 }
@@ -31,6 +33,7 @@ mod usb;
 
 trait FrameWriter {
     fn write_frame(&self, frame: CanFrame) -> Result<(), WriteFailure>;
+    fn write_standard(&self, frame: StandardFrame) -> Result<(), WriteFailure>;
     fn fence_writes(&self) -> Result<(), String>;
 }
 
@@ -55,7 +58,7 @@ const BACKPRESSURE_POLL: Duration = Duration::from_micros(100);
 pub(super) fn run(
     spec: BusSpec,
     queues: BusTxQueues,
-    frames: Sender<ReceivedFrame>,
+    frames: FrameSinks,
     lifecycle: DeviceLifecycle,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -86,6 +89,7 @@ fn run_tx<W: FrameWriter>(
     session_stop: &AtomicBool,
     failure: &Sender<String>,
 ) {
+    let mut last_hand_write: HashMap<u16, Instant> = HashMap::new();
     while let Some(outbound) = receive_prioritized(queues, shutdown, session_stop) {
         let generation = queues.access.ordinary_generation();
         match outbound {
@@ -99,9 +103,15 @@ fn run_tx<W: FrameWriter>(
                                     let _ = batch.completion.send(Err(BatchFailure::Maintenance));
                                 }
                             }
-                            writer
-                                .fence_writes()
-                                .map(|()| queues.access.activate(request.generation))
+                            writer.fence_writes().map(|()| {
+                                if let Some(last) = last_hand_write.values().max() {
+                                    thread::sleep(
+                                        (*last + O6_REPLY_TIMEOUT)
+                                            .saturating_duration_since(Instant::now()),
+                                    );
+                                }
+                                queues.access.activate(request.generation);
+                            })
                         }
                         MaintenanceWork::Write(frame) => write_with_backpressure(
                             frame,
@@ -124,6 +134,10 @@ fn run_tx<W: FrameWriter>(
                     }
                 };
                 if let Err(detail) = &result {
+                    if let Err(reason) = queues.access.check_request(&request) {
+                        let _ = request.completion.send(Err(reason));
+                        continue;
+                    }
                     queues.access.disconnected(detail);
                     let _ = failure.try_send(detail.clone());
                 }
@@ -132,6 +146,35 @@ fn run_tx<W: FrameWriter>(
                 if failed {
                     break;
                 }
+            }
+            Outbound::Standard(request) => {
+                let id = request.frame.id();
+                let spaced = last_hand_write
+                    .get(&id)
+                    .is_none_or(|last| last.elapsed() >= O6_TX_PERIOD);
+                let valid = spaced
+                    && (request.admitted)()
+                    && Instant::now() < request.expires_at
+                    && queues.access.begin_standard_write(request.window, id);
+                let started = Instant::now();
+                let result = if valid && started < request.expires_at {
+                    let result = writer.write_standard(request.frame);
+                    let completed = Instant::now();
+                    last_hand_write.insert(id, completed);
+                    match result {
+                        Ok(()) => Ok((started, completed)),
+                        Err(error) if error.queue_full => Err(error.detail),
+                        Err(error) => {
+                            let _ = request.completion.send(Err(error.detail.clone()));
+                            queues.access.disconnected(&error.detail);
+                            let _ = failure.try_send(error.detail);
+                            break;
+                        }
+                    }
+                } else {
+                    Err("standard CAN transmit expired, revoked or rate limited".into())
+                };
+                let _ = request.completion.send(result);
             }
             Outbound::Periodic(_, ref batch) if Some(batch.bus_generation) != generation => {}
             Outbound::Control(ref batch) if Some(batch.generation) != generation => {}
@@ -431,6 +474,9 @@ fn reject_queued(queues: &BusTxQueues, reason: &str) {
         }
     }
     while queues.control.try_recv().is_ok() {}
+    while let Ok(request) = queues.standard.try_recv() {
+        let _ = request.completion.send(Err(reason.into()));
+    }
 }
 
 fn receive_prioritized(
@@ -475,6 +521,7 @@ fn receive_prioritized(
             recv(queues.configuration) -> batch => return batch.ok().map(Outbound::Priority),
             recv(queues.control) -> batch => return batch.ok().map(Outbound::Control),
             recv(queues.wake) -> _ => {},
+            recv(queues.standard) -> request => return request.ok().map(Outbound::Standard),
             default(timeout) => {}
         }
     }
@@ -526,6 +573,11 @@ mod tests {
                 Ok(())
             }
 
+            fn write_standard(&self, frame: StandardFrame) -> Result<(), WriteFailure> {
+                self.observed.send(u32::from(frame.id())).unwrap();
+                Ok(())
+            }
+
             fn fence_writes(&self) -> Result<(), String> {
                 if !self.fence_started.replace(true) {
                     self.fencing.send(()).unwrap();
@@ -538,6 +590,7 @@ mod tests {
         }
 
         let spec = test_bus_spec();
+        let (standard_tx, standard) = bounded(1);
         let (configuration_tx, configuration) = bounded(2);
         let (safety_tx, safety) = bounded(2);
         let (control_tx, control) = bounded(2);
@@ -559,10 +612,12 @@ mod tests {
             control_tx,
             configuration_tx,
             safety_tx,
+            standard_tx,
             periodic: periodic.clone(),
             wake: wake_tx,
         };
         let queues = BusTxQueues {
+            standard,
             access,
             maintenance,
             safety,
@@ -627,6 +682,16 @@ mod tests {
             bus.enqueue_control_batch(vec![frame(4)], started, started + timeout)
                 .unwrap();
             periodic.publish(vec![frame(5)], started + timeout, 1);
+            let old_window = bus.feedback_window().unwrap();
+            let hand = StandardFrame::new(0x27, &[1]).unwrap();
+            let hand_bus = bus.clone();
+            let queued_hand = scope.spawn(move || {
+                hand_bus.send_standard(old_window, hand, started + timeout, || true)
+            });
+            while queues.standard.is_empty() {
+                assert!(Instant::now() < started + timeout);
+                thread::yield_now();
+            }
 
             scope.spawn(|| reserved_tx.send(bus.reserve_maintenance()).unwrap());
             let deadline = Instant::now() + timeout;
@@ -656,6 +721,15 @@ mod tests {
             reserved.send(frame(6).into()).unwrap();
             assert_eq!(wire.recv_timeout(timeout).unwrap(), 6);
             drop(reserved);
+            assert!(queued_hand.join().unwrap().is_err());
+            let window = bus.feedback_window().unwrap();
+            assert!(
+                bus.send_standard(window, hand, Instant::now() + timeout, || false)
+                    .is_err()
+            );
+            bus.send_standard(window, hand, Instant::now() + timeout, || true)
+                .unwrap();
+            assert_eq!(wire.recv_timeout(timeout).unwrap(), 0x27);
 
             bus.submit_safety_batch(vec![frame(7)])
                 .unwrap()
@@ -892,6 +966,7 @@ mod tests {
             })
             .unwrap();
         let queues = BusTxQueues {
+            standard: crossbeam_channel::never(),
             access: Arc::new(BusAccess::default()),
             maintenance: crossbeam_channel::never(),
             safety,
@@ -950,6 +1025,7 @@ mod tests {
             })
             .unwrap();
         let queues = BusTxQueues {
+            standard: crossbeam_channel::never(),
             access: Arc::new(BusAccess::default()),
             maintenance: crossbeam_channel::never(),
             safety: crossbeam_channel::never(),
@@ -1019,6 +1095,7 @@ mod tests {
             })
             .unwrap();
         let queues = BusTxQueues {
+            standard: crossbeam_channel::never(),
             access: Arc::new(BusAccess::default()),
             maintenance: crossbeam_channel::never(),
             safety: safety_rx,
@@ -1076,6 +1153,7 @@ mod tests {
         let shutdown = AtomicBool::new(false);
         let session_stop = AtomicBool::new(false);
         let queues = BusTxQueues {
+            standard: crossbeam_channel::never(),
             access: Arc::new(BusAccess::default()),
             maintenance: crossbeam_channel::never(),
             safety: safety_rx,

@@ -136,6 +136,19 @@ runtime:
         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
     ));
 
+    first_peer
+        .send_standard(StandardFrame::new(0x27, &[1; 7]).unwrap())
+        .unwrap();
+    assert!(
+        reserved
+            .recv(Duration::from_secs(1))
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected frame")
+    );
+    assert!(reserved.send(request).is_err());
+    assert!(first_bus.status().state.is_online());
+
     // Leave maintenance-era feedback pending at the release boundary.
     first_peer.send(first_frame(8.0)).unwrap();
     drop(reserved);

@@ -54,6 +54,8 @@ pub(crate) struct Config {
     pub(crate) robot_description: PathBuf,
     #[serde(skip)]
     pub(crate) disabled_groups: HashSet<String>,
+    #[serde(skip)]
+    pub(crate) hands: Vec<super::HandSpec>,
     #[serde(default)]
     pub simulation: bool,
     #[serde(default)]
@@ -84,6 +86,8 @@ pub(crate) struct Config {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DeploymentConfig {
+    #[serde(default)]
+    pub hand_mode: super::HandMode,
     pub description: PathBuf,
     #[serde(default)]
     pub simulation: bool,

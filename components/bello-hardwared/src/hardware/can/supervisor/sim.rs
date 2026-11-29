@@ -1,28 +1,35 @@
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use bello_sim_can::SimSocket;
+use bello_sim_can::{SimSocket, WireFrame};
 
 use super::super::BusAccess;
 use super::blocking::BlockingSocket;
-use super::{BusSpec, CanFrame, FrameWriter, ReceivedFrame, WriteFailure};
+use super::{BusSpec, CanFrame, FrameWriter, StandardFrame, WriteFailure};
 use crate::config::BusTransportConfig;
-use crate::domain::BusName;
 
 impl FrameWriter for SimSocket {
     fn write_frame(&self, frame: CanFrame) -> Result<(), WriteFailure> {
-        self.send(frame.into()).map_err(|error| WriteFailure {
-            queue_full: matches!(
-                error.kind(),
-                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-            ),
-            detail: format!("sim CAN write failed: {error}"),
-        })
+        self.send(frame.into()).map_err(write_error)
+    }
+
+    fn write_standard(&self, frame: StandardFrame) -> Result<(), WriteFailure> {
+        self.send_standard(frame).map_err(write_error)
     }
 
     fn fence_writes(&self) -> Result<(), String> {
         Ok(())
+    }
+}
+
+fn write_error(error: io::Error) -> WriteFailure {
+    WriteFailure {
+        queue_full: matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ),
+        detail: format!("sim CAN write failed: {error}"),
     }
 }
 
@@ -40,12 +47,13 @@ impl BlockingSocket for SimSocket {
         Ok((socket.try_clone()?, socket))
     }
 
-    fn receive(&self, bus: &BusName, _: &BusAccess) -> io::Result<Option<ReceivedFrame>> {
-        let (frame, received) = self.recv_timestamped()?;
-        Ok(Some(ReceivedFrame {
-            bus: bus.clone(),
-            frame: frame.into(),
-            received,
-        }))
+    fn receive(&self, access: &BusAccess) -> io::Result<Option<(WireFrame, Instant)>> {
+        match self.recv_wire_timestamped() {
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                access.reject_during_maintenance(Instant::now(), None);
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
     }
 }

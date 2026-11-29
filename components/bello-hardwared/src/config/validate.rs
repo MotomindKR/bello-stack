@@ -99,6 +99,7 @@ impl Config {
                 bail!("deployment maps unknown logical bus {bus}");
             }
         }
+        let hands = super::hands::load(description_path, &description, deployment.hand_mode)?;
         let buses = description
             .logical_buses
             .into_iter()
@@ -188,6 +189,7 @@ impl Config {
         Ok(Self {
             robot_description,
             disabled_groups,
+            hands,
             simulation: deployment.simulation,
             runtime: deployment.runtime,
             grpc: deployment.grpc,
@@ -204,7 +206,7 @@ impl Config {
     }
 }
 
-fn load_yaml<T>(path: &Path) -> Result<T>
+pub(super) fn load_yaml<T>(path: &Path) -> Result<T>
 where
     T: serde::de::DeserializeOwned,
 {
@@ -242,6 +244,56 @@ mod tests {
             .err()
             .expect("missing calibration");
         assert!(format!("{error:#}").contains("missing-camera-calibration.yaml"));
+        Ok(())
+    }
+
+    #[test]
+    fn hand_traffic_requires_headroom_and_physical_motion_requires_commissioning() -> Result<()> {
+        use crate::config::{BusTransportConfig, HandMode};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let path = root.join("../../descriptions/milly-7dof-o6/hardware.yaml");
+        let mut hardware: HardwareDescription = load_yaml(&path)?;
+        let mut deployment: DeploymentConfig =
+            load_yaml(&root.join("config/milly-7dof-dual-o6-sim.yaml"))?;
+        hardware.logical_buses[0].maximum_utilization = 0.22;
+        let resolve = |hardware: &HardwareDescription, deployment: &DeploymentConfig| {
+            ResolvedTopology::resolve(Config::compose(
+                hardware.clone(),
+                deployment.clone(),
+                &path,
+            )?)
+        };
+        resolve(&hardware, &deployment)?;
+        deployment.hand_mode = HandMode::Monitor;
+        let error = resolve(&hardware, &deployment)
+            .err()
+            .expect("shared bus is oversubscribed");
+        assert!(
+            error.to_string().contains("estimated utilization"),
+            "{error}"
+        );
+        hardware.logical_buses[0].maximum_utilization = 0.23;
+        deployment.hand_mode = HandMode::Control;
+        resolve(&hardware, &deployment)?;
+        deployment.bus_transports.insert(
+            "can0".into(),
+            BusTransportConfig::Gsusb {
+                serial: "HAND-BUS".into(),
+                channel: 0,
+            },
+        );
+        let error = resolve(&hardware, &deployment)
+            .err()
+            .expect("physical hand motion");
+        assert!(
+            error
+                .to_string()
+                .contains("control requires a sim CAN transport"),
+            "{error}"
+        );
+        deployment.hand_mode = HandMode::Monitor;
+        resolve(&hardware, &deployment)?;
         Ok(())
     }
 
@@ -598,7 +650,7 @@ motor_groups:
     }
 
     #[test]
-    fn every_can_bus_must_own_a_motor() {
+    fn every_enabled_can_bus_must_own_a_device() {
         let text = r#"
 buses:
   - { name: used, transport: { type: socketcan, interface: can0 } }
@@ -609,7 +661,7 @@ motor_groups:
   - { name: group, motors: [motor_a] }
 "#;
         let error = parse(text).unwrap_err().to_string();
-        assert!(error.contains("CAN bus unused has no motors"), "{error}");
+        assert!(error.contains("CAN bus unused has no devices"), "{error}");
     }
 
     #[test]

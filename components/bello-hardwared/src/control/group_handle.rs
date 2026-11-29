@@ -52,6 +52,7 @@ pub(super) enum LifecycleRequest {
     Operation {
         action: LifecycleAction,
         lease_generation: u64,
+        stop_revision: u64,
         reply: oneshot::Sender<Transition>,
     },
 }
@@ -71,13 +72,34 @@ pub struct GroupHandle {
     pub(super) lease_lost: Arc<AtomicBool>,
     pub(super) emergency_pending: Arc<AtomicBool>,
     pub(super) lease_generation: Arc<AtomicU64>,
+    pub(super) hand_epoch: Arc<AtomicU64>,
+    pub(super) stop_revision: Arc<AtomicU64>,
     pub(super) lease_loss_waiters: Arc<Mutex<Vec<oneshot::Sender<Transition>>>>,
     pub(super) shutdown: Arc<AtomicBool>,
     pub snapshot: Arc<RwLock<GroupSnapshot>>,
 }
 
+/// Odd epochs admit targets during a single running session.
+pub(super) fn close_hand_session(epoch: &AtomicU64) {
+    epoch.update(Ordering::AcqRel, Ordering::Acquire, |old| {
+        (old | 1).wrapping_add(1)
+    });
+}
+
 impl GroupHandle {
+    fn interrupt_hand_commands(&self) {
+        self.stop_revision.fetch_add(1, Ordering::AcqRel);
+        close_hand_session(&self.hand_epoch);
+    }
+
+    pub(crate) fn hand_session(&self) -> anyhow::Result<(Arc<AtomicU64>, u64)> {
+        let epoch = self.hand_epoch.load(Ordering::Acquire);
+        anyhow::ensure!(epoch % 2 == 1, "arm group is not running");
+        Ok((self.hand_epoch.clone(), epoch))
+    }
+
     pub(crate) fn request_shutdown(&self) {
+        self.interrupt_hand_commands();
         self.shutdown.store(true, Ordering::Release);
         if let Some(pending) = self.command_mailbox.lock().take() {
             let _ = pending.reply.send(Err(CommandError::ControllerStopped));
@@ -91,6 +113,7 @@ impl GroupHandle {
     }
 
     pub(crate) fn request_emergency_damping(&self) {
+        self.interrupt_hand_commands();
         self.lease_generation.store(0, Ordering::Release);
         self.emergency_pending.store(true, Ordering::Release);
         let _ = self.wake_tx.try_send(());
@@ -127,10 +150,12 @@ impl GroupHandle {
         if self.shutdown.load(Ordering::Acquire) {
             return Err(GroupQueueError::Stopped);
         }
+        let ends_control = matches!(action, LifecycleAction::Stop | LifecycleAction::Disable);
         let (reply, receiver) = oneshot::channel();
         self.lifecycle_tx
             .try_send(LifecycleRequest::Operation {
                 action,
+                stop_revision: self.stop_revision.load(Ordering::Acquire),
                 lease_generation,
                 reply,
             })
@@ -138,11 +163,15 @@ impl GroupHandle {
                 std::sync::mpsc::TrySendError::Full(_) => GroupQueueError::Full,
                 std::sync::mpsc::TrySendError::Disconnected(_) => GroupQueueError::Disconnected,
             })?;
+        if ends_control {
+            self.interrupt_hand_commands();
+        }
         let _ = self.wake_tx.try_send(());
         Ok(receiver)
     }
 
     pub(crate) fn invalidate_lease(&self) -> oneshot::Receiver<Transition> {
+        self.interrupt_hand_commands();
         let (reply, receiver) = oneshot::channel();
         let mut waiters = self.lease_loss_waiters.lock();
         if self.shutdown.load(Ordering::Acquire) {
@@ -164,6 +193,7 @@ impl GroupHandle {
     }
 
     pub(crate) fn expire_lease(&self) {
+        self.interrupt_hand_commands();
         self.lease_generation.store(0, Ordering::Release);
         self.lease_lost.store(true, Ordering::Release);
         let _ = self.wake_tx.try_send(());
