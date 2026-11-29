@@ -51,7 +51,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --yes pkg-config libudev-dev
+          sudo apt-get install --yes pkg-config libudev-dev libclang-dev libgstreamer-plugins-base1.0-dev
+      - name: macOS camera build dependencies
+        if: runner.os == 'macOS'
+        run: brew install gstreamer
       - name: Clippy
         run: cargo clippy --locked $PORTABLE_PACKAGES --all-targets -- -D warnings
       - name: Test portable components
