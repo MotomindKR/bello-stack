@@ -167,6 +167,95 @@ runtime:
     assert_eq!(latest.published_velocity, latest.value.velocity);
 }
 
+#[test]
+fn hand_feedback_loss_requires_two_new_samples_and_explicit_rearming() {
+    use crate::config::HandMode;
+    use crate::hardware::hand::{HandFault, Hands};
+
+    let (left, left_guard, _left_peer) = sim_bus();
+    let (right, right_guard, peer) = sim_bus();
+    let mut config = Config::load_raw(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/milly-7dof-dual-o6-sim.yaml"),
+    )
+    .unwrap();
+    for bus in &mut config.buses {
+        bus.transport = BusTransportConfig::Sim(if bus.name == "can1" { right } else { left });
+    }
+    let spec = config
+        .hands
+        .iter_mut()
+        .find(|hand| hand.name == "right")
+        .unwrap();
+    spec.mode = HandMode::Control;
+    let topology = ResolvedTopology::resolve(config).unwrap();
+    drop((left_guard, right_guard));
+    let buses = BusManager::start(&topology, Telemetry::new(64)).unwrap();
+    let hands = Hands::start(&topology.hands, &buses).unwrap();
+    let hand = &hands.handles["right"];
+    let bus = buses.handle(&hand.spec.bus).unwrap();
+    let read_poll = || {
+        let (WireFrame::Standard(poll), _) = peer.recv_wire_timestamped().unwrap() else {
+            panic!("expected hand poll")
+        };
+        assert_eq!(poll.id(), hand.spec.can_id);
+        assert_eq!(poll.data().len(), 1);
+        poll.data()[0]
+    };
+    let reply = |reg| {
+        peer.send_standard(StandardFrame::new(hand.spec.can_id, &[reg, 0, 0, 0, 0, 0, 0]).unwrap())
+            .unwrap();
+    };
+    reply(read_poll());
+    reply(read_poll());
+    wait_until(|| hand.arm_control_feedback().is_ok());
+    reply(read_poll());
+    assert_eq!(read_poll(), 0x35);
+
+    // Hold a full receive queue while this hand's outstanding fault read returns nonzero.
+    let (standard, queued) = bounded(1);
+    let sinks = FrameSinks {
+        extended: buses.sinks.extended.clone(),
+        standard,
+    };
+    for fault in [0, 1] {
+        let frame = StandardFrame::new(hand.spec.can_id, &[0x35, fault, 0, 0, 0, 0, 0]).unwrap();
+        sinks
+            .route(
+                &bus.access,
+                &hand.spec.bus,
+                WireFrame::Standard(frame),
+                Instant::now(),
+                None,
+            )
+            .unwrap();
+    }
+    buses.sinks.standard.send(queued.recv().unwrap()).unwrap();
+    let state = hand.state();
+    assert!(!state.positions.unwrap().fresh && !state.faults.unwrap().fresh);
+    assert!(matches!(
+        hand.check_control_feedback(),
+        Err(HandFault::Communication)
+    ));
+    assert!(bus.status().state.is_online());
+
+    assert_eq!(read_poll(), 0x01);
+    reply(0x01);
+    wait_until(|| hand.state().positions.unwrap().fresh);
+    assert!(!hand.state().faults.unwrap().fresh);
+    assert!(matches!(
+        hand.check_control_feedback(),
+        Err(HandFault::Communication)
+    ));
+    assert_eq!(read_poll(), 0x35);
+    reply(0x35);
+    wait_until(|| hand.state().faults.unwrap().fresh);
+    assert!(matches!(
+        hand.check_control_feedback(),
+        Err(HandFault::Communication)
+    ));
+    hand.arm_control_feedback().unwrap();
+}
+
 fn sim_bus() -> (SimBus, UdpSocket, SimSocket) {
     let daemon = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();

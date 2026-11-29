@@ -1,5 +1,6 @@
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -9,7 +10,7 @@ use bello_hardware_api::{
 };
 use bello_sim_can::{SimBus, SimSocket, StandardFrame, WireFrame};
 use robstride_emulator::emulator::Emulator;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
@@ -28,11 +29,12 @@ async fn emulate(
     id: u16,
     measured: u8,
     faults: watch::Receiver<Option<[u8; 6]>>,
+    fault_poll: Arc<Notify>,
     targets: mpsc::UnboundedSender<(u16, Vec<u8>)>,
 ) -> Result<()> {
     socket.set_nonblocking(true)?;
     let mut last = Instant::now();
-    let mut position_reply_at = None;
+    let mut pending_reply = None;
     loop {
         loop {
             match socket.recv_wire_timestamped() {
@@ -42,17 +44,21 @@ async fn emulate(
                         continue;
                     };
                     match frame.data() {
-                        [0x01] => {
+                        [register @ (0x01 | 0x35)] => {
                             ensure!(
-                                position_reply_at.is_none(),
-                                "hand {id:#x} received a second POSITION poll before replying"
+                                pending_reply.is_none(),
+                                "hand {id:#x} polled before replying"
                             );
-                            position_reply_at = Some(Instant::now() + Duration::from_millis(45));
-                        }
-                        [0x35] => {
-                            let mut data = [0x35; 7];
-                            data[1..].copy_from_slice(&faults);
-                            socket.send_standard(StandardFrame::new(id, &data).unwrap())?;
+                            let mut data = [*register; 7];
+                            let values = if *register == 0x01 {
+                                [measured; 6]
+                            } else {
+                                fault_poll.notify_waiters();
+                                faults
+                            };
+                            data[1..].copy_from_slice(&values);
+                            pending_reply =
+                                Some((Instant::now() + Duration::from_millis(135), data));
                         }
                         [1, values @ ..] if values.len() == 6 => {
                             targets.send((id, values.to_vec()))?;
@@ -66,11 +72,11 @@ async fn emulate(
             }
         }
         let now = Instant::now();
-        if position_reply_at.is_some_and(|due| now >= due) {
-            let mut data = [measured; 7];
-            data[0] = 0x01;
+        if let Some((due, data)) = pending_reply
+            && now >= due
+        {
             socket.send_standard(StandardFrame::new(id, &data).unwrap())?;
-            position_reply_at = None;
+            pending_reply = None;
         }
         for feedback in arm.advance(now - last) {
             socket.send(feedback.frame)?;
@@ -149,6 +155,7 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
     )?;
     let (targets, mut sent) = mpsc::unbounded_channel();
     let (right_hand, right_faults) = watch::channel(Some([0; 6]));
+    let fault_polls = [Arc::new(Notify::new()), Arc::new(Notify::new())];
     let mut peers = JoinSet::new();
     for (index, id, measured, faults) in [
         (0, 0x28, 31, watch::channel(Some([0; 6])).1),
@@ -162,6 +169,7 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
             id,
             measured,
             faults,
+            fault_polls[index].clone(),
             targets.clone(),
         ));
     }
@@ -236,10 +244,16 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
         hands.set_hand_positions(unowned).await.unwrap_err().code(),
         tonic::Code::PermissionDenied
     );
+    timeout(Duration::from_secs(2), fault_polls[1].notified()).await?;
     hands.set_hand_positions(target(91)).await?;
     assert_eq!(
         timeout(Duration::from_secs(2), sent.recv()).await?,
         Some((0x27, vec![91; 6]))
+    );
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        scenario::inventory(&client).await?.groups[0].state(),
+        GroupState::Running
     );
     right_hand.send(None)?;
     wait_for_hand(&mut hands, "right", true).await?;
@@ -256,6 +270,7 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
     scenario::enable(&client, &lease).await?;
     scenario::start_control(&client, &lease, 100, commands.clone()).await?;
     let _stream = CommandStream::with_commands(&client, &lease, commands).await?;
+    timeout(Duration::from_secs(2), fault_polls[1].notified()).await?;
     hands.set_hand_positions(target(49)).await?;
     assert_eq!(
         timeout(Duration::from_secs(2), sent.recv()).await?,

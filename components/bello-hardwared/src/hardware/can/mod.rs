@@ -25,7 +25,7 @@ pub(crate) use bello_sim_can::StandardFrame;
 use bello_sim_can::WireFrame;
 
 use maintenance::{BusAccess, BusGeneration, MaintenanceRequest};
-pub(crate) use maintenance::{FeedbackWindow, MaintenanceBus};
+pub(crate) use maintenance::{FeedbackWindow, MaintenanceBus, StandardWindow};
 pub(crate) use periodic::PeriodicControl;
 pub(crate) use spec::BusSpec;
 
@@ -47,7 +47,7 @@ pub(crate) struct ReceivedStandardFrame {
     pub(crate) bus: BusName,
     pub(crate) frame: StandardFrame,
     pub(crate) received: Instant,
-    pub(crate) window: FeedbackWindow,
+    pub(crate) window: StandardWindow,
 }
 
 #[derive(Clone)]
@@ -76,17 +76,7 @@ impl FrameSinks {
                 sequence,
             ),
             WireFrame::Standard(frame) => {
-                if let Some(window) = access.standard_receive_window(frame.id(), received, sequence)
-                {
-                    let _ = self.standard.try_send(ReceivedStandardFrame {
-                        bus: bus.clone(),
-                        frame,
-                        received,
-                        window,
-                    });
-                } else {
-                    access.reject_during_maintenance(received, sequence);
-                }
+                access.route_standard(bus, frame, received, sequence, &self.standard);
                 Ok(())
             }
         }
@@ -95,7 +85,7 @@ impl FrameSinks {
 
 struct StandardWrite {
     frame: StandardFrame,
-    window: FeedbackWindow,
+    window: StandardWindow,
     expires_at: Instant,
     admitted: Box<dyn FnOnce() -> bool + Send>,
     completion: std_mpsc::SyncSender<Result<(Instant, Instant), String>>,
@@ -234,9 +224,13 @@ impl BusHandle {
         self.access.feedback_window()
     }
 
+    pub(crate) fn standard_window(&self, id: u16) -> Option<StandardWindow> {
+        self.access.standard_window(id)
+    }
+
     pub(crate) fn send_standard(
         &self,
-        window: FeedbackWindow,
+        window: StandardWindow,
         frame: StandardFrame,
         expires_at: Instant,
         admitted: impl FnOnce() -> bool + Send + 'static,

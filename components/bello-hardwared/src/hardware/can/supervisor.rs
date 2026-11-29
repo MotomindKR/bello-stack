@@ -682,8 +682,8 @@ mod tests {
             bus.enqueue_control_batch(vec![frame(4)], started, started + timeout)
                 .unwrap();
             periodic.publish(vec![frame(5)], started + timeout, 1);
-            let old_window = bus.feedback_window().unwrap();
             let hand = StandardFrame::new(0x27, &[1]).unwrap();
+            let old_window = bus.standard_window(hand.id()).unwrap();
             let hand_bus = bus.clone();
             let queued_hand = scope.spawn(move || {
                 hand_bus.send_standard(old_window, hand, started + timeout, || true)
@@ -722,7 +722,7 @@ mod tests {
             assert_eq!(wire.recv_timeout(timeout).unwrap(), 6);
             drop(reserved);
             assert!(queued_hand.join().unwrap().is_err());
-            let window = bus.feedback_window().unwrap();
+            let window = bus.standard_window(hand.id()).unwrap();
             assert!(
                 bus.send_standard(window, hand, Instant::now() + timeout, || false)
                     .is_err()

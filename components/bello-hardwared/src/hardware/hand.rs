@@ -12,11 +12,15 @@ use tokio::sync::oneshot;
 use crate::config::{FaultCause, HandMode, HandSpec, O6_REPLY_TIMEOUT, O6_TX_PERIOD};
 use crate::domain::{BusName, GroupName};
 
-use super::can::{BusHandle, BusManager, FeedbackWindow, ReceivedStandardFrame, StandardFrame};
+use super::can::{BusHandle, BusManager, ReceivedStandardFrame, StandardFrame, StandardWindow};
 
 const POSITION: u8 = 0x01;
 const FAULT: u8 = 0x35;
-const MAX_SAMPLE_AGE: Duration = Duration::from_millis(250);
+// A position/fault cycle can include a target. Allow two reply timeouts, a dispatch
+// and spacing period for each of three writes, and one period of scheduling slack.
+const MAX_SAMPLE_AGE: Duration = O6_REPLY_TIMEOUT
+    .saturating_mul(2)
+    .saturating_add(O6_TX_PERIOD.saturating_mul(7));
 const WORKER_PERIOD: Duration = Duration::from_millis(5);
 
 #[derive(Clone, Copy)]
@@ -36,11 +40,11 @@ pub(crate) struct HandState {
 struct Reading {
     values: [u8; 6],
     received: Instant,
-    window: FeedbackWindow,
+    window: StandardWindow,
 }
 
 impl Reading {
-    fn sample(self, now: Instant, window: Option<FeedbackWindow>) -> HandSample {
+    fn sample(self, now: Instant, window: Option<StandardWindow>) -> HandSample {
         HandSample {
             values: self.values,
             received: self.received,
@@ -60,7 +64,7 @@ struct Readings {
 pub(crate) enum HandFault {
     #[error("hand feedback is missing or stale")]
     Stale,
-    #[error("hand bus is unavailable or its connection changed")]
+    #[error("hand CAN feedback was interrupted")]
     Communication,
     #[error("hand reported axis faults {0:?}")]
     Reported([u8; 6]),
@@ -79,7 +83,7 @@ impl HandFault {
 struct Target {
     positions: [u8; 6],
     sequence: u64,
-    window: FeedbackWindow,
+    window: StandardWindow,
     expires: Instant,
     session: Arc<AtomicU64>,
     generation: u64,
@@ -98,7 +102,7 @@ pub(crate) struct HandHandle {
 impl HandHandle {
     pub(crate) fn state(&self) -> HandState {
         let readings = self.readings.read();
-        let window = self.bus.feedback_window();
+        let window = self.bus.standard_window(self.spec.can_id);
         let captured = Instant::now();
         HandState {
             captured,
@@ -107,7 +111,7 @@ impl HandHandle {
         }
     }
 
-    fn healthy_until(&self, window: FeedbackWindow) -> Result<Instant, HandFault> {
+    fn healthy_until(&self, window: StandardWindow) -> Result<Instant, HandFault> {
         let readings = self.readings.read();
         let (Some(positions), Some(faults)) = (readings.positions, readings.faults) else {
             return Err(HandFault::Stale);
@@ -134,7 +138,10 @@ impl HandHandle {
     }
 
     pub(crate) fn check_control_feedback(&self) -> Result<(), HandFault> {
-        let window = self.bus.feedback_window().ok_or(HandFault::Communication)?;
+        let window = self
+            .bus
+            .standard_window(self.spec.can_id)
+            .ok_or(HandFault::Communication)?;
         self.healthy_until(window).map(|_| ())
     }
 
@@ -152,7 +159,7 @@ impl HandHandle {
         );
         let window = self
             .bus
-            .feedback_window()
+            .standard_window(self.spec.can_id)
             .ok_or_else(|| anyhow!("hand bus is unavailable"))?;
         self.healthy_until(window)?;
         let (reply, receiver) = oneshot::channel();
@@ -181,7 +188,7 @@ struct PollRequest {
     register: u8,
     started: Instant,
     deadline: Instant,
-    window: FeedbackWindow,
+    window: StandardWindow,
 }
 
 struct Poller {
@@ -241,7 +248,7 @@ impl Poller {
         }
         self.request = None;
         self.next_tx = now + O6_TX_PERIOD;
-        let Some(window) = self.hand.bus.feedback_window() else {
+        let Some(window) = self.hand.bus.standard_window(self.hand.spec.can_id) else {
             return;
         };
         if self.target_slot {
@@ -281,8 +288,11 @@ impl Poller {
         }
     }
 
-    fn send_target(&mut self, target: &Target, window: FeedbackWindow) -> Result<()> {
-        ensure!(target.window == window, "hand bus reconnected");
+    fn send_target(&mut self, target: &Target, window: StandardWindow) -> Result<()> {
+        ensure!(
+            target.window == window,
+            "hand CAN feedback changed before transmission"
+        );
         let expires = target
             .expires
             .min(self.hand.healthy_until(window)?)
