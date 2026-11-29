@@ -35,68 +35,40 @@ each contract change and review the SDK conversions.
 python components/bello-hardware-api/bindings/python/api/scripts/generate_proto.py
 ```
 
-## Normal checks
+## Testing
 
-From the repository root, run the full test entry point:
+From the repository root run `nix develop --command scripts/test.sh`. In an
+active development shell, run `scripts/test.sh` directly. The runner prints the
+suites selected for this host and the path to a transcript that survives cleanup.
 
-```sh
-nix develop --command scripts/test.sh
-```
+| Suite | What it runs | Host requirements |
+| --- | --- | --- |
+| `workspace` | Rust and Python tests, simulated hardware and camera E2E, protobuf, lint, and Python package installation | Linux Nix shell or macOS with [MuJoCo 3.12.0](../components/bello-sim/README.md) |
+| `can` | Hardwared and hand-driver checks on disposable kernel CAN interfaces | Linux with sudo, vcan, and vxcan |
+| `desktop` | Portable component tests, release archive build, and packaged-daemon smoke test | Linux, macOS, or Windows Git Bash with [native build dependencies](desktop.md) |
 
-On Linux this runs the workspace, virtual CAN, and native desktop suites. The
-workspace covers Rust, MuJoCo, camera streaming, protobuf regeneration, Python
-clients, mesh tooling, and wheel installation. The CAN suite uses sudo to set up
-disposable virtual interfaces and runs the hand tests in a private network
-namespace. The desktop suite builds a release archive and runs its packaged daemon.
+With no arguments, Linux runs all three suites, macOS runs workspace and desktop,
+and Windows runs desktop. To reproduce one job, pass the same suites as CI,
+for example `scripts/test.sh workspace can`. Set `BELLO_DESKTOP_OUTPUT` to
+retain the desktop zip.
 
-Use `scripts/test.sh workspace` for the unprivileged workspace suite, or
-`scripts/test.sh --help` for individual checks. macOS runs the workspace and
-desktop suites and requires MuJoCo 3.12.0 for simulation. On Windows use Git
-Bash and the native build prerequisites to run `scripts/test.sh desktop`.
-Set `BELLO_DESKTOP_OUTPUT` to a directory to retain the desktop zip. Each run
-prints its transcript path. Building the test environments and installing wheel
-dependencies may use the network.
-
-The scheduled upstream firmware comparison can be run separately with
-`scripts/test.sh firmware` and an authenticated GitHub CLI.
-
-Configuration-only validation is quick and does not open
-hardware:
+Use the test name Cargo prints to rerun a failure. For example:
 
 ```sh
-cargo run -p bello-hardwared -- \
-  --check --config components/bello-hardwared/config/bello.yaml
-cargo run -p bello-hardwared -- \
-  --check --config components/bello-hardwared/config/milly-sim.yaml
-cargo run --manifest-path components/motor-emulator/Cargo.toml -- --check
+cargo test -p bello-hardware-e2e --test sim_can control_fault_and_recovery
 ```
 
-Do not hide warnings or make host hardware a prerequisite for ordinary unit and
-workspace tests. Test behavior, protocol semantics, safety invariants, and
-parsing boundaries. The URDF and hardware descriptions own joint geometry, limits,
-and wiring. Exercise the description parser and kinematics with small test
-fixtures. Use the daemon's `--check` command to validate a shipped profile.
+The workspace suite builds `bello-sim` before Cargo discovers the camera tests.
+To run just that target, run `cargo build -p bello-sim` first, then run
+`cargo test -p bello-hardware-e2e --features camera-tests --test cameras`.
 
-For individual gRPC journeys, commands and expected results, see the
-[Bello verification feature map](../.agents/skills/verify-bello/features/README.md).
-
-## Host-vcan integration test
-
-Run `cargo e2e` for gRPC and simulated motor behavior, including faults, recovery,
-and coupled joints on two buses. These tests run in the normal workspace suite
-without creating network interfaces. The fault scenario also runs the Python
-client from the repository's development shell.
-
-Run the Linux SocketCAN suite in the development shell with `scripts/test.sh can`.
-For a manual run on an existing isolated vCAN interface, set
-`BELLO_E2E_CAN_INTERFACE` and run `cargo e2e-vcan`.
-
-To measure command-to-CAN and feedback-to-telemetry latency:
+For a latency measurement, set `BELLO_E2E_CAN_INTERFACE` to an isolated Linux
+vCAN interface and run:
 
 ```sh
-cargo test --release -p bello-hardware-e2e --test vcan \
-  grpc_can_latency_distribution -- --ignored --nocapture
+cargo test --release -p bello-hardware-e2e --test vcan grpc_can_latency_distribution -- --ignored --nocapture
 ```
 
-Set `BELLO_LATENCY_SAMPLES` and `BELLO_LATENCY_CONTROL_RATE_HZ` to change the
-sample count and control frequency.
+`BELLO_LATENCY_SAMPLES` and `BELLO_LATENCY_CONTROL_RATE_HZ` set the sample
+count and control frequency. The [scheduled firmware check](../.github/workflows/motor-firmware.yml)
+compares bundled hashes to the latest upstream release separately.

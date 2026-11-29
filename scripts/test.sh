@@ -4,13 +4,11 @@ cd "$(dirname "$0")/.."
 
 usage() {
   cat <<'HELP'
-Usage: scripts/test.sh [all | workspace | can | desktop | firmware | control | overcurrent | maintenance | stereo | reconnect]...
-  all        All test suites for this host (default)
+Usage: scripts/test.sh [workspace | can | desktop]...
+  With no arguments, run every suite supported on this host.
   workspace  Rust, simulator, protobuf, Python and package checks (Linux/macOS Nix shell)
   can        Linux SocketCAN and hand tests on disposable interfaces (requires sudo)
   desktop    Native portable tests, release build and package smoke test
-  firmware   Compare bundled firmware with the latest upstream GitHub release (online)
-  control, overcurrent, maintenance, stereo, reconnect   Run a single gRPC scenario
 HELP
 }
 case "${1:-}" in -h|--help) usage; exit 0 ;; esac
@@ -39,36 +37,11 @@ if [[ $host == macos && -n ${MUJOCO_DYNAMIC_LINK_DIR:-} ]]; then
   export DYLD_LIBRARY_PATH="$MUJOCO_DYNAMIC_LINK_DIR${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
 fi
 
-journey() {
-  local name
-  local args=(test --locked -p bello-hardware-e2e)
-  local flags=(--exact --nocapture)
-  case "$1" in
-    control) name=control_fault_and_recovery ;;
-    overcurrent) name=power_warning::cog_overcurrent_damps_running_motors_and_revokes_control ;;
-    maintenance) name=configuration::re_zero_and_update_with_another_group_on_the_bus ;;
-    stereo|reconnect)
-      args+=(--features camera-tests)
-      flags+=(--ignored)
-      if [[ $1 == stereo ]]; then
-        run cargo build --locked -p bello-sim
-        name=milly_camera::rendered_stereo_frame
-      else
-        name=power_warning::camera_reconnect_preserves_motor_lease_and_overcurrent_response
-      fi ;;
-  esac
-  run cargo "${args[@]}" --test sim_can "$name" -- "${flags[@]}" | tee "$scratch/result"
-  grep -q '^test result: ok\. 1 passed; 0 failed;' "$scratch/result" || {
-    echo "Cargo did not run $name" >&2; return 1
-  }
-}
-
 workspace() {
   run cargo fmt --all --check
   run cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+  run cargo build --locked -p bello-sim
   run cargo test --workspace --locked --all-features
-  journey stereo
-  journey reconnect
 
   for profile in milly_7dof_gimbal milly_7dof_o6_gimbal; do
     run cargo run --locked -p bello-sim -- check --config "components/bello-sim/config/$profile.yaml"
@@ -95,7 +68,6 @@ workspace() {
 }
 
 can() (
-  [[ $host == linux ]] || { echo 'SocketCAN requires Linux' >&2; exit 2; }
   run cargo run --locked -p bello-hardwared -- --check --config components/bello-hardwared/config/milly-7dof-o6-gimbal.yaml
   run sudo modprobe vcan
   run sudo modprobe vxcan
@@ -127,18 +99,27 @@ desktop() {
   fi
 }
 
-if [[ $# == 0 ]]; then set -- all; fi
+if [[ $# == 0 ]]; then
+  case "$host" in
+    linux) set -- workspace can desktop ;;
+    macos) set -- workspace desktop ;;
+    windows) set -- desktop ;;
+  esac
+fi
 for suite in "$@"; do
   case "$suite" in
-    all)
-      if [[ $host != windows ]]; then workspace; fi
-      if [[ $host == linux ]]; then can; fi
-      desktop ;;
-    workspace) workspace ;;
-    can) can ;;
-    desktop) desktop ;;
-    control|overcurrent|maintenance|stereo|reconnect) journey "$suite" ;;
-    firmware) gh api repos/RobStride/Product_Information/releases/latest | run python3 scripts/check-motor-firmware.py ;;
+    workspace) [[ $host != windows ]] || { echo 'workspace requires Linux or macOS' >&2; exit 2; } ;;
+    can) [[ $host == linux ]] || { echo 'can requires Linux' >&2; exit 2; } ;;
+    desktop) ;;
     *) usage >&2; exit 2 ;;
   esac
 done
+echo "Running on $host: $*" | tee -a "$log"
+case "$host" in
+  macos) echo 'The can suite requires Linux.' | tee -a "$log" ;;
+  windows) echo 'The workspace suite requires Linux or macOS. The can suite requires Linux.' | tee -a "$log" ;;
+esac
+for suite in "$@"; do
+  "$suite"
+done
+echo "Passed on $host: $*" | tee -a "$log"

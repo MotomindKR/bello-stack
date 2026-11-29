@@ -1,4 +1,8 @@
-use super::*;
+use crate::support::{
+    power::{RunningGroup, iwc},
+    scenario::{CommandStream, HardwareClient, inventory},
+};
+use anyhow::{Context, Result};
 use bello_hardware_api::camera::{monotonic_ns, sim_pipe};
 use bello_hardware_api::{
     AcquireLeaseResponse, RenewLeaseRequest,
@@ -6,6 +10,8 @@ use bello_hardware_api::{
 };
 use gst::prelude::*;
 use std::path::{Path, PathBuf};
+use std::{fs, io::Write, time::Duration};
+use tokio::time::{sleep, timeout};
 
 const DECLARATION: &str =
     "- {name: stereo, link: base, layout: stereo, calibration: stereo.yaml, fps: 30}";
@@ -15,8 +21,7 @@ left: &eye {camera_to_link: [0,0,0,1,0,0,0], intrinsics: [8,8,8,8]}
 right: *eye
 ";
 
-pub fn configure(directory: &Path) -> Result<()> {
-    use std::io::Write;
+fn configure(directory: &Path) -> Result<()> {
     fs::write(directory.join("stereo.yaml"), CALIBRATION)?;
     writeln!(
         fs::OpenOptions::new()
@@ -121,7 +126,7 @@ async fn read_both(endpoint: &str, expected: &camera::Frame) -> Result<PathBuf> 
     Ok(PathBuf::from(&local.unixfd_socket))
 }
 
-pub async fn restart_and_check(
+async fn restart_and_check(
     endpoint: &str,
     socket: &Path,
     directory: &Path,
@@ -198,4 +203,43 @@ pub async fn restart_and_check(
     let new = read_both(endpoint, &frame).await?;
     assert_ne!(old, new);
     Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn camera_reconnect_preserves_motor_lease_and_overcurrent_response() -> Result<()> {
+    let tmp = tempfile::tempdir_in("/tmp")?;
+    let socket = tmp.path().join("sim.sock");
+    let mut group = RunningGroup::start(30000, |dir| {
+        configure(dir)?;
+        writeln!(fs::OpenOptions::new().append(true).open(dir.join("hardwared.yaml"))?,
+            "cameras:\n  stereo: {{ type: mujoco, socket: {} }}\n  side: {{ type: mujoco, socket: {} }}",
+            socket.display(), socket.with_file_name("side.sock").display())?;
+        Ok(())
+    }).await?;
+    let _commands = CommandStream::start(&group.client, &group.lease).await?;
+    {
+        let healthy = iwc(0)?;
+        let restart = restart_and_check(
+            &group.endpoint,
+            &socket,
+            group.directory.path(),
+            &mut group.client,
+            &group.lease,
+        );
+        tokio::pin!(restart);
+        let mut heartbeat = tokio::time::interval(Duration::from_millis(10));
+        loop {
+            tokio::select! {
+                result = &mut restart => { result?; break; }
+                _ = heartbeat.tick() => group.board.write_all(&healthy)?,
+            }
+        }
+    }
+    let state = inventory(&group.client).await?.groups.remove(0);
+    assert_eq!(
+        state.state(),
+        bello_hardware_api::GroupState::Running,
+        "{state:?}"
+    );
+    group.check_overcurrent().await
 }

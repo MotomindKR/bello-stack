@@ -1,4 +1,4 @@
-use super::{ManagedProcess, sim};
+use crate::support::{process::ManagedProcess, sim};
 use anyhow::{Context, Result, ensure};
 use bello_hardware_api::camera::{self, camera_source_service_client::CameraSourceServiceClient};
 use serde_yaml::Value;
@@ -58,7 +58,6 @@ fn isolated_profiles(scratch: &Path, grpc: &Path) -> Result<(PathBuf, PathBuf)> 
 }
 
 #[tokio::test]
-#[ignore = "requires cargo build -p bello-sim, MuJoCo rendering and GStreamer unixfd"]
 async fn rendered_stereo_frame() -> Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     let scratch = tmp.path();

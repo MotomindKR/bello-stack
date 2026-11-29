@@ -60,3 +60,7 @@ path = "tests/vcan.rs"
 [[test]]
 name = "transports"
 path = "tests/transports.rs"
+
+[[test]]
+name = "cameras"
+required-features = ["camera-tests"]

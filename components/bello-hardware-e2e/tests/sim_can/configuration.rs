@@ -1,4 +1,5 @@
 use super::*;
+use bello_hardware_api::GetStateFrameResponse;
 use bello_hardware_api::motor_configuration_service_client::MotorConfigurationServiceClient;
 use bello_hardware_api::{
     CancelMotorConfigurationRequest, CommitMotorConfigurationRequest, GetMotorConfigurationRequest,

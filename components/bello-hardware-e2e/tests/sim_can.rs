@@ -3,19 +3,10 @@
 #[allow(dead_code)]
 mod support;
 
-#[path = "support/sim.rs"]
-mod sim;
+use support::{pair::spawn_pair_with_config, scenario::wait_for_frame, sim};
 
 #[path = "sim_can/lower_body.rs"]
 mod lower_body;
-
-#[cfg(feature = "camera-tests")]
-#[path = "sim_can/cameras.rs"]
-mod cameras;
-
-#[cfg(feature = "camera-tests")]
-#[path = "sim_can/milly_camera.rs"]
-mod milly_camera;
 
 #[path = "sim_can/power_warning.rs"]
 mod power_warning;
@@ -31,7 +22,7 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::{GetStateFrameRequest, GetStateFrameResponse, GroupState, MotorCommand};
+use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorCommand};
 use bello_sim_can::SimBus;
 use support::process::ManagedProcess;
 use support::scenario::{
@@ -127,28 +118,6 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
     Ok(())
 }
 
-async fn wait_for_frame(
-    client: &HardwareClient,
-    ready: impl Fn(&GetStateFrameResponse) -> bool,
-) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match client
-                .clone()
-                .get_state_frame(GetStateFrameRequest::default())
-                .await
-            {
-                Ok(frame) if ready(frame.get_ref()) => return anyhow::Ok(()),
-                Ok(_) => (),
-                Err(status) if status.code() == tonic::Code::FailedPrecondition => (),
-                Err(status) => return Err(status.into()),
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await?
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_fault_and_recovery() -> Result<()> {
     let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair()?;
@@ -174,37 +143,4 @@ fn spawn_pair_with_transports(
     emulator_ports: &str,
 ) -> Result<(tempfile::TempDir, String, ManagedProcess, ManagedProcess)> {
     spawn_pair_with_config(ports, emulator_ports, |_| Ok(()))
-}
-
-fn spawn_pair_with_config(
-    ports: &str,
-    emulator_ports: &str,
-    configure: impl FnOnce(&std::path::Path) -> Result<()>,
-) -> Result<(tempfile::TempDir, String, ManagedProcess, ManagedProcess)> {
-    let directory = tempfile::tempdir()?;
-    let deployment = directory.path().join("hardwared.yaml");
-    let emulator_config = directory.path().join("emulator.yaml");
-    let grpc = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
-    support::config::write_hardwared_with_grpc(
-        &deployment,
-        &format!("{{ type: sim, {ports} }}"),
-        &format!("  listen: [{{ type: tcp, address: {grpc} }}]\n  maximum_lease_ms: 30000"),
-        250.0,
-    )?;
-    fs::write(
-        &emulator_config,
-        support::config::emulator(&format!("{{ {emulator_ports} }}")),
-    )?;
-    configure(directory.path())?;
-    let daemon = ManagedProcess::spawn(
-        "hardwared",
-        env!("CARGO_BIN_EXE_hardwared-e2e-fixture"),
-        [&deployment],
-    )?;
-    let emulator = ManagedProcess::spawn(
-        "emulator",
-        env!("CARGO_BIN_EXE_robstride-emulator-e2e-fixture"),
-        [&emulator_config],
-    )?;
-    Ok((directory, format!("http://{grpc}"), daemon, emulator))
 }
