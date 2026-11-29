@@ -1,5 +1,5 @@
 use super::*;
-use bello_camera_api::{HEIGHT, WIDTH};
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "requires offscreen software Mesa; no GPU or CAN devices"]
@@ -138,7 +138,7 @@ fn fisheye_remap_keeps_rgb_order_and_sensor_dimensions() {
 #[test]
 fn asymmetric_focals_and_off_center_principal_point_preserve_pixel_rays() {
     let [fx, fy, cx, cy] = [420., 350., 300., 170.];
-    let p = Projection::for_format(WIDTH, HEIGHT, [fx, fy, cx, cy]).unwrap();
+    let p = Projection::for_format(640, 360, [fx, fy, cx, cy]).unwrap();
     let mut view: crate::ffi::mjvGLCamera = unsafe { std::mem::zeroed() };
     p.apply_frustum(&mut view);
     let near = f64::from(view.frustum_near);

@@ -1,6 +1,7 @@
 //! Publish one encoded exposure to WatchFrames and local GStreamer consumers.
-use crate::{Frames, proto};
+use super::frames::Frames;
 use anyhow::{Context, Result, ensure};
+use bello_hardware_api::camera as proto;
 use gst::prelude::*;
 use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc};
 
@@ -32,7 +33,7 @@ impl AsRef<[u8]> for Jpeg {
 impl Publisher {
     pub fn new(cameras: Vec<(proto::Camera, proto::CameraLayout)>) -> Result<Self> {
         gst::init()?;
-        let mut frames = Frames::configured(cameras.iter().map(|(c, _)| c.clone()).collect())?;
+        let mut frames = Frames::new(cameras.iter().map(|(c, _)| c.clone()).collect())?;
         let sockets = tempfile::Builder::new()
             .permissions(std::fs::Permissions::from_mode(0o700))
             .tempdir_in("/tmp")?;
@@ -110,7 +111,7 @@ impl Publisher {
         }
         let frame = Arc::new(frame);
         self.frames.publish_shared(frame.clone())?;
-        let capture_age = crate::monotonic_ns().saturating_sub(frame.capture_ns);
+        let capture_age = proto::monotonic_ns().saturating_sub(frame.capture_ns);
         let pts = stream
             .pipeline
             .current_running_time()

@@ -89,10 +89,7 @@ impl RobstrideSimulation {
                 "duplicate CAN interface"
             );
         }
-        ensure!(
-            assigned.len() == simulation.model().nu as usize,
-            "every MuJoCo actuator must have exactly one motor binding"
-        );
+        // Unbound actuators retain their zero motor control and remain passive.
         Ok(Self {
             simulation,
             buses,
@@ -130,7 +127,7 @@ impl RobstrideSimulation {
             }
         }
         if all_commanded && self.startup_positions.take().is_some() {
-            eprintln!("Startup support released; every motor has an active command.");
+            eprintln!("Startup support released; every enabled motor has an active command.");
         }
         self.simulation.step();
         if let Some(positions) = &self.startup_positions {

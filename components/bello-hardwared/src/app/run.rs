@@ -24,7 +24,7 @@ pub fn check(config_path: impl AsRef<Path>) -> Result<()> {
 }
 
 pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
-    let topology = ResolvedTopology::load(config_path)?;
+    let mut topology = ResolvedTopology::load(config_path)?;
     topology.validate_platform()?;
     let directory = super::transport_ownership::state_directory()?;
     let listen = topology.grpc().listen().to_vec();
@@ -55,7 +55,10 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
     let telemetry = Telemetry::new(topology.telemetry_capacity());
     let (server_shutdown_tx, server_shutdown_rx) = watch::channel(false);
     let (watchdog_shutdown_tx, watchdog_shutdown_rx) = watch::channel(false);
+    let source = topology.cameras.take();
     let daemon = HardwareDaemon::start(topology, telemetry, directory)?;
+    let (cameras, mut capture_tasks) =
+        super::cameras::Cameras::start(source, server_shutdown_rx.clone());
     let watchdog = tokio::spawn(HardwareDaemon::lease_watchdog(
         Arc::downgrade(&daemon),
         watchdog_shutdown_rx,
@@ -69,11 +72,13 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
         let shutdown = server_shutdown_rx.clone();
         let grpc = HardwareGrpc::new(daemon.clone(), shutdown.clone());
         let maintenance = maintenance.then(|| MotorConfigurationServiceServer::new(grpc.clone()));
+        let cameras = bello_hardware_api::camera::camera_source_service_server::CameraSourceServiceServer::new(cameras.clone());
         let service = HardwareServiceServer::new(grpc);
         let future: ServerFuture = match incoming {
             GrpcIncoming::Tcp(incoming) => Box::pin(
                 server
                     .add_service(service)
+                    .add_service(cameras)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown)),
             ),
@@ -82,6 +87,7 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
                 let _socket = socket;
                 server
                     .add_service(service)
+                    .add_service(cameras)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown))
                     .await
@@ -117,6 +123,11 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
     servers.abort_all();
     while servers.join_next().await.is_some() {}
 
+    while let Some(result) = capture_tasks.join_next().await {
+        if let Err(error) = result {
+            tracing::warn!(%error, "camera task stopped unexpectedly");
+        }
+    }
     let _ = watchdog.await;
     drop(daemon);
     server_result.and(drain_result)
