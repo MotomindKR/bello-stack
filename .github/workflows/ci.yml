@@ -97,4 +97,8 @@ jobs:
           sudo modprobe vxcan
           sudo env PATH=/usr/sbin:/usr/bin:/sbin:/bin bash components/bello-hand/tests/run-socketcan.sh
       - name: Test the SocketCAN backend
-        run: nix develop --command cargo e2e-vcan
+        run: |
+          sudo ip link add o6host0 type vxcan peer name o6peer0
+          sudo ip link set o6host0 up
+          sudo ip link set o6peer0 up
+          nix develop --command cargo e2e-vcan

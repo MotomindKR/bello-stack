@@ -16,6 +16,9 @@ mod cameras;
 #[path = "sim_can/power_warning.rs"]
 mod power_warning;
 
+#[path = "sim_can/hands.rs"]
+mod hands;
+
 #[path = "sim_can/configuration.rs"]
 mod configuration;
 

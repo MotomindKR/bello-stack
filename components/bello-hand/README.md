@@ -21,7 +21,7 @@ bello-hand --config "$deployment" status left
 
 The component sends traffic on demand and spaces its outgoing frames at least 20 ms apart per hand. A status or set operation uses two outgoing frames. At 50 outgoing frames per second plus one reply per frame, the existing 150-bit-per-frame budgeting convention gives an additional 1.5% per 1 Mbit/s bus. This estimate excludes unsolicited traffic. Measure bus load and arm feedback latency with the installed hands.
 
-An abstract Unix socket gives one component session ownership of each hand address on its interface. An I/O failure invalidates the session. Reopening starts idle and requires a fresh target. Other programs using raw CAN sockets can still transmit on the bus. The hand can retain its last target after the process exits or a bus fails. Coordinated stop, arm leases, combined bus scheduling and hardware qualification are tracked in [issue #73](https://github.com/MotomindKR/bello-stack/issues/73).
+An abstract Unix socket gives one component session ownership of each hand address on its interface. An I/O failure invalidates the session. Reopening starts idle and requires a fresh target. Other programs using raw CAN sockets can still transmit on the bus. The hand can retain its last target after the process exits or a bus fails. Keep hardwared in its default `hand_mode: disabled` when using this tool. See [integrated hand configuration](../../docs/configuration.md#linker-o6-hands) for shared-bus monitoring and simulated control.
 
 ## Linux virtual CAN test
 

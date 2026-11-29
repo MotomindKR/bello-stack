@@ -40,7 +40,37 @@ cross-object checks live in
 
 The [seven-axis Milly](../descriptions/milly-7dof/) and [dual stereo fixture](../descriptions/milly-7dof-gimbal/) have physical, loopback simulation and vCAN deployments.
 
-Both [dual Milly O6](../descriptions/milly-7dof-o6/) and [O6 with stereo gimbal](../descriptions/milly-7dof-o6-gimbal/) pair the arm deployment with a [standalone Linux hand driver](../components/bello-hand/). The hand driver reads the same SocketCAN interface bindings as hardwared.
+### Linker O6 hands
+
+On the dual Milly O6 profiles, `ListHardware` returns the two hands from
+`hands.yaml` separately from the 14 arm motors. The deployment's top-level
+`hand_mode` selects how hardwared uses the existing arm buses.
+
+| `hand_mode` | Traffic | Transports |
+| --- | --- | --- |
+| `disabled` (default) | Inventory only | All |
+| `monitor` | Read six positions and six fault bytes per hand | SocketCAN, GS-USB, UDP simulation |
+| `control` | Monitor and accept one-shot position targets under the arm group lease | UDP simulation with an O6 peer |
+
+`HandService.GetHandState` returns positions and faults in the axis order from
+inventory. Each register has its own monotonic receipt time and stale flag. An
+absent sample means the daemon has yet to accept a reply. A poll accepts a
+matching reply within 150 ms. Samples go stale after 250 ms or a bus reconnect.
+In control mode the
+group requires fresh positions and clear faults from both hands to start.
+Hand loss or a hand fault during control triggers the arm group's fault policy.
+After recovery, start the group and send a new target.
+
+`HandService.SetHandPositions` takes the hand name, group lease token, six raw
+position bytes and `valid_for_ms` (1–250). Success acknowledges transmission.
+Read measured positions to observe motion. Each active hand reserves up to 50
+outgoing frames and 50 replies per second, or 1.5% of a 1 Mbit/s bus under the
+daemon's 150-bit frame budget. Hardwared polls positions and faults only.
+
+Run the [standalone commissioning tool](../components/bello-hand/) with
+`hand_mode: disabled` so only one process drives the hand. Physical control
+requires bench measurements of the installed hands' hold/stop behavior, arm
+feedback age and stop latency. [Qualification checklist](https://github.com/MotomindKR/bello-stack/issues/73)
 
 ## Document structure
 

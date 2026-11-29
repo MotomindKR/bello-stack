@@ -312,6 +312,14 @@ pub struct CommandStream(JoinHandle<()>);
 
 impl CommandStream {
     pub async fn start(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<Self> {
+        Self::with_commands(client, lease, command()).await
+    }
+
+    pub async fn with_commands(
+        client: &HardwareClient,
+        lease: &AcquireLeaseResponse,
+        commands: Vec<MotorCommand>,
+    ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(1);
         let mut replies = client
             .clone()
@@ -323,7 +331,7 @@ impl CommandStream {
             lease_token: lease.token.clone(),
             sequence: 1,
             valid_for_ms: 200,
-            commands: command(),
+            commands,
         };
         tx.send(request.clone()).await?;
         require_accepted(&mut replies, request.sequence).await?;
