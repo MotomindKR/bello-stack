@@ -36,7 +36,7 @@ if [[ "$1" == stereo ]]; then
   run cargo build --locked -p bello-sim
 fi
 run cargo "${args[@]}" --test sim_can "$test_name" -- "${flags[@]}"
-grep -Fq "test $test_name ... ok" "$log" || {
+grep -q '^test result: ok\. 1 passed; 0 failed;' "$log" || {
   echo "Cargo did not report a pass for $test_name" >&2
   exit 1
 }
