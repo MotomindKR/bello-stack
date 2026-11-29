@@ -17,6 +17,8 @@ from bello_hardware import (
     ControlRequestError,
     ControlState,
     CoordinateTarget,
+    HandMode,
+    HandSample,
     InvalidSessionStateError,
     InvalidTargetError,
     InventoryError,
@@ -69,6 +71,55 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         with pytest.raises(InventoryError):
             robot.refresh_inventory()
         assert robot.inventory is updated
+
+
+def test_hand_samples_and_one_shot_command(hardware_server: RunningServer) -> None:
+    service = hardware_server.service
+    axes = ("thumb_pitch", "thumb_yaw", "index", "middle", "ring", "pinky")
+    service.inventory.hands.add(
+        name="test_hand", group="leg", axes=axes, mode=proto.HAND_MODE_CONTROL
+    )
+    with Robot.connect(hardware_server.endpoint) as robot:
+        (hand,) = robot.inventory.hands
+        assert (hand.axes, hand.mode) == (axes, HandMode.HAND_MODE_CONTROL)
+        with pytest.raises(RequestError) as missing:
+            robot.hand_state("unknown")
+        assert missing.value.code == "NOT_FOUND"
+
+        service.hand_state.captured_monotonic_ns = 100
+        service.hand_state.faults.CopyFrom(
+            proto.HandSample(values=bytes([0, 0, 0, 0, 0, 1]), received_monotonic_ns=30, stale=True)
+        )
+        state = robot.hand_state(hand.name)
+        assert state.positions is None
+        assert state.faults == HandSample(bytes([0, 0, 0, 0, 0, 1]), 30, True)
+        assert state.captured_monotonic_ns == 100
+
+        service.hand_state.positions.CopyFrom(
+            proto.HandSample(values=bytes([255, 0, 0, 0, 0, 0]), received_monotonic_ns=99)
+        )
+        assert robot.hand_state(hand.name).positions == HandSample(
+            bytes([255, 0, 0, 0, 0, 0]), 99, False
+        )
+        positions = bytes([0, 1, 2, 3, 128, 255])
+        with robot.group(hand.group).control("test") as control:
+            with pytest.raises(InvalidSessionStateError):
+                control.set_hand_positions(hand.name, positions, valid_for=0.1)
+            control.start(frame())
+            control.set_hand_positions(hand.name, positions, valid_for=0.1001)
+            with pytest.raises(ControlRequestError) as failed:
+                control.set_hand_positions("unknown", positions, valid_for=0.1)
+            assert failed.value.code == "NOT_FOUND"
+            control.stop()
+            with pytest.raises(InvalidSessionStateError):
+                control.set_hand_positions(hand.name, positions, valid_for=0.1)
+        assert [request.name for request in service.hand_commands] == [hand.name, "unknown"]
+        request = service.hand_commands[0]
+        assert (request.positions, request.lease_token, request.valid_for_ms) == (
+            positions,
+            service.token,
+            101,
+        )
 
 
 def test_blocking_control_lifecycle_is_small(hardware_server: RunningServer) -> None:

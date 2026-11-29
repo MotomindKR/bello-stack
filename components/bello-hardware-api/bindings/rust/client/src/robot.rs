@@ -1,8 +1,9 @@
 use std::fmt;
 use std::sync::Arc;
 
-use bello_hardware_api::ListHardwareRequest;
+use bello_hardware_api::hand_service_client::HandServiceClient;
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
+use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest};
 use tonic::transport::Channel;
 
 use crate::inventory::{GroupDefinition, Inventory, Motor};
@@ -11,6 +12,7 @@ use crate::{ConnectOptions, EnumValue, Error, GroupState, RobotStates, StateStre
 /// Connected robot with a cached hardware inventory.
 #[derive(Clone)]
 pub struct Robot {
+    pub(crate) hand_service: HandServiceClient<Channel>,
     pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
@@ -19,9 +21,11 @@ impl Robot {
     /// Connects to the daemon and caches its hardware inventory before returning.
     pub async fn connect(options: impl Into<ConnectOptions>) -> Result<Self, Error> {
         let channel = options.into().into_endpoint()?.connect().await?;
+        let hand_service = HandServiceClient::new(channel.clone());
         let mut hardware = HardwareServiceClient::new(channel);
         let inventory = Arc::new(load_inventory(&mut hardware).await?);
         Ok(Self {
+            hand_service,
             hardware,
             inventory,
         })
@@ -68,6 +72,21 @@ impl Robot {
     /// Returns configured IMUs in stable name order.
     pub fn imus(&self) -> impl ExactSizeIterator<Item = &crate::ImuInfo> {
         self.inventory.imus.values()
+    }
+
+    /// Returns configured hands in stable name order.
+    pub fn hands(&self) -> impl ExactSizeIterator<Item = &crate::HandInfo> {
+        self.inventory.hands.values()
+    }
+
+    /// Reads independent position and fault samples, each absent until first received.
+    pub async fn hand_state(&self, name: &str) -> Result<crate::HandState, Error> {
+        Ok(self
+            .hand_service
+            .clone()
+            .get_hand_state(GetHandStateRequest { name: name.into() })
+            .await?
+            .into_inner())
     }
 
     pub fn power_boards(&self) -> impl ExactSizeIterator<Item = &crate::PowerBoard> {

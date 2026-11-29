@@ -1,4 +1,5 @@
 use crate::app::HardwareDaemon;
+use crate::config::HandMode;
 use bello_hardware_api::{
     BusInfo, GroupInfo, ImuInfo, ListHardwareResponse, MotorAddress, MotorInfo, MotorLimits,
     SerialDeviceInfo,
@@ -123,7 +124,29 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
         .collect();
     power_boards.sort_by(|a, b| a.name.cmp(&b.name));
 
+    let hands = topology
+        .hands
+        .iter()
+        .map(|hand| bello_hardware_api::HandInfo {
+            name: hand.name.clone(),
+            model: bello_hardware_api::deployment::HandConfig::LINKER_O6.into(),
+            group: hand.group.to_string(),
+            bus: hand.bus.to_string(),
+            can_id: u32::from(hand.can_id),
+            palm_frame: hand.palm_frame.clone(),
+            axes: crate::config::O6_AXES
+                .iter()
+                .map(|axis| (*axis).into())
+                .collect(),
+            mode: match hand.mode {
+                HandMode::Disabled => bello_hardware_api::HandMode::Disabled,
+                HandMode::Monitor => bello_hardware_api::HandMode::Monitor,
+                HandMode::Control => bello_hardware_api::HandMode::Control,
+            } as i32,
+        })
+        .collect();
     ListHardwareResponse {
+        hands,
         buses,
         motors,
         groups,

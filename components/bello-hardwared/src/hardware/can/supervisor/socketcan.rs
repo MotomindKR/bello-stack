@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
+use bello_sim_can::WireFrame as BusFrame;
 use nix::sys::time::TimeSpec;
 use nix::sys::timerfd::{ClockId, Expiration, TimerFd, TimerFlags, TimerSetTimeFlags};
 use nix::{errno::Errno, libc};
@@ -19,13 +20,11 @@ use socketcan::timestamp::{
 use socketcan::{
     CanFrame as WireFrame, CanSocket, EmbeddedFrame, ExtendedId, Frame, Socket, SocketOptions,
 };
-use tracing::warn;
 
 use super::super::BusAccess;
 use super::blocking::BlockingSocket;
-use super::{BusSpec, CanFrame, FrameWriter, ReceivedFrame, WriteFailure};
+use super::{BusSpec, CanFrame, FrameWriter, StandardFrame, WriteFailure};
 use crate::config::BusTransportConfig;
-use crate::domain::BusName;
 
 const CAN_ERR_CRTL: u32 = 0x04;
 const CAN_ERR_BUSOFF: u32 = 0x40;
@@ -38,12 +37,8 @@ pub(super) struct SocketCanWriter {
     confirmed: Arc<AtomicU64>,
 }
 
-impl FrameWriter for SocketCanWriter {
-    fn write_frame(&self, frame: CanFrame) -> Result<(), WriteFailure> {
-        let id = ExtendedId::new(frame.id)
-            .ok_or_else(|| WriteFailure::fatal("invalid extended CAN id"))?;
-        let frame = WireFrame::new(id, &frame.data)
-            .ok_or_else(|| WriteFailure::fatal("could not construct CAN frame"))?;
+impl SocketCanWriter {
+    fn write(&self, frame: WireFrame) -> Result<(), WriteFailure> {
         self.socket
             .write_frame(&frame)
             .map_err(|error| WriteFailure {
@@ -52,6 +47,22 @@ impl FrameWriter for SocketCanWriter {
             })?;
         self.sent.set(self.sent.get() + 1);
         Ok(())
+    }
+}
+
+impl FrameWriter for SocketCanWriter {
+    fn write_frame(&self, frame: CanFrame) -> Result<(), WriteFailure> {
+        let id = ExtendedId::new(frame.id)
+            .ok_or_else(|| WriteFailure::fatal("invalid extended CAN id"))?;
+        self.write(
+            WireFrame::new(id, &frame.data)
+                .ok_or_else(|| WriteFailure::fatal("invalid CAN frame"))?,
+        )
+    }
+
+    fn write_standard(&self, frame: StandardFrame) -> Result<(), WriteFailure> {
+        let id = socketcan::StandardId::new(frame.id()).expect("validated standard ID");
+        self.write(WireFrame::new(id, frame.data()).expect("validated standard frame"))
     }
 
     fn fence_writes(&self) -> Result<(), String> {
@@ -117,7 +128,7 @@ impl BlockingSocket for SocketCanReader {
         ))
     }
 
-    fn receive(&self, bus: &BusName, access: &BusAccess) -> io::Result<Option<ReceivedFrame>> {
+    fn receive(&self, access: &BusAccess) -> io::Result<Option<(BusFrame, Instant)>> {
         let (wire, arrived_at, flags) = read_wire(&self.socket)?;
         if wire.id_word() & CAN_ERR_FLAG != 0 {
             if wire.id_word() & CAN_ERR_BUSOFF != 0 {
@@ -162,14 +173,11 @@ impl BlockingSocket for SocketCanReader {
                     "invalid SocketCAN receive timestamp",
                 )
             })?;
-        let received = decode_received(bus, &wire, timestamp);
-        if received.is_none() {
-            access
-                .reject_unrepresentable_frame(timestamp, None)
-                .map_err(io::Error::other)?;
-            warn!(bus=%bus, dlc=wire.data().len(), "discarding unsupported CAN frame");
+        let decoded = decode_received(&wire, flags);
+        if decoded.is_none() {
+            access.reject_during_maintenance(timestamp, None);
         }
-        Ok(received)
+        Ok(decoded.map(|frame| (frame, timestamp)))
     }
 }
 
@@ -242,18 +250,21 @@ fn read_wire(socket: &CanSocket) -> io::Result<(WireFrame, Option<SystemTime>, l
     Ok((WireFrame::from(frame), timestamp, message.msg_flags))
 }
 
-fn decode_received(bus: &BusName, wire: &WireFrame, received: Instant) -> Option<ReceivedFrame> {
-    if !wire.is_extended() || wire.is_remote_frame() {
+fn decode_received(wire: &WireFrame, flags: libc::c_int) -> Option<BusFrame> {
+    if wire.is_remote_frame() {
         return None;
     }
-    Some(ReceivedFrame {
-        bus: bus.clone(),
-        frame: CanFrame {
+    if wire.is_extended() {
+        return Some(BusFrame::Extended(robstride_protocol::Frame {
             id: wire.raw_id(),
             data: wire.data().try_into().ok()?,
-        },
-        received,
-    })
+        }));
+    }
+    // Other local sockets can transmit an O6 target with exactly the same bytes as a reply.
+    if flags & libc::MSG_DONTROUTE != 0 {
+        return None;
+    }
+    StandardFrame::new(wire.raw_id().try_into().ok()?, wire.data()).map(BusFrame::Standard)
 }
 
 #[cfg(test)]
@@ -281,8 +292,8 @@ mod tests {
         let reply = WireFrame::new(ExtendedId::new(0x0b0001fd).unwrap(), &[7; 8]).unwrap();
         thread::scope(|scope| {
             let receiver = scope.spawn(|| {
-                assert!(reader.receive(&spec.name, &access).unwrap().is_none());
-                reader.receive(&spec.name, &access).unwrap().unwrap()
+                assert!(reader.receive(&access).unwrap().is_none());
+                reader.receive(&access).unwrap().unwrap()
             });
             writer.write_frame(sent).unwrap();
             let on_wire = peer.read_frame().unwrap();
@@ -291,8 +302,13 @@ mod tests {
             writer.fence_writes().unwrap();
             peer.write_frame(&reply).unwrap();
             let received = receiver.join().unwrap();
-            assert_eq!(received.frame.id, reply.raw_id());
-            assert_eq!(received.frame.data, reply.data());
+            assert_eq!(
+                received.0,
+                BusFrame::Extended(robstride_protocol::Frame {
+                    id: reply.raw_id(),
+                    data: [7; 8]
+                })
+            );
         });
     }
 
@@ -300,13 +316,17 @@ mod tests {
     fn short_can_payload_is_rejected() {
         let id = ExtendedId::new(1).unwrap();
         let wire = WireFrame::new(id, &[1, 2, 3]).unwrap();
-        assert!(decode_received(&BusName::from("can"), &wire, Instant::now()).is_none());
+        assert!(decode_received(&wire, 0).is_none());
     }
 
     #[test]
     fn standard_can_frame_is_not_routed_to_robstride() {
         let id = socketcan::StandardId::new(0x27).unwrap();
         let wire = WireFrame::new(id, &[0x01, 1, 2, 3, 4, 5, 6]).unwrap();
-        assert!(decode_received(&BusName::from("can"), &wire, Instant::now()).is_none());
+        assert_eq!(
+            decode_received(&wire, 0),
+            StandardFrame::new(0x27, wire.data()).map(BusFrame::Standard)
+        );
+        assert!(decode_received(&wire, libc::MSG_DONTROUTE).is_none());
     }
 }

@@ -133,6 +133,8 @@ pub struct Hardware {
     pub motor_groups: Vec<MotorGroup>,
     pub motors: Vec<Motor>,
     #[serde(default)]
+    pub hands: Vec<bello_hardware_api::deployment::HandConfig>,
+    #[serde(default)]
     pub imus: Vec<Imu>,
     #[serde(default)]
     pub power_boards: Vec<PowerBoard>,

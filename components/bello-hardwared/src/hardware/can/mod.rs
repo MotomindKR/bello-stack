@@ -21,8 +21,11 @@ mod periodic;
 mod spec;
 mod supervisor;
 
+pub(crate) use bello_sim_can::StandardFrame;
+use bello_sim_can::WireFrame;
+
 use maintenance::{BusAccess, BusGeneration, MaintenanceRequest};
-pub(crate) use maintenance::{FeedbackWindow, MaintenanceBus};
+pub(crate) use maintenance::{FeedbackWindow, MaintenanceBus, StandardWindow};
 pub(crate) use periodic::PeriodicControl;
 pub(crate) use spec::BusSpec;
 
@@ -37,6 +40,55 @@ pub(crate) struct ReceivedFrame {
     pub(crate) bus: BusName,
     pub(crate) frame: CanFrame,
     pub(crate) received: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReceivedStandardFrame {
+    pub(crate) bus: BusName,
+    pub(crate) frame: StandardFrame,
+    pub(crate) received: Instant,
+    pub(crate) window: StandardWindow,
+}
+
+#[derive(Clone)]
+struct FrameSinks {
+    extended: Sender<ReceivedFrame>,
+    standard: Sender<ReceivedStandardFrame>,
+}
+
+impl FrameSinks {
+    fn route(
+        &self,
+        access: &BusAccess,
+        bus: &BusName,
+        frame: WireFrame,
+        received: Instant,
+        sequence: Option<u64>,
+    ) -> Result<(), String> {
+        match frame {
+            WireFrame::Extended(frame) => access.route(
+                ReceivedFrame {
+                    bus: bus.clone(),
+                    frame: frame.into(),
+                    received,
+                },
+                &self.extended,
+                sequence,
+            ),
+            WireFrame::Standard(frame) => {
+                access.route_standard(bus, frame, received, sequence, &self.standard);
+                Ok(())
+            }
+        }
+    }
+}
+
+struct StandardWrite {
+    frame: StandardFrame,
+    window: StandardWindow,
+    expires_at: Instant,
+    admitted: Box<dyn FnOnce() -> bool + Send>,
+    completion: std_mpsc::SyncSender<Result<(Instant, Instant), String>>,
 }
 
 #[derive(Clone, Debug, Error, PartialEq, Eq)]
@@ -115,6 +167,7 @@ pub(super) struct BusTxQueues {
     pub(super) configuration: Receiver<PriorityBatch>,
     pub(super) control: Receiver<ControlBatch>,
     pub(super) periodic: Arc<Mutex<BTreeMap<GroupName, PeriodicControl>>>,
+    standard: Receiver<StandardWrite>,
     pub(super) wake: Receiver<()>,
 }
 
@@ -156,6 +209,7 @@ pub(crate) struct BusHandle {
     control_tx: Sender<ControlBatch>,
     configuration_tx: Sender<PriorityBatch>,
     safety_tx: Sender<PriorityBatch>,
+    standard_tx: Sender<StandardWrite>,
     periodic: Arc<Mutex<BTreeMap<GroupName, PeriodicControl>>>,
     wake: Sender<()>,
 }
@@ -168,6 +222,33 @@ impl BusHandle {
 
     pub(crate) fn feedback_window(&self) -> Option<FeedbackWindow> {
         self.access.feedback_window()
+    }
+
+    pub(crate) fn standard_window(&self, id: u16) -> Option<StandardWindow> {
+        self.access.standard_window(id)
+    }
+
+    pub(crate) fn send_standard(
+        &self,
+        window: StandardWindow,
+        frame: StandardFrame,
+        expires_at: Instant,
+        admitted: impl FnOnce() -> bool + Send + 'static,
+    ) -> anyhow::Result<(Instant, Instant)> {
+        self.ensure_online()?;
+        let (completion, result) = std_mpsc::sync_channel(1);
+        self.standard_tx
+            .try_send(StandardWrite {
+                frame,
+                window,
+                expires_at,
+                admitted: Box::new(admitted),
+                completion,
+            })
+            .map_err(|_| anyhow!("standard CAN transmit queue unavailable"))?;
+        result
+            .recv_timeout(expires_at.saturating_duration_since(Instant::now()))?
+            .map_err(anyhow::Error::msg)
     }
 
     pub(crate) fn maintenance_error(&self) -> BusError {
@@ -360,7 +441,8 @@ fn control_queue_capacity(topology: &ResolvedTopology, bus: &BusName) -> usize {
 
 pub(crate) struct BusManager {
     handles: HashMap<BusName, BusHandle>,
-    _frame_tx: Sender<ReceivedFrame>,
+    sinks: FrameSinks,
+    standard: Receiver<ReceivedStandardFrame>,
     frames: Receiver<ReceivedFrame>,
     shutdown: Arc<AtomicBool>,
     threads: Vec<thread::JoinHandle<()>>,
@@ -370,9 +452,14 @@ impl BusManager {
     pub(crate) fn start(topology: &ResolvedTopology, telemetry: Telemetry) -> Result<Self> {
         let shutdown = Arc::new(AtomicBool::new(false));
         let (frame_tx, frame_rx) = bounded(8192);
+        let (standard_tx, standard) = bounded(512);
         let mut manager = Self {
             handles: HashMap::new(),
-            _frame_tx: frame_tx.clone(),
+            sinks: FrameSinks {
+                extended: frame_tx,
+                standard: standard_tx,
+            },
+            standard,
             frames: frame_rx,
             shutdown,
             threads: Vec::new(),
@@ -383,6 +470,7 @@ impl BusManager {
             let priority_capacity = control_capacity.max(4);
             let (configuration_tx, configuration_rx) = bounded(priority_capacity);
             let (safety_tx, safety_rx) = bounded(priority_capacity);
+            let (standard_tx, standard_rx) = bounded(4);
             let (wake_tx, wake_rx) = bounded(1);
             let periodic = Arc::new(Mutex::new(BTreeMap::new()));
             let access = Arc::new(BusAccess::default());
@@ -403,12 +491,13 @@ impl BusManager {
                     control_tx,
                     configuration_tx,
                     safety_tx,
+                    standard_tx,
                     periodic: periodic.clone(),
                     wake: wake_tx,
                 },
             );
             let spec = bus.clone();
-            let frames = frame_tx.clone();
+            let frames = manager.sinks.clone();
             let shutdown = manager.shutdown.clone();
             let panic_lifecycle = lifecycle.clone();
             let worker_access = access.clone();
@@ -422,6 +511,7 @@ impl BusManager {
                                 BusTxQueues {
                                     access: worker_access,
                                     maintenance: maintenance_rx,
+                                    standard: standard_rx,
                                     safety: safety_rx,
                                     configuration: configuration_rx,
                                     control: control_rx,
@@ -448,6 +538,10 @@ impl BusManager {
             .get(name)
             .cloned()
             .ok_or_else(|| anyhow!("unknown bus {name}"))
+    }
+
+    pub(crate) fn standard_frames(&self) -> Receiver<ReceivedStandardFrame> {
+        self.standard.clone()
     }
 
     pub(crate) fn frames(&self) -> Receiver<ReceivedFrame> {

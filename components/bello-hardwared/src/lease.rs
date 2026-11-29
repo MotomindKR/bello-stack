@@ -120,6 +120,15 @@ impl LeaseManager {
     }
 
     pub fn verify(&self, group: &GroupName, token: LeaseToken) -> Result<u64, LeaseError> {
+        self.verify_until(group, token)
+            .map(|(generation, _)| generation)
+    }
+
+    pub(crate) fn verify_until(
+        &self,
+        group: &GroupName,
+        token: LeaseToken,
+    ) -> Result<(u64, Instant), LeaseError> {
         let leases = self.leases.lock();
         let lease = leases
             .get(group)
@@ -130,7 +139,7 @@ impl LeaseManager {
         if lease.expires <= Instant::now() {
             return Err(LeaseError::Expired);
         }
-        Ok(lease.generation)
+        Ok((lease.generation, lease.expires))
     }
 
     pub fn release(&self, token: LeaseToken) -> Result<Lease, LeaseError> {

@@ -372,6 +372,22 @@ class ControlSession:
         """Wait for queue space and the daemon's acknowledgement."""
         self._submit(targets, wait=True).result()
 
+    def set_hand_positions(self, name: str, positions: bytes, *, valid_for: float) -> None:
+        """Send one target in inventory axis order. The validity is in seconds."""
+        with self._operation_lock:
+            self._require(ControlState.RUNNING, "set hand positions")
+            self._check_renewal()
+            self._unary(
+                "set hand positions",
+                self._group._robot._hand_stub.SetHandPositions,
+                proto.SetHandPositionsRequest(
+                    name=name,
+                    lease_token=self._token,
+                    positions=positions,
+                    valid_for_ms=_milliseconds(valid_for, "hand command validity"),
+                ),
+            )
+
     def try_submit(self, targets: Mapping[str, CoordinateTarget]) -> CommandReceipt:
         """Submit immediately or raise CommandQueueFullError when all slots are occupied."""
         return self._submit(targets, wait=False)

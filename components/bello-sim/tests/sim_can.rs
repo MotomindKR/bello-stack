@@ -125,3 +125,90 @@ fn gimbal_only_deployment_releases_startup_hold_without_arm_commands() -> Result
     ensure!(moved, "gimbal stayed in its startup hold");
     Ok(())
 }
+
+#[test]
+fn o6_reads_and_writes_follow_deployed_bus_and_standard_id() -> Result<()> {
+    use bello_sim_can::{StandardFrame, WireFrame};
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixture = root.join("../../descriptions/milly-7dof-o6-gimbal");
+    let dir = tempfile::tempdir()?;
+    let hardware = dir.path().join("hardware.yaml");
+    let mut description: serde_yaml::Value =
+        serde_yaml::from_reader(std::fs::File::open(fixture.join("hardware.yaml"))?)?;
+    let urdf = fixture.join(description["robot_description"].as_str().unwrap());
+    description["robot_description"] = serde_yaml::to_value(urdf)?;
+    // Reuse an ID on separate buses and avoid both shipped addresses.
+    let id = 0x105;
+    for hand in description["hands"].as_sequence_mut().unwrap() {
+        hand["can_id"] = serde_yaml::to_value(id)?;
+    }
+    serde_yaml::to_writer(std::fs::File::create(&hardware)?, &description)?;
+
+    let (bus0, left, reserved0) = support::reserve_bus()?;
+    let (bus1, right, reserved1) = support::reserve_bus()?;
+    let deployment = dir.path().join("deployment.yaml");
+    serde_yaml::to_writer(
+        std::fs::File::create(&deployment)?,
+        &serde_json::json!({
+            "description": hardware,
+            "enabled_groups": ["dual_arm"],
+            "bus_transports": {
+                "can0": {"type": "sim", "daemon_port": bus0.daemon_port, "simulator_port": bus0.simulator_port},
+                "can1": {"type": "sim", "daemon_port": bus1.daemon_port, "simulator_port": bus1.simulator_port}
+            }
+        }),
+    )?;
+    let mut config = RunConfig::load(
+        &root.join("config/emulator_milly_7dof_o6_gimbal.yaml"),
+        Some(&deployment),
+    )?;
+    config.settings.pose.listen.set_port(0);
+    drop((reserved0, reserved1));
+    left.set_read_timeout(Some(Duration::from_millis(20)))?;
+    right.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));
+    let frame = |data: &[u8]| StandardFrame::new(id, data).unwrap();
+    // Wait for the model to open its endpoints.
+    let ready = loop {
+        left.send_standard(frame(&[0x01]))?;
+        match left.recv_wire_timestamped() {
+            Ok((WireFrame::Standard(reply), _)) => break Some(reply),
+            Ok(_) => (),
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => (),
+            Err(e) => return Err(e.into()),
+        }
+        if physics.is_finished() {
+            break None;
+        }
+    };
+    let result = (|| -> Result<()> {
+        left.set_read_timeout(Some(Duration::from_millis(500)))?;
+        ensure!(
+            ready == Some(frame(&[1, 0, 0, 0, 0, 0, 0])),
+            "missing initial positions"
+        );
+        let target = [0x01, 255, 31, 0, 64, 128, 4];
+        right.send_standard(frame(&target))?;
+        // Incomplete writes leave the last measurement intact. A write has no reply.
+        right.send_standard(frame(&[0x01, 99]))?;
+        right.send_standard(frame(&[0x35]))?;
+        assert_eq!(
+            right.recv_wire_timestamped()?.0,
+            WireFrame::Standard(frame(&[0x35, 0, 0, 0, 0, 0, 0]))
+        );
+        right.send_standard(frame(&[0x01]))?;
+        assert_eq!(
+            right.recv_wire_timestamped()?.0,
+            WireFrame::Standard(frame(&target))
+        );
+        left.send_standard(frame(&[0x01]))?;
+        assert_eq!(
+            left.recv_wire_timestamped()?.0,
+            WireFrame::Standard(frame(&[0x01, 0, 0, 0, 0, 0, 0]))
+        );
+        Ok(())
+    })();
+    physics.join().unwrap()?;
+    result
+}

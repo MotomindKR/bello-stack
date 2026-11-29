@@ -1,15 +1,16 @@
+use bello_sim_can::WireFrame;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossbeam_channel::{Sender, bounded};
 
 use super::super::BusAccess;
 use super::{
-    BusSpec, BusTxQueues, FrameWriter, ReceivedFrame, prepare_reconnect, reject_queued, run_tx,
+    BusSpec, BusTxQueues, FrameSinks, FrameWriter, prepare_reconnect, reject_queued, run_tx,
 };
 use crate::domain::BusName;
 use crate::hardware::lifecycle::DeviceLifecycle;
@@ -18,13 +19,13 @@ pub(super) trait BlockingSocket: Sized + Send + 'static {
     type Writer: FrameWriter + Send + 'static;
 
     fn open_pair(spec: &BusSpec) -> Result<(Self::Writer, Self)>;
-    fn receive(&self, bus: &BusName, access: &BusAccess) -> io::Result<Option<ReceivedFrame>>;
+    fn receive(&self, access: &BusAccess) -> io::Result<Option<(WireFrame, Instant)>>;
 }
 
 pub(super) fn run<S: BlockingSocket>(
     spec: BusSpec,
     queues: BusTxQueues,
-    frames: Sender<ReceivedFrame>,
+    frames: FrameSinks,
     lifecycle: DeviceLifecycle,
     shutdown: Arc<AtomicBool>,
 ) {
@@ -63,7 +64,7 @@ fn run_session<S: BlockingSocket>(
     reader: S,
     spec: &BusSpec,
     queues: &BusTxQueues,
-    frames: &Sender<ReceivedFrame>,
+    frames: &FrameSinks,
     shutdown: &Arc<AtomicBool>,
 ) -> Result<(), String> {
     let session_stop = Arc::new(AtomicBool::new(false));
@@ -150,14 +151,14 @@ fn run_session<S: BlockingSocket>(
 fn run_rx<S: BlockingSocket>(
     reader: S,
     bus: &BusName,
-    frames: &Sender<ReceivedFrame>,
+    frames: &FrameSinks,
     access: &BusAccess,
     shutdown: &AtomicBool,
     session_stop: &AtomicBool,
     failure: &Sender<String>,
 ) {
     while !shutdown.load(Ordering::Acquire) && !session_stop.load(Ordering::Acquire) {
-        let received = match reader.receive(bus, access) {
+        let (frame, received) = match reader.receive(access) {
             Ok(Some(frame)) => frame,
             Ok(None) => continue,
             Err(error)
@@ -177,7 +178,7 @@ fn run_rx<S: BlockingSocket>(
                 break;
             }
         };
-        if let Err(detail) = access.route(received, frames, None) {
+        if let Err(detail) = frames.route(access, bus, frame, received, None) {
             access.disconnected(&detail);
             let _ = failure.try_send(detail);
             break;

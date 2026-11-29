@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -7,7 +7,7 @@ use crossbeam_channel::{Sender, bounded};
 use parking_lot::{Condvar, Mutex};
 use robstride_protocol::Frame;
 
-use super::{CanFrame, ReceivedFrame};
+use super::{CanFrame, ReceivedFrame, ReceivedStandardFrame, StandardFrame};
 use crate::domain::BusName;
 
 const RECEIVE_CAPACITY: usize = 4096;
@@ -36,6 +36,18 @@ impl FeedbackWindow {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct StandardWindow {
+    bus: FeedbackWindow,
+    losses: u64,
+}
+
+#[derive(Default)]
+struct StandardReception {
+    cutoff: u64,
+    losses: u64,
+}
+
 enum Reservation {
     Fencing,
     Active {
@@ -56,6 +68,7 @@ struct State {
     // Some transports queue frames before exposing them without a host timestamp.
     received_count: Option<Box<dyn Fn() -> u64 + Send + Sync>>,
     receive_cutoff: u64,
+    standard: HashMap<u16, StandardReception>,
     traffic: Traffic,
 }
 
@@ -72,6 +85,7 @@ impl Default for BusAccess {
                 connected: false,
                 received_count: None,
                 receive_cutoff: 0,
+                standard: HashMap::new(),
                 traffic: Traffic::Ordinary(FeedbackWindow::INITIAL),
             }),
             received: Condvar::new(),
@@ -96,11 +110,75 @@ impl BusAccess {
         }
     }
 
+    pub(super) fn standard_window(&self, id: u16) -> Option<StandardWindow> {
+        self.state.lock().standard_window(id)
+    }
+
+    pub(super) fn begin_standard_write(&self, window: StandardWindow, id: u16) -> bool {
+        let mut state = self.state.lock();
+        if state.standard_window(id) != Some(window) {
+            return false;
+        }
+        // GS-USB counts arrivals before waking its receiver. Exclude replies already queued at TX.
+        let cutoff = state.received_count.as_ref().map_or(0, |count| count());
+        state.standard.entry(id).or_default().cutoff = cutoff;
+        true
+    }
+
+    pub(super) fn reject_during_maintenance(&self, received: Instant, sequence: Option<u64>) {
+        let mut state = self.state.lock();
+        if sequence.is_none_or(|n| n > state.receive_cutoff)
+            && matches!(state.traffic, Traffic::Maintenance(Reservation::Active { since, .. }) if received >= since)
+        {
+            state.traffic = Traffic::Maintenance(Reservation::Failed(
+                "unexpected frame outside the extended eight-byte firmware protocol during maintenance".into()
+            ));
+            self.received.notify_all();
+        }
+    }
+
+    pub(super) fn route_standard(
+        &self,
+        bus: &BusName,
+        frame: StandardFrame,
+        received: Instant,
+        sequence: Option<u64>,
+        ordinary: &Sender<ReceivedStandardFrame>,
+    ) {
+        let mut state = self.state.lock();
+        let id = frame.id();
+        let Some(window) = state.standard_window(id) else {
+            drop(state);
+            self.reject_during_maintenance(received, sequence);
+            return;
+        };
+        let receive_cutoff = state.receive_cutoff;
+        // Only locally polled IDs can publish hand feedback or accumulate loss state.
+        let Some(reception) = state.standard.get_mut(&id) else {
+            return;
+        };
+        if window.bus.accepts(received)
+            && sequence.is_none_or(|n| n > receive_cutoff && n > reception.cutoff)
+            && ordinary
+                .try_send(ReceivedStandardFrame {
+                    bus: bus.clone(),
+                    frame,
+                    received,
+                    window,
+                })
+                .is_err()
+        {
+            // Invalidate this ID's queued replies, readings and queued targets together.
+            reception.losses = reception.losses.wrapping_add(1);
+        }
+    }
+
     pub(super) fn connected(&self, received_count: Option<Box<dyn Fn() -> u64 + Send + Sync>>) {
         let mut state = self.state.lock();
         state.connected = true;
         state.received_count = received_count;
         state.receive_cutoff = 0;
+        state.standard.clear();
     }
 
     pub(super) fn disconnected(&self, detail: &str) {
@@ -162,25 +240,6 @@ impl BusAccess {
         }
     }
 
-    pub(super) fn reject_unrepresentable_frame(
-        &self,
-        received: Instant,
-        sequence: Option<u64>,
-    ) -> Result<(), String> {
-        let mut state = self.state.lock();
-        if sequence.is_none_or(|sequence| sequence > state.receive_cutoff)
-            && let Traffic::Maintenance(reservation @ Reservation::Active { .. }) =
-                &mut state.traffic
-            && matches!(reservation, Reservation::Active { since, .. } if received >= *since)
-        {
-            let detail = "maintenance received a frame outside the extended eight-byte CAN format";
-            *reservation = Reservation::Failed(detail.into());
-            self.received.notify_all();
-            return Err(detail.into());
-        }
-        Ok(())
-    }
-
     pub(super) fn route(
         &self,
         received: ReceivedFrame,
@@ -219,6 +278,16 @@ impl BusAccess {
 }
 
 impl State {
+    fn standard_window(&self, id: u16) -> Option<StandardWindow> {
+        match self.traffic {
+            Traffic::Ordinary(bus) if self.connected => Some(StandardWindow {
+                bus,
+                losses: self.standard.get(&id).map_or(0, |rx| rx.losses),
+            }),
+            _ => None,
+        }
+    }
+
     fn cut_off_pending_receives(&mut self) {
         if let Some(received_count) = &self.received_count {
             self.receive_cutoff = received_count();
@@ -362,6 +431,66 @@ mod tests {
             });
             access.reserve(BusName::from("test"), requests).unwrap()
         })
+    }
+
+    #[test]
+    fn usb_hand_poll_discards_preexisting_replies_for_only_its_id() {
+        let access = BusAccess::default();
+        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        access.connected(Some(Box::new({
+            let count = count.clone();
+            move || count.load(std::sync::atomic::Ordering::Relaxed)
+        })));
+        let window = access.standard_window(0x27).unwrap();
+        assert!(access.begin_standard_write(window, 0x28));
+        count.store(12, std::sync::atomic::Ordering::Relaxed);
+        assert!(access.begin_standard_write(window, 0x27));
+        let (tx, rx) = bounded(2);
+        for (id, sequence) in [(0x27, 12), (0x27, 13), (0x28, 12)] {
+            let frame = StandardFrame::new(id, &[0x01; 7]).unwrap();
+            access.route_standard(
+                &BusName::from("can"),
+                frame,
+                Instant::now(),
+                Some(sequence),
+                &tx,
+            );
+        }
+        assert_eq!(
+            rx.try_iter().map(|p| p.frame.id()).collect::<Vec<_>>(),
+            [0x27, 0x28]
+        );
+    }
+
+    #[test]
+    fn dropped_hand_fault_invalidates_only_its_readings_and_queued_writes() {
+        let access = BusAccess::default();
+        access.connected(None);
+        let bus = BusName::from("can");
+        let (tx, rx) = bounded(1);
+        let route = |id, data: &[u8]| {
+            let frame = StandardFrame::new(id, data).unwrap();
+            access.route_standard(&bus, frame, Instant::now(), None, &tx);
+        };
+        let right = access.standard_window(0x27).unwrap();
+        let left = access.standard_window(0x28).unwrap();
+        let motors = access.feedback_window().unwrap();
+        assert!(access.begin_standard_write(right, 0x27));
+        assert!(access.begin_standard_write(left, 0x28));
+        route(0x99, &[0x01; 7]);
+        assert!(rx.is_empty());
+        route(0x27, &[0x01; 7]);
+        route(0x27, &[0x35, 0, 0, 1, 0, 0, 0]);
+        let after_loss = access.standard_window(0x27).unwrap();
+        assert_ne!(rx.recv().unwrap().window, after_loss);
+        assert!(!access.begin_standard_write(right, 0x27));
+        assert!(access.begin_standard_write(left, 0x28));
+        route(0x28, &[0x35, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(rx.recv().unwrap().window, left);
+        assert_eq!(access.feedback_window(), Some(motors));
+        assert!(access.begin_standard_write(after_loss, 0x27));
+        route(0x27, &[0x35, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(rx.recv().unwrap().window, after_loss);
     }
 
     #[test]

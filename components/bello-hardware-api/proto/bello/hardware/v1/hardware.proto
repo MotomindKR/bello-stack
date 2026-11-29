@@ -18,6 +18,11 @@ service HardwareService {
   rpc StreamCommands(stream StreamCommandsRequest) returns (stream StreamCommandsResponse);
 }
 
+service HandService {
+  rpc GetHandState(GetHandStateRequest) returns (GetHandStateResponse);
+  rpc SetHandPositions(SetHandPositionsRequest) returns (SetHandPositionsResponse);
+}
+
 // Inspect and maintain stopped RobStride motors under an exclusive CAN bus reservation.
 service MotorConfigurationService {
   rpc PrepareMotorConfiguration(PrepareMotorConfigurationRequest) returns (PrepareMotorConfigurationResponse);
@@ -228,6 +233,50 @@ message GroupInfo {
 
 message ListHardwareRequest {}
 
+enum HandMode {
+  HAND_MODE_UNSPECIFIED = 0;
+  HAND_MODE_DISABLED = 1;
+  HAND_MODE_MONITOR = 2;
+  HAND_MODE_CONTROL = 3;
+}
+
+message HandInfo {
+  string name = 1;
+  string model = 2;
+  string group = 3;
+  string bus = 4;
+  uint32 can_id = 5;
+  string palm_frame = 6;
+  repeated string axes = 7;
+  HandMode mode = 8;
+}
+
+message GetHandStateRequest {
+  string name = 1;
+}
+
+message HandSample {
+  // One raw byte per axis, in HandInfo.axes order.
+  bytes values = 1;
+  uint64 received_monotonic_ns = 2;
+  bool stale = 3;
+}
+
+message GetHandStateResponse {
+  HandSample positions = 1;
+  HandSample faults = 2;
+  uint64 captured_monotonic_ns = 3;
+}
+
+message SetHandPositionsRequest {
+  string name = 1;
+  string lease_token = 2;
+  bytes positions = 3;
+  uint32 valid_for_ms = 4;
+}
+
+message SetHandPositionsResponse {}
+
 message ListHardwareResponse {
   repeated BusInfo buses = 1;
   repeated MotorInfo motors = 2;
@@ -235,6 +284,7 @@ message ListHardwareResponse {
   repeated SerialDeviceInfo serial_devices = 4;
   repeated ImuInfo imus = 5;
   repeated PowerBoardInfo power_boards = 6;
+  repeated HandInfo hands = 7;
 }
 
 message PowerBoardInfo {

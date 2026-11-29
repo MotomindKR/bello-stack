@@ -16,6 +16,9 @@ mod cameras;
 #[path = "sim_can/power_warning.rs"]
 mod power_warning;
 
+#[path = "sim_can/hands.rs"]
+mod hands;
+
 #[path = "sim_can/configuration.rs"]
 mod configuration;
 
@@ -127,22 +130,18 @@ async fn wait_for_frame(
     client: &HardwareClient,
     ready: impl Fn(&GetStateFrameResponse) -> bool,
 ) -> Result<()> {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match client
-                .clone()
-                .get_state_frame(GetStateFrameRequest::default())
-                .await
-            {
-                Ok(frame) if ready(frame.get_ref()) => return anyhow::Ok(()),
-                Ok(_) => (),
-                Err(status) if status.code() == tonic::Code::FailedPrecondition => (),
-                Err(status) => return Err(status.into()),
-            }
-            sleep(Duration::from_millis(10)).await;
+    support::scenario::poll_until(Duration::from_secs(5), async || {
+        match client
+            .clone()
+            .get_state_frame(GetStateFrameRequest::default())
+            .await
+        {
+            Ok(frame) => Ok(ready(frame.get_ref()).then_some(())),
+            Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
+            Err(status) => Err(status.into()),
         }
     })
-    .await?
+    .await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

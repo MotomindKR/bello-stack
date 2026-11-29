@@ -6,6 +6,7 @@ use tonic::Status;
 mod command_stream;
 mod configuration;
 mod conversion;
+mod hands;
 mod inventory;
 mod power_board;
 mod service;

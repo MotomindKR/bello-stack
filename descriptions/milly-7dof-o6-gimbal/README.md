@@ -12,4 +12,4 @@ Two seven-axis arms carry rigid O6 hands. The three-axis gimbal carries the only
 
 The collision model covers the palms. Check finger travel and cable clearance separately during [commissioning](commissioning.md).
 
-[Hand inventory](hands.yaml) · [Stereo simulator profile](../../components/bello-sim/config/emulator_milly_7dof_o6_gimbal.yaml) · [Matching loopback deployment](../../components/bello-hardwared/config/milly-7dof-o6-gimbal-sim.yaml)
+[Hand inventory](hardware.yaml) · [Stereo simulator profile](../../components/bello-sim/config/emulator_milly_7dof_o6_gimbal.yaml) · [Matching loopback deployment](../../components/bello-hardwared/config/milly-7dof-o6-gimbal-sim.yaml)

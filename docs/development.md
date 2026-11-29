@@ -84,6 +84,10 @@ The Linux SocketCAN checks capture frames from the kernel interface. To run them
 sudo modprobe vcan
 sudo ip link add dev vcan0 type vcan
 sudo ip link set dev vcan0 up
+sudo modprobe vxcan
+sudo ip link add o6host0 type vxcan peer name o6peer0
+sudo ip link set o6host0 up
+sudo ip link set o6peer0 up
 cargo e2e-vcan
 ```
 

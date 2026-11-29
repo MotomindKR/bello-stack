@@ -10,7 +10,7 @@ Two seven-axis arms carry rigid O6 hands and share a central D405 camera. Use `l
 
 ![Dual Milly 7-DOF with Linker O6 hands collision shapes and movable joint axes from the front and rear](images/milly-7dof-dual-o6-collision.png)
 
-Each palm has one collision box. The fingers are fixed in the URDF. The [hand inventory](hands.yaml) and [Linux driver](../../components/bello-hand/README.md) describe finger control.
+Each palm has one collision box. The fingers are fixed in the URDF. The [hand inventory](hardware.yaml) maps the two O6 devices to their arm buses. See [hand configuration](../../docs/configuration.md#linker-o6-hands) for positions, faults and control.
 
 The wrist-to-palm offsets are nominal. See the [palm collision detail](images/palm-collision.png) and the [original palm-frame review pose](images/dual-o6-preview.png).
 
