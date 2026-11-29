@@ -129,7 +129,7 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
         .iter()
         .map(|hand| bello_hardware_api::HandInfo {
             name: hand.name.clone(),
-            model: "linker_o6".into(),
+            model: bello_hardware_api::deployment::HandConfig::LINKER_O6.into(),
             group: hand.group.to_string(),
             bus: hand.bus.to_string(),
             can_id: u32::from(hand.can_id),

@@ -110,7 +110,7 @@ pub(crate) struct DeploymentConfig {
 #[serde(deny_unknown_fields)]
 pub(crate) struct HardwareDescription {
     #[serde(default)]
-    pub hands: Vec<super::hands::HandConfig>,
+    pub hands: Vec<bello_hardware_api::deployment::HandConfig>,
     #[serde(default)]
     pub cameras: Vec<Declaration>,
     pub robot_description: PathBuf,

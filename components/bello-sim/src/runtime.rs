@@ -1,7 +1,8 @@
 //! Single-threaded physics with bounded transport queues; async work owns no model.
-use crate::{cameras, finite};
+use crate::{cameras, finite, o6::O6Hands};
 use crate::{ebimu, guide, model, pose, robstride::RobstrideSimulation, transport::CanEndpoint};
 use anyhow::{Context, Result, ensure};
+use bello_sim_can::WireFrame;
 use garde::Validate;
 use nalgebra::{UnitQuaternion, Vector3};
 use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
@@ -143,6 +144,12 @@ impl RunConfig {
     }
 }
 
+struct BusDevices {
+    endpoint: CanEndpoint,
+    hands: O6Hands,
+    has_motors: bool,
+}
+
 #[derive(Default)]
 struct Queues {
     commands: VecDeque<(Instant, String, Frame)>,
@@ -246,10 +253,37 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         !active.is_empty() && active.len() == enabled.len(),
         "enabled groups must name existing motors"
     );
-    let active_buses: BTreeSet<_> = active.iter().map(|m| m.bus.as_str()).collect();
+    let motor_buses: BTreeSet<_> = active.iter().map(|m| m.bus.as_str()).collect();
+    let mut hands_by_bus = BTreeMap::<_, O6Hands>::new();
+    for hand in robot
+        .hardware
+        .hands
+        .iter()
+        .filter(|hand| enabled_groups.contains(&hand.group))
+    {
+        ensure!(
+            robot
+                .hardware
+                .logical_buses
+                .iter()
+                .any(|bus| bus.name == hand.bus),
+            "unknown hand bus {}",
+            hand.bus
+        );
+        hands_by_bus
+            .entry(hand.bus.as_str())
+            .or_default()
+            .add(hand)?;
+    }
     ensure!(
-        active_buses == bus_interfaces.keys().map(String::as_str).collect(),
-        "CAN mappings must match buses used by the enabled motor groups"
+        motor_buses
+            .iter()
+            .all(|&bus| bus_interfaces.contains_key(bus))
+            && bus_interfaces
+                .keys()
+                .all(|bus| motor_buses.contains(bus.as_str())
+                    || hands_by_bus.contains_key(bus.as_str())),
+        "CAN mappings must cover enabled motors and name a bus used by the enabled groups"
     );
     match &config.imu {
         Some(imu) => ensure!(
@@ -301,22 +335,37 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
                 initial_temperature_c: config.temperature_c,
             });
         }
-        buses.push((
-            BusConfig {
-                interface: interface.clone(),
-                host_id: bus.host_id,
-                feedback_rate_hz: config.feedback_rate_hz,
-                dynamics: DynamicsConfig::default(),
-                actuators,
-                events: config
-                    .fault_events
-                    .get(&bus.name)
-                    .cloned()
-                    .unwrap_or_default(),
+        let has_motors = !actuators.is_empty();
+        ensure!(
+            has_motors || config.fault_events.get(&bus.name).is_none_or(Vec::is_empty),
+            "motor fault events require motors on bus {}",
+            bus.name
+        );
+        if has_motors {
+            buses.push((
+                BusConfig {
+                    interface: interface.clone(),
+                    host_id: bus.host_id,
+                    feedback_rate_hz: config.feedback_rate_hz,
+                    dynamics: DynamicsConfig::default(),
+                    actuators,
+                    events: config
+                        .fault_events
+                        .get(&bus.name)
+                        .cloned()
+                        .unwrap_or_default(),
+                },
+                coordinates,
+            ));
+        }
+        endpoints.insert(
+            interface.to_string(),
+            BusDevices {
+                endpoint: CanEndpoint::open(interface)?,
+                hands: hands_by_bus.remove(bus.name.as_str()).unwrap_or_default(),
+                has_motors,
             },
-            coordinates,
-        ));
-        endpoints.insert(interface.to_string(), CanEndpoint::open(interface)?);
+        );
     }
     let mut physics = RobstrideSimulation::new(robot.simulation, buses)?;
     if config.startup_hold_until_commanded {
@@ -430,12 +479,22 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
                 }
             }
             let now = Instant::now();
-            for (bus, endpoint) in &endpoints {
+            for (bus, devices) in &mut endpoints {
                 for _ in 0..256 {
-                    let Some(frame) = endpoint.read()? else {
+                    let Some(frame) = devices.endpoint.read()? else {
                         break;
                     };
-                    queues.receive(&mut physics, bus, frame, now, delay)?;
+                    match frame {
+                        WireFrame::Extended(frame) if devices.has_motors => {
+                            queues.receive(&mut physics, bus, frame, now, delay)?
+                        }
+                        WireFrame::Extended(_) => (),
+                        WireFrame::Standard(frame) => {
+                            if let Some(reply) = devices.hands.handle(frame) {
+                                devices.endpoint.write(WireFrame::Standard(reply))?;
+                            }
+                        }
+                    }
                 }
             }
             queues.apply_due(&mut physics, now)?;
@@ -448,7 +507,7 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
                 .is_some_and(|((at, _), _)| *at <= now)
             {
                 let (_, (bus, frame)) = queues.feedback.pop_first().unwrap();
-                endpoints[&bus].write(frame)?;
+                endpoints[&bus].endpoint.write(WireFrame::Extended(frame))?;
             }
             if let (Some(imu), Some(serial)) = (&config.imu, &mut serial) {
                 let mut sample = ebimu::Sample::read(&physics.simulation, &imu.name)?;

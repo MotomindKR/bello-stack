@@ -50,14 +50,15 @@ On the dual Milly O6 profiles, `ListHardware` returns the two hands from the
 | --- | --- | --- |
 | `disabled` (default) | Inventory only | All |
 | `monitor` | Read six positions and six fault bytes per hand | SocketCAN, GS-USB, UDP simulation |
-| `control` | Monitor and accept one-shot position targets under the arm group lease | UDP simulation with an O6 peer |
+| `control` | Monitor and accept one-shot position targets under the arm group lease | UDP simulation |
 
 `HandService.GetHandState` returns positions and faults in the axis order from
 inventory. Each register has its own monotonic receipt time and stale flag. An
 absent sample means the daemon has yet to accept a reply. A poll accepts a
-matching reply within 150 ms. Samples go stale after 250 ms or a bus reconnect.
-In control mode the
-group requires fresh positions and clear faults from both hands to start.
+matching reply within 150 ms. Samples go stale after 440 ms, a bus reconnect,
+or receive-queue loss for that hand. The age limit covers a full position and
+fault polling cycle, including time for a target write.
+In control mode the group requires fresh positions and clear faults from both hands to start.
 Hand loss or a hand fault during control triggers the arm group's fault policy.
 After recovery, start the group and send a new target.
 
@@ -66,6 +67,8 @@ position bytes and `valid_for_ms` (1–250). Success acknowledges transmission.
 Read measured positions to observe motion. Each active hand reserves up to 50
 outgoing frames and 50 replies per second, or 1.5% of a 1 Mbit/s bus under the
 daemon's 150-bit frame budget. Hardwared polls positions and faults only.
+
+The [dual Milly O6 simulator](../components/bello-sim/config/emulator_milly_7dof_o6_gimbal.yaml) answers hand queries on the configured arm buses. With `hand_mode: control`, a position write changes the six bytes reported by that hand. The URDF fingers stay fixed.
 
 Physical control requires bench measurements of the installed hands' hold/stop behavior, arm
 feedback age and stop latency. [Qualification checklist](https://github.com/MotomindKR/bello-stack/issues/73)

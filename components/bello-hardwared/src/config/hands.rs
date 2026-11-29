@@ -1,6 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use anyhow::{Result, ensure};
+use bello_hardware_api::deployment::HandConfig;
 use serde::Deserialize;
 
 use super::{GroupConfig, LogicalBusConfig};
@@ -36,17 +37,6 @@ pub(crate) struct HandSpec {
     pub mode: HandMode,
 }
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct HandConfig {
-    name: String,
-    model: String,
-    group: String,
-    bus: String,
-    can_id: u16,
-    palm_frame: String,
-}
-
 pub(super) fn resolve(
     declarations: Vec<HandConfig>,
     groups: &[GroupConfig],
@@ -60,13 +50,8 @@ pub(super) fn resolve(
     let mut addresses = HashSet::new();
     let mut hands = Vec::new();
     for hand in declarations {
+        hand.validate()?;
         let name = hand.name;
-        ensure!(!name.trim().is_empty(), "empty hand name");
-        ensure!(
-            hand.model == "linker_o6",
-            "hand {name}: unsupported model {}",
-            hand.model
-        );
         ensure!(
             groups.iter().any(|group| group.name == hand.group),
             "hand {name}: unknown parent group {}",
@@ -78,10 +63,6 @@ pub(super) fn resolve(
                 .any(|bus| bus.name == hand.bus && bus.bitrate == 1_000_000),
             "hand {name}: expected a declared 1 Mbit/s bus, got {}",
             hand.bus
-        );
-        ensure!(
-            hand.can_id <= 0x7ff,
-            "hand {name}: expected an 11-bit CAN ID"
         );
         ensure!(
             addresses.insert((hand.bus.clone(), hand.can_id)),
