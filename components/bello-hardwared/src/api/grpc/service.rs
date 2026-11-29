@@ -5,7 +5,7 @@ use tokio::sync::watch;
 use tonic::{Request, Response, Status};
 
 use super::{command_stream, conversion, inventory, state_frame, telemetry_stream};
-use crate::app::HardwareDaemon;
+use crate::app::{Cameras, HardwareDaemon};
 use crate::control::{GroupQueueError, LifecycleAction, Transition};
 use crate::domain::{GroupName, ImuName};
 use crate::lease::LeaseError;
@@ -15,12 +15,21 @@ use bello_hardware_api::*;
 #[derive(Clone)]
 pub struct HardwareGrpc {
     pub(super) daemon: Arc<HardwareDaemon>,
+    cameras: Arc<Cameras>,
     shutdown: watch::Receiver<bool>,
 }
 
 impl HardwareGrpc {
-    pub fn new(daemon: Arc<HardwareDaemon>, shutdown: watch::Receiver<bool>) -> Self {
-        Self { daemon, shutdown }
+    pub(crate) fn new(
+        daemon: Arc<HardwareDaemon>,
+        cameras: Arc<Cameras>,
+        shutdown: watch::Receiver<bool>,
+    ) -> Self {
+        Self {
+            daemon,
+            cameras,
+            shutdown,
+        }
     }
 }
 
@@ -28,12 +37,27 @@ impl HardwareGrpc {
 impl HardwareService for HardwareGrpc {
     type WatchTelemetryStream = super::ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = super::ResponseStream<StreamCommandsResponse>;
+    type WatchFramesStream = super::ResponseStream<camera::WatchFramesResponse>;
 
     async fn list_hardware(
         &self,
         _: Request<ListHardwareRequest>,
     ) -> Result<Response<ListHardwareResponse>, Status> {
         Ok(Response::new(inventory::list(&self.daemon)))
+    }
+
+    async fn get_cameras(
+        &self,
+        _: Request<camera::GetCamerasRequest>,
+    ) -> Result<Response<camera::GetCamerasResponse>, Status> {
+        self.cameras.catalog().map(Response::new)
+    }
+
+    async fn watch_frames(
+        &self,
+        request: Request<camera::WatchFramesRequest>,
+    ) -> Result<Response<Self::WatchFramesStream>, Status> {
+        self.cameras.watch_frames(request)
     }
 
     async fn watch_telemetry(

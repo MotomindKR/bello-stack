@@ -3,11 +3,8 @@ use crate::support::{
     scenario::{CommandStream, HardwareClient, inventory},
 };
 use anyhow::{Context, Result};
-use bello_hardware_api::camera::{monotonic_ns, sim_pipe};
-use bello_hardware_api::{
-    AcquireLeaseResponse, RenewLeaseRequest,
-    camera::{self, camera_source_service_client::CameraSourceServiceClient},
-};
+use bello_hardware_api::camera::{self, monotonic_ns, sim_pipe};
+use bello_hardware_api::{AcquireLeaseResponse, RenewLeaseRequest};
 use gst::prelude::*;
 use std::path::{Path, PathBuf};
 use std::{fs, io::Write, time::Duration};
@@ -63,13 +60,10 @@ async fn source(
         }
     })))
 }
-async fn read_both(endpoint: &str, expected: &camera::Frame) -> Result<PathBuf> {
-    let mut camera = CameraSourceServiceClient::connect(endpoint.to_owned())
-        .await?
-        .max_decoding_message_size(camera::MAX_FRAME_MESSAGE_BYTES);
+async fn read_both(hardware: &mut HardwareClient, expected: &camera::Frame) -> Result<PathBuf> {
     let catalog = timeout(Duration::from_secs(15), async {
         loop {
-            match camera.get_cameras(camera::GetCamerasRequest {}).await {
+            match hardware.get_cameras(camera::GetCamerasRequest {}).await {
                 Ok(result) if result.get_ref().local_sources.contains_key(&expected.name) => {
                     return anyhow::Ok(result.into_inner());
                 }
@@ -93,7 +87,7 @@ async fn read_both(endpoint: &str, expected: &camera::Frame) -> Result<PathBuf> 
     assert_eq!(metadata["stereo"]["left"]["link"].as_str(), Some("base"));
     let local = &catalog.local_sources[&expected.name];
     assert_eq!(local.layout(), camera::CameraLayout::StereoSideBySide);
-    let mut frames = camera
+    let mut frames = hardware
         .watch_frames(camera::WatchFramesRequest {
             name: expected.name.clone(),
             latest_only: true,
@@ -127,7 +121,6 @@ async fn read_both(endpoint: &str, expected: &camera::Frame) -> Result<PathBuf> 
 }
 
 async fn restart_and_check(
-    endpoint: &str,
     socket: &Path,
     directory: &Path,
     hardware: &mut HardwareClient,
@@ -155,10 +148,9 @@ async fn restart_and_check(
         side_frame.clone(),
     )
     .await?;
-    let side_path = read_both(endpoint, &side_frame).await?;
-    let old = read_both(endpoint, &frame).await?;
-    let mut cameras = CameraSourceServiceClient::connect(endpoint.to_owned()).await?;
-    let mut old_subscription = cameras
+    let side_path = read_both(hardware, &side_frame).await?;
+    let old = read_both(hardware, &frame).await?;
+    let mut old_subscription = hardware
         .watch_frames(camera::WatchFramesRequest {
             name: frame.name.clone(),
             latest_only: true,
@@ -178,7 +170,7 @@ async fn restart_and_check(
         anyhow::Ok(())
     })
     .await??;
-    let offline = cameras
+    let offline = hardware
         .watch_frames(camera::WatchFramesRequest {
             name: frame.name.clone(),
             latest_only: true,
@@ -186,7 +178,7 @@ async fn restart_and_check(
         .await
         .unwrap_err();
     assert_eq!(offline.code(), tonic::Code::Unavailable);
-    assert_eq!(read_both(endpoint, &side_frame).await?, side_path);
+    assert_eq!(read_both(hardware, &side_frame).await?, side_path);
     hardware
         .renew_lease(RenewLeaseRequest {
             token: lease.token.clone(),
@@ -200,7 +192,7 @@ async fn restart_and_check(
     frame.sequence = 1;
     frame.simulation_time_ns = Some(42);
     let _second = source(socket, &calibration, frame.clone()).await?;
-    let new = read_both(endpoint, &frame).await?;
+    let new = read_both(hardware, &frame).await?;
     assert_ne!(old, new);
     Ok(())
 }
@@ -216,11 +208,13 @@ async fn camera_reconnect_preserves_motor_lease_and_overcurrent_response() -> Re
             socket.display(), socket.with_file_name("side.sock").display())?;
         Ok(())
     }).await?;
+    group.client = group
+        .client
+        .max_decoding_message_size(camera::MAX_FRAME_MESSAGE_BYTES);
     let _commands = CommandStream::start(&group.client, &group.lease).await?;
     {
         let healthy = iwc(0)?;
         let restart = restart_and_check(
-            &group.endpoint,
             &socket,
             group.directory.path(),
             &mut group.client,

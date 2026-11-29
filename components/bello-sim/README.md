@@ -136,8 +136,8 @@ To discover the local socket, run the following command from the repository root
 
 ```sh
 grpcurl -plaintext -import-path components/bello-hardware-api/proto \
-  -proto bello/camera/v1/camera.proto 127.0.0.1:50051 \
-  bello.camera.v1.CameraSourceService/GetCameras
+  -proto bello/hardware/v1/hardware.proto 127.0.0.1:50051 \
+  bello.hardware.v1.HardwareService/GetCameras
 gst-launch-1.0 unixfdsrc socket-path="$CAMERA_SOCKET" ! jpegdec ! videoconvert ! autovideosink
 ```
 

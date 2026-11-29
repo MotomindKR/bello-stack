@@ -94,7 +94,7 @@ def inventory_response() -> proto.ListHardwareResponse:
     return valid_inventory_response()
 
 
-class FakeHardware:
+class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.inventory = valid_inventory_response()

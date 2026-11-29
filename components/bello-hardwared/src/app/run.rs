@@ -7,8 +7,8 @@ use std::time::Duration;
 use anyhow::{Result, anyhow};
 use tokio::sync::watch;
 
-use super::HardwareDaemon;
 use super::listener::GrpcIncoming;
+use super::{Cameras, HardwareDaemon};
 use crate::api::grpc::GrpcListenSpec;
 use crate::api::grpc::HardwareGrpc;
 use crate::config::ResolvedTopology;
@@ -58,8 +58,8 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
     let (watchdog_shutdown_tx, watchdog_shutdown_rx) = watch::channel(false);
     let source = topology.cameras.take();
     let daemon = HardwareDaemon::start(topology, telemetry, directory)?;
-    let (cameras, mut capture_tasks) =
-        super::cameras::Cameras::start(source, server_shutdown_rx.clone());
+    let (cameras, mut capture_tasks) = Cameras::start(source, server_shutdown_rx.clone());
+    let cameras = Arc::new(cameras);
     let watchdog = tokio::spawn(HardwareDaemon::lease_watchdog(
         Arc::downgrade(&daemon),
         watchdog_shutdown_rx,
@@ -71,16 +71,14 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
     let mut servers = tokio::task::JoinSet::new();
     for (incoming, mut server, maintenance) in listeners {
         let shutdown = server_shutdown_rx.clone();
-        let grpc = HardwareGrpc::new(daemon.clone(), shutdown.clone());
+        let grpc = HardwareGrpc::new(daemon.clone(), cameras.clone(), shutdown.clone());
         let maintenance = maintenance.then(|| MotorConfigurationServiceServer::new(grpc.clone()));
-        let cameras = bello_hardware_api::camera::camera_source_service_server::CameraSourceServiceServer::new(cameras.clone());
         let hands = HandServiceServer::new(grpc.clone());
         let service = HardwareServiceServer::new(grpc);
         let future: ServerFuture = match incoming {
             GrpcIncoming::Tcp(incoming) => Box::pin(
                 server
                     .add_service(service)
-                    .add_service(cameras)
                     .add_service(hands)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown)),
@@ -90,7 +88,6 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
                 let _socket = socket;
                 server
                     .add_service(service)
-                    .add_service(cameras)
                     .add_service(hands)
                     .add_optional_service(maintenance)
                     .serve_with_incoming_shutdown(incoming, wait_for_shutdown(shutdown))

@@ -11,44 +11,46 @@ import tempfile
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
-SCHEMAS = PACKAGE.parents[2] / "proto" / "bello"
+SCHEMAS = PACKAGE.parents[2] / "proto"
 OUTPUT = PACKAGE / "src" / "bello_hardware_api"
+PROTOS = tuple(
+    Path("bello", name, "v1", f"{name}.proto") for name in ("hardware", "camera")
+)
 
 
-def generate(name: str, output: Path) -> None:
-    proto = SCHEMAS / name / "v1" / f"{name}.proto"
+def generate(generated: Path, output: Path) -> None:
+    generated.mkdir()
     output.mkdir(parents=True, exist_ok=True)
     subprocess.run(
         [
             sys.executable,
             "-m",
             "grpc_tools.protoc",
-            f"--proto_path={proto.parent}",
-            f"--python_out={output}",
-            f"--pyi_out={output}",
-            f"--grpc_python_out={output}",
-            proto.name,
+            f"--proto_path={SCHEMAS}",
+            f"--python_out={generated}",
+            f"--pyi_out={generated}",
+            f"--grpc_python_out={generated}",
+            *(str(proto) for proto in PROTOS),
         ],
-        cwd=proto.parent,
+        cwd=SCHEMAS,
         check=True,
     )
 
-    protobuf_module = output / f"{name}_pb2.py"
-    generated = protobuf_module.read_text()
-    protobuf_module.write_text(
-        generated.replace(f"'{name}_pb2', _globals", "__name__, _globals")
-    )
-
-    grpc_module = output / f"{name}_pb2_grpc.py"
-    generated = grpc_module.read_text()
-    generated = generated.replace(
-        f"import {name}_pb2 as {name}__pb2",
-        f"from . import {name}_pb2 as {name}__pb2",
-    )
-    grpc_module.write_text("# mypy: ignore-errors\n" + generated)
-
-    protobuf_stubs = output / f"{name}_pb2.pyi"
-    protobuf_stubs.write_text("# mypy: ignore-errors\n" + protobuf_stubs.read_text())
+    # Keep the public modules flat even though protoc generates a package tree.
+    for source in generated.rglob("*_pb2*"):
+        contents = source.read_text()
+        for proto in PROTOS:
+            package = ".".join(proto.parent.parts)
+            contents = contents.replace(
+                f"from {package} import {proto.stem}_pb2",
+                f"from . import {proto.stem}_pb2",
+            )
+        if source.name.endswith("_pb2.py"):
+            module = ".".join(source.relative_to(generated).with_suffix("").parts)
+            contents = contents.replace(f"'{module}', _globals", "__name__, _globals")
+        else:
+            contents = "# mypy: ignore-errors\n" + contents
+        (output / source.name).write_text(contents)
 
 
 if __name__ == "__main__":
@@ -58,9 +60,9 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as temporary:
-        output = Path(temporary) if args.check else OUTPUT
-        for service in ("hardware", "camera"):
-            generate(service, output)
+        scratch = Path(temporary)
+        output = scratch / "flat" if args.check else OUTPUT
+        generate(scratch / "generated", output)
         if args.check:
             expected = {p.name for p in output.iterdir()}
             tracked = {p.name for p in OUTPUT.glob("*_pb2*") if p.is_file()}

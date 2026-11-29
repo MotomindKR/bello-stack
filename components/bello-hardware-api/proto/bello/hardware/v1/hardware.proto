@@ -2,11 +2,15 @@ syntax = "proto3";
 
 package bello.hardware.v1;
 
-// Provides exclusive motor-group control and read-only hardware telemetry.
+import "bello/camera/v1/camera.proto";
+
+// Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
 service HardwareService {
   rpc ListHardware(ListHardwareRequest) returns (ListHardwareResponse);
   rpc WatchTelemetry(WatchTelemetryRequest) returns (stream WatchTelemetryResponse);
   rpc GetStateFrame(GetStateFrameRequest) returns (GetStateFrameResponse);
+  rpc GetCameras(bello.camera.v1.GetCamerasRequest) returns (bello.camera.v1.GetCamerasResponse);
+  rpc WatchFrames(bello.camera.v1.WatchFramesRequest) returns (stream bello.camera.v1.WatchFramesResponse);
   rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
   rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
   rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
