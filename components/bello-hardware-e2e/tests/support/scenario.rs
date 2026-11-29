@@ -50,6 +50,41 @@ pub async fn connect(
     }
 }
 
+pub async fn poll_until<T>(
+    duration: Duration,
+    mut read: impl AsyncFnMut() -> Result<Option<T>>,
+) -> Result<T> {
+    timeout(duration, async {
+        loop {
+            if let Some(value) = read().await? {
+                return Ok(value);
+            }
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?
+}
+
+pub async fn wait_for_hand(
+    client: &mut proto::hand_service_client::HandServiceClient<Channel>,
+    name: &str,
+    stale: bool,
+    duration: Duration,
+) -> Result<proto::GetHandStateResponse> {
+    poll_until(duration, async || {
+        let state = client
+            .get_hand_state(proto::GetHandStateRequest { name: name.into() })
+            .await?
+            .into_inner();
+        let matches = [&state.positions, &state.faults]
+            .into_iter()
+            .all(|sample| sample.as_ref().is_some_and(|s| s.stale == stale));
+        Ok(matches.then_some(state))
+    })
+    .await
+    .with_context(|| format!("waiting for {name} hand samples with stale={stale}"))
+}
+
 pub async fn queued_feedback_keeps_its_age(
     endpoint: &str,
     daemon: &mut ManagedProcess,
@@ -563,7 +598,7 @@ pub async fn wait_for_motors_online(
     }
 }
 
-async fn motors_online(client: &HardwareClient) -> Result<bool> {
+pub async fn motors_online(client: &HardwareClient) -> Result<bool> {
     let inventory = inventory(client).await?;
     Ok(MOTORS.iter().all(|expected| {
         inventory.motors.iter().any(|motor| {

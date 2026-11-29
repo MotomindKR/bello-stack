@@ -4,6 +4,7 @@ use bello_hardware_api::{GetHandStateRequest, hand_service_client::HandServiceCl
 use socketcan::{SocketOptions, StandardId};
 
 use super::*;
+use support::scenario;
 
 const HOST: &str = "o6host0";
 const PEER: &str = "o6peer0";
@@ -63,20 +64,9 @@ hands:
         [&hardware],
     )?;
     let endpoint = format!("http://{address}");
-    let client = support::scenario::connect(
-        &endpoint,
-        Duration::from_secs(5),
-        &mut daemon,
-        &mut emulator,
-    )
-    .await?;
-    support::scenario::wait_for_motors_online(
-        &client,
-        Duration::from_secs(5),
-        &mut daemon,
-        &mut emulator,
-    )
-    .await?;
+    let deadline = Duration::from_secs(5);
+    let client = scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
+    scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator).await?;
     let mut hands = HandServiceClient::connect(endpoint).await?;
     let query = |name: &str| GetHandStateRequest { name: name.into() };
     let local = CanSocket::open(HOST)?;
@@ -88,16 +78,12 @@ hands:
     };
     let id = request.raw_id() as u16;
     send(&local, id, register, 0xcc)?;
-    send(
-        &peer,
-        id,
-        if register == POSITION {
-            FAULT
-        } else {
-            POSITION
-        },
-        0xdd,
-    )?;
+    let other_register = if register == POSITION {
+        FAULT
+    } else {
+        POSITION
+    };
+    send(&peer, id, other_register, 0xdd)?;
     sleep(Duration::from_millis(80)).await;
     let side = if id == 0x28 { "left" } else { "right" };
     let empty = hands.get_hand_state(query(side)).await?.into_inner();
@@ -140,27 +126,11 @@ hands:
         if positions == 11 {
             drop(peer);
             for side in ["left", "right"] {
-                timeout(Duration::from_secs(2), async {
-                    loop {
-                        let state = hands.get_hand_state(query(side)).await?.into_inner();
-                        if state.positions.is_some_and(|sample| sample.stale)
-                            && state.faults.is_some_and(|sample| sample.stale)
-                        {
-                            return anyhow::Ok(());
-                        }
-                        sleep(Duration::from_millis(10)).await;
-                    }
-                })
-                .await
-                .with_context(|| format!("{side} hand feedback stayed fresh after disconnect"))??;
+                scenario::wait_for_hand(&mut hands, side, true, Duration::from_secs(2)).await?;
             }
-            let inventory = support::scenario::inventory(&client).await?;
             assert!(
-                inventory
-                    .motors
-                    .iter()
-                    .all(|m| m.status.as_ref().unwrap().state()
-                        == bello_hardware_api::DeviceState::Online)
+                scenario::motors_online(&client).await?,
+                "arm motors lost feedback"
             );
         }
     }

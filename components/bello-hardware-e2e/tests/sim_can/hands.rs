@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bello_hardware_api::{
-    self as api, GetHandStateRequest, GetStateFrameRequest, GroupCause, GroupState, MotorCommand,
+    self as api, GetStateFrameRequest, GroupCause, GroupState, MotorCommand,
     SetHandPositionsRequest, hand_service_client::HandServiceClient,
 };
 use bello_sim_can::{SimBus, SimSocket, StandardFrame, WireFrame};
@@ -19,7 +19,7 @@ use crate::{
     support::{
         config,
         process::ManagedProcess,
-        scenario::{self, CommandStream, HardwareClient},
+        scenario::{self, CommandStream, HardwareClient, wait_for_hand},
     },
 };
 
@@ -86,52 +86,25 @@ async fn emulate(
     }
 }
 
-async fn wait_for_hand(
-    client: &mut HandServiceClient<tonic::transport::Channel>,
-    name: &str,
-    stale: bool,
-) -> Result<api::GetHandStateResponse> {
-    timeout(Duration::from_secs(4), async {
-        loop {
-            let state = client
-                .get_hand_state(GetHandStateRequest { name: name.into() })
-                .await?
-                .into_inner();
-            if [&state.positions, &state.faults]
-                .iter()
-                .all(|s| s.as_ref().is_some_and(|s| s.stale == stale))
-            {
-                return anyhow::Ok(state);
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
+async fn expect_hand_fault(client: &HardwareClient, cause: GroupCause) -> Result<()> {
+    let frame = scenario::poll_until(Duration::from_secs(2), async || {
+        let frame = client
+            .clone()
+            .get_state_frame(GetStateFrameRequest::default())
+            .await?
+            .into_inner();
+        Ok((frame.groups[0].state() == GroupState::Fault).then_some(frame))
     })
     .await
-    .with_context(|| format!("waiting for {name} hand samples with stale={stale}"))?
-}
-
-async fn expect_hand_fault(client: &mut HardwareClient, cause: GroupCause) -> Result<()> {
-    timeout(Duration::from_secs(2), async {
-        loop {
-            let frame = client
-                .get_state_frame(GetStateFrameRequest::default())
-                .await?
-                .into_inner();
-            let group = &frame.groups[0];
-            if group.state() == GroupState::Fault {
-                assert_eq!(group.cause(), cause, "{}", group.detail);
-                assert!(
-                    group.detail.contains("right") && group.detail.contains("hand"),
-                    "{}",
-                    group.detail
-                );
-                return anyhow::Ok(());
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .with_context(|| format!("waiting for dual_arm to fault with {cause:?}"))?
+    .with_context(|| format!("waiting for dual_arm to fault with {cause:?}"))?;
+    let group = &frame.groups[0];
+    assert_eq!(group.cause(), cause, "{}", group.detail);
+    assert!(
+        group.detail.contains("right") && group.detail.contains("hand"),
+        "{}",
+        group.detail
+    );
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -179,38 +152,33 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
         [&deployment],
     )?;
     let endpoint = format!("unix://{}", socket.display());
-    let mut client = timeout(Duration::from_secs(8), async {
-        loop {
-            daemon.ensure_running()?;
-            if let Ok(client) = HardwareClient::connect(endpoint.clone()).await {
-                return anyhow::Ok(client);
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
+    let startup = Duration::from_secs(8);
+    let client = scenario::poll_until(startup, async || {
+        daemon.ensure_running()?;
+        Ok(HardwareClient::connect(endpoint.clone()).await.ok())
     })
-    .await??;
+    .await
+    .context("connecting to hardwared")?;
     let mut hands = HandServiceClient::connect(endpoint).await?;
-    let inventory = timeout(Duration::from_secs(8), async {
-        loop {
-            let inventory = scenario::inventory(&client).await?;
-            if inventory.motors.iter().all(|m| {
-                m.status
-                    .as_ref()
-                    .is_some_and(|s| s.state() == api::DeviceState::Online)
-            }) {
-                return anyhow::Ok(inventory);
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
+    let inventory = scenario::poll_until(startup, async || {
+        let inventory = scenario::inventory(&client).await?;
+        let online = inventory.motors.iter().all(|m| {
+            m.status
+                .as_ref()
+                .is_some_and(|s| s.state() == api::DeviceState::Online)
+        });
+        Ok(online.then_some(inventory))
     })
-    .await??;
+    .await
+    .context("waiting for arm motors to come online")?;
     assert_eq!(inventory.motors.len(), 14);
     assert_eq!(inventory.hands.len(), 2);
+    let feedback_timeout = Duration::from_secs(4);
     for (info, (name, measured)) in inventory.hands.iter().zip([("left", 31), ("right", 72)]) {
         assert_eq!(info.name, name);
         assert_eq!(info.axes.len(), 6);
         assert_eq!(info.mode(), api::HandMode::Control);
-        let state = wait_for_hand(&mut hands, name, false).await?;
+        let state = wait_for_hand(&mut hands, name, false, feedback_timeout).await?;
         let pos = state.positions.unwrap();
         assert_eq!(pos.values, vec![measured; 6]);
         assert_eq!(state.faults.unwrap().values, vec![0; 6]);
@@ -244,23 +212,27 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
         hands.set_hand_positions(unowned).await.unwrap_err().code(),
         tonic::Code::PermissionDenied
     );
-    timeout(Duration::from_secs(2), fault_polls[1].notified()).await?;
-    hands.set_hand_positions(target(91)).await?;
-    assert_eq!(
-        timeout(Duration::from_secs(2), sent.recv()).await?,
-        Some((0x27, vec![91; 6]))
-    );
+    let mut send_and_observe = async |hands: &mut HandServiceClient<_>, value| -> Result<()> {
+        timeout(Duration::from_secs(2), fault_polls[1].notified()).await?;
+        hands.set_hand_positions(target(value)).await?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), sent.recv()).await?,
+            Some((0x27, vec![value; 6]))
+        );
+        Ok(())
+    };
+    send_and_observe(&mut hands, 91).await?;
     sleep(Duration::from_secs(1)).await;
     assert_eq!(
         scenario::inventory(&client).await?.groups[0].state(),
         GroupState::Running
     );
     right_hand.send(None)?;
-    wait_for_hand(&mut hands, "right", true).await?;
-    expect_hand_fault(&mut client, GroupCause::StaleFeedback).await?;
+    wait_for_hand(&mut hands, "right", true, feedback_timeout).await?;
+    expect_hand_fault(&client, GroupCause::StaleFeedback).await?;
     drop(stream);
     right_hand.send(Some([0; 6]))?;
-    wait_for_hand(&mut hands, "right", false).await?;
+    wait_for_hand(&mut hands, "right", false, feedback_timeout).await?;
     assert_eq!(
         scenario::inventory(&client).await?.groups[0].state(),
         GroupState::Fault
@@ -270,16 +242,11 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
     scenario::enable(&client, &lease).await?;
     scenario::start_control(&client, &lease, 100, commands.clone()).await?;
     let _stream = CommandStream::with_commands(&client, &lease, commands).await?;
-    timeout(Duration::from_secs(2), fault_polls[1].notified()).await?;
-    hands.set_hand_positions(target(49)).await?;
-    assert_eq!(
-        timeout(Duration::from_secs(2), sent.recv()).await?,
-        Some((0x27, vec![49; 6]))
-    );
+    send_and_observe(&mut hands, 49).await?;
     let faults = [0, 0, 1, 0, 0, 0];
     right_hand.send(Some(faults))?;
-    expect_hand_fault(&mut client, GroupCause::ReportedMotorFault).await?;
-    let state = wait_for_hand(&mut hands, "right", false).await?;
+    expect_hand_fault(&client, GroupCause::ReportedMotorFault).await?;
+    let state = wait_for_hand(&mut hands, "right", false, feedback_timeout).await?;
     assert_eq!(state.faults.unwrap().values, faults);
     Ok(())
 }
