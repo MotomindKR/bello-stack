@@ -31,10 +31,6 @@ pub struct Config {
     pub temperature_c: f64,
     #[garde(custom(finite), range(min = 0.0, max = 1.0))]
     pub command_latency_seconds: f64,
-    #[garde(custom(finite), range(min = 0.0))]
-    pub motor_kp_scale: f64,
-    #[garde(custom(finite), range(min = 0.0))]
-    pub motor_kd_scale: f64,
     /// Simulation fixture: hold the initial pose until every enabled motor is commanded once.
     #[serde(default)]
     pub startup_hold_until_commanded: bool,
@@ -323,7 +319,6 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         endpoints.insert(interface.to_string(), CanEndpoint::open(interface)?);
     }
     let mut physics = RobstrideSimulation::new(robot.simulation, buses)?;
-    physics.set_gain_scales(config.motor_kp_scale, config.motor_kd_scale)?;
     if config.startup_hold_until_commanded {
         physics.hold_for_startup();
         eprintln!("Startup support active; waiting for commands to enabled motors.");
