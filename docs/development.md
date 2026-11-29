@@ -35,70 +35,40 @@ each contract change and review the SDK conversions.
 python components/bello-hardware-api/bindings/python/api/scripts/generate_proto.py
 ```
 
-## Normal checks
+## Testing
 
-Run formatting, lint, tests, and protobuf checks from the repository root:
+From the repository root run `nix develop --command scripts/test.sh`. In an
+active development shell, run `scripts/test.sh` directly. The runner prints the
+suites selected for this host and the path to a transcript that survives cleanup.
 
-```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-buf format --diff --exit-code
-buf lint
-(cd components/bello-hardware-api/bindings/python/api && python -m hatchling build)
-cd components/bello-hardware-api/bindings/python/client
-ruff format --check .
-ruff check .
-mypy src/bello_hardware tests
-pytest
-python -m hatchling build
-```
+| Suite | What it runs | Host requirements |
+| --- | --- | --- |
+| `workspace` | Rust and Python tests, simulated hardware and camera E2E, protobuf, lint, and Python package installation | Linux Nix shell or macOS with [MuJoCo 3.12.0](../components/bello-sim/README.md) |
+| `can` | Hardwared and hand-driver checks on disposable kernel CAN interfaces | Linux with sudo, vcan, and vxcan |
+| `desktop` | Portable component tests, release archive build, and packaged-daemon smoke test | Linux, macOS, or Windows Git Bash with [native build dependencies](desktop.md) |
 
-Configuration-only validation is quick and does not open
-hardware:
+With no arguments, Linux runs all three suites, macOS runs workspace and desktop,
+and Windows runs desktop. To reproduce one job, pass the same suites as CI,
+for example `scripts/test.sh workspace can`. Set `BELLO_DESKTOP_OUTPUT` to
+retain the desktop zip.
+
+Use the test name Cargo prints to rerun a failure. For example:
 
 ```sh
-cargo run -p bello-hardwared -- \
-  --check --config components/bello-hardwared/config/bello.yaml
-cargo run -p bello-hardwared -- \
-  --check --config components/bello-hardwared/config/milly-sim.yaml
-cargo run --manifest-path components/motor-emulator/Cargo.toml -- --check
+cargo test -p bello-hardware-e2e --test sim_can control_fault_and_recovery
 ```
 
-Do not hide warnings or make host hardware a prerequisite for ordinary unit and
-workspace tests. Test behavior, protocol semantics, safety invariants, and
-parsing boundaries. The URDF and hardware descriptions own joint geometry, limits,
-and wiring. Exercise the description parser and kinematics with small test
-fixtures. Use the daemon's `--check` command to validate a shipped profile.
+The workspace suite builds `bello-sim` before Cargo discovers the camera tests.
+To run just that target, run `cargo build -p bello-sim` first, then run
+`cargo test -p bello-hardware-e2e --features camera-tests --test cameras`.
 
-## Host-vcan integration test
-
-Run `cargo e2e` for gRPC and simulated motor behavior, including faults, recovery,
-and coupled joints on two buses. These tests run in the normal workspace suite
-without creating network interfaces. The fault scenario also runs the Python
-client from the repository's development shell.
-
-The Linux SocketCAN checks capture frames from the kernel interface. To run them:
+For a latency measurement, set `BELLO_E2E_CAN_INTERFACE` to an isolated Linux
+vCAN interface and run:
 
 ```sh
-sudo modprobe vcan
-sudo ip link add dev vcan0 type vcan
-sudo ip link set dev vcan0 up
-sudo modprobe vxcan
-sudo ip link add o6host0 type vxcan peer name o6peer0
-sudo ip link set o6host0 up
-sudo ip link set o6peer0 up
-cargo e2e-vcan
+cargo test --release -p bello-hardware-e2e --test vcan grpc_can_latency_distribution -- --ignored --nocapture
 ```
 
-Set `BELLO_E2E_CAN_INTERFACE` to use a different isolated vCAN interface.
-
-To measure command-to-CAN and feedback-to-telemetry latency:
-
-```sh
-cargo test --release -p bello-hardware-e2e --test vcan \
-  grpc_can_latency_distribution -- --ignored --nocapture
-```
-
-Set `BELLO_LATENCY_SAMPLES` and `BELLO_LATENCY_CONTROL_RATE_HZ` to change the
-sample count and control frequency.
+`BELLO_LATENCY_SAMPLES` and `BELLO_LATENCY_CONTROL_RATE_HZ` set the sample
+count and control frequency. The [scheduled firmware check](../.github/workflows/motor-firmware.yml)
+compares bundled hashes to the latest upstream release separately.

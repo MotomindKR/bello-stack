@@ -2,9 +2,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bello_hardware_api::{
-    self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GroupCause, GroupState,
-    MotorCommand, WatchTelemetryRequest, hardware_service_client::HardwareServiceClient,
-    watch_telemetry_response::Payload,
+    self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GetStateFrameResponse,
+    GroupCause, GroupState, MotorCommand, WatchTelemetryRequest,
+    hardware_service_client::HardwareServiceClient, watch_telemetry_response::Payload,
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
 use robstride_protocol::{Feedback, Frame, MotorParams, feedback_frame};
@@ -650,4 +650,22 @@ pub async fn require_accepted(
         );
     }
     Ok(())
+}
+
+pub async fn wait_for_frame(
+    client: &HardwareClient,
+    ready: impl Fn(&GetStateFrameResponse) -> bool,
+) -> Result<()> {
+    poll_until(Duration::from_secs(5), async || {
+        match client
+            .clone()
+            .get_state_frame(GetStateFrameRequest::default())
+            .await
+        {
+            Ok(frame) => Ok(ready(frame.get_ref()).then_some(())),
+            Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
+            Err(status) => Err(status.into()),
+        }
+    })
+    .await
 }

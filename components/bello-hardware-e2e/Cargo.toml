@@ -9,9 +9,10 @@ description = "Process-level CAN and gRPC integration scenarios for Bello hardwa
 autobins = false
 
 [features]
-camera-tests = ["bello-hardware-api/sim-pipe", "dep:gst", "dep:gst-app"]
+camera-tests = ["bello-hardware-api/sim-pipe", "dep:gst", "dep:gst-app", "dep:image"]
 
 [target.'cfg(unix)'.dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 gst = { package = "gstreamer", version = "0.25", optional = true }
 gst-app = { package = "gstreamer-app", version = "0.25", optional = true }
 
@@ -59,3 +60,7 @@ path = "tests/vcan.rs"
 [[test]]
 name = "transports"
 path = "tests/transports.rs"
+
+[[test]]
+name = "cameras"
+required-features = ["camera-tests"]

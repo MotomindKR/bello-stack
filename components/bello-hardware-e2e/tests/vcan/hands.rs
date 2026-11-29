@@ -6,13 +6,11 @@ use socketcan::{SocketOptions, StandardId};
 use super::*;
 use support::scenario;
 
-const HOST: &str = "o6host0";
-const PEER: &str = "o6peer0";
 const POSITION: u8 = 0x01;
 const FAULT: u8 = 0x35;
 
-fn observe_requests() -> Result<CanSocket> {
-    let socket = CanSocket::open(PEER)?;
+fn observe_requests(interface: &str) -> Result<CanSocket> {
+    let socket = CanSocket::open(interface)?;
     use socketcan::id::{CAN_EFF_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK};
     let mask = CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_SFF_MASK;
     socket.set_filters(&[(0x27, mask), (0x28, mask)])?;
@@ -29,15 +27,17 @@ fn send(socket: &CanSocket, id: u16, register: u8, value: u8) -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires an isolated Linux vxcan pair o6host0/o6peer0"]
+#[ignore = "requires an isolated Linux vxcan pair"]
 async fn mixed_bus_accepts_only_polled_hand_replies_and_survives_hand_loss() -> Result<()> {
-    require_vcan(HOST)?;
-    require_vcan(PEER)?;
+    let host = std::env::var("BELLO_E2E_HAND_HOST").unwrap_or_else(|_| "o6host0".into());
+    let peer_interface = std::env::var("BELLO_E2E_HAND_PEER").unwrap_or_else(|_| "o6peer0".into());
+    require_vcan(&host)?;
+    require_vcan(&peer_interface)?;
     let directory = tempfile::tempdir()?;
     let hardware = directory.path().join("hardwared.yaml");
     let motors = directory.path().join("emulator.yaml");
     let address = available_loopback_address()?;
-    support::config::write_hardwared_with_control_rate(&hardware, HOST, address, 100.0)?;
+    support::config::write_hardwared_with_control_rate(&hardware, &host, address, 100.0)?;
     writeln!(
         OpenOptions::new().append(true).open(&hardware)?,
         "hand_mode: monitor"
@@ -52,7 +52,7 @@ hands:
   - {name: right, model: linker_o6, group: e2e_group, bus: e2e_can, can_id: 0x27, palm_frame: tip}
 ",
     )?;
-    fs::write(&motors, support::config::emulator(PEER))?;
+    fs::write(&motors, support::config::emulator(&peer_interface))?;
     let mut emulator = ManagedProcess::spawn(
         "emulator",
         env!("CARGO_BIN_EXE_robstride-emulator-e2e-fixture"),
@@ -69,9 +69,9 @@ hands:
     scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator).await?;
     let mut hands = HandServiceClient::connect(endpoint).await?;
     let query = |name: &str| GetHandStateRequest { name: name.into() };
-    let local = CanSocket::open(HOST)?;
+    let local = CanSocket::open(&host)?;
 
-    let peer = observe_requests()?;
+    let peer = observe_requests(&peer_interface)?;
     let request = peer.read_frame().context("waiting for first poll")?;
     let [register @ (POSITION | FAULT)] = *request.data() else {
         bail!("expected O6 register read, got {request:?}")
@@ -94,7 +94,7 @@ hands:
     drop(peer);
 
     for positions in [11u8, 21] {
-        let peer = observe_requests()?;
+        let peer = observe_requests(&peer_interface)?;
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut fresh_sides = std::collections::HashSet::new();
         while fresh_sides.len() < 2 {
