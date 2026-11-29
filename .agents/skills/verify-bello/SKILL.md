@@ -8,7 +8,7 @@ description: Drive Bello hardwared over gRPC with simulated devices to verify mo
 From the repository root, run the selected journey in the Nix development shell. For example:
 
 ```sh
-nix develop --command .agents/skills/verify-bello/verify control
+nix develop --command scripts/test.sh control
 ```
 
 Each run launches hardwared and its own motor emulator or MuJoCo process. The motor fixture waits for its two named motors to report online. The stereo journey waits until hardwared advertises the camera. The tests create temporary deployments, local sockets and loopback CAN endpoints. They require no credentials or physical robot.
@@ -27,11 +27,11 @@ Set `BELLO_VERIFY_ADDR` to the host and port in that instance's deployment. Chec
 
 ## Drive
 
-Choose a journey from the [feature map](features/README.md). Run the executable `verify` with its listed argument. The Linux Nix shell supplies the full renderer and GStreamer environment. The loopback motor journeys also run on macOS. On macOS the stereo journey additionally needs the matching native MuJoCo library and loader path as described in the [simulator README](../../../components/bello-sim/README.md).
+Choose a journey from the [feature map](features/README.md). Pass its listed argument to `scripts/test.sh`. The Linux Nix shell supplies the full renderer and GStreamer environment. The loopback motor journeys also run on macOS. On macOS the stereo journey additionally needs the matching native MuJoCo library and loader path as described in the [simulator README](../../../components/bello-sim/README.md).
 
 ## Evidence
 
-The helper prints the path to a unique `bello-verify-*/run.log` under `/tmp`. It records the revision, working tree status, command, and test output and checks that the named test actually passed. Report the observed state or frame alongside the path. A configuration check alone only proves that the deployment loads. Emulated CAN and serial results cover the daemon and clients. Physical drives and USB cameras need a hardware run for device-specific claims.
+The helper prints the path to a unique `bello-test.*/run.log` under `/tmp`. It records the revision, working tree status, command, and test output and checks that the named test actually passed. Report the observed state or frame alongside the path. A configuration check alone only proves that the deployment loads. Emulated CAN and serial results cover the daemon and clients. Physical drives and USB cameras need a hardware run for device-specific claims.
 
 ## Cleanup
 

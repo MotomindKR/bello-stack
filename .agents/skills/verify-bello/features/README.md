@@ -1,6 +1,6 @@
 # Bello verification journeys
 
-Run from the repository root with `nix develop --command .agents/skills/verify-bello/verify <journey>`.
+Run from the repository root with `nix develop --command scripts/test.sh <journey>`.
 
 | Feature | Journey | Observable result |
 | --- | --- | --- |

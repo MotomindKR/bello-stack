@@ -10,7 +10,7 @@ Use the motor configuration gRPC service to prepare a zero or firmware update. I
 
 ## Driving it with verify-bello
 
-Run `nix develop --command .agents/skills/verify-bello/verify maintenance`. A peer group's active lease blocks preparation. After release, cancel keeps the original position, a committed zero reads back near zero and the emulator reports the new firmware version. The test reconnects its client and repeats commit against the same operation ID.
+Run `nix develop --command scripts/test.sh maintenance`. A peer group's active lease blocks preparation. After release, cancel keeps the original position, a committed zero reads back near zero and the emulator reports the new firmware version. The test reconnects its client and repeats commit against the same operation ID.
 
 ## Gotchas
 

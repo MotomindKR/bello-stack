@@ -10,8 +10,8 @@ Connect to hardwared, call `GetCameras`, then subscribe with `WatchFrames` using
 
 ## Driving it with verify-bello
 
-- Run `nix develop --command .agents/skills/verify-bello/verify stereo`. The simulator and hardwared use a private copy of the shipped Milly deployment. The client discovers `stereo` and decodes its JPEG into 3200 × 1200 pixels. The transcript includes the frame sequence, dimensions and byte count.
-- Run `nix develop --command .agents/skills/verify-bello/verify reconnect`. This drives two independent test inputs during a motor lease, disconnects one, and compares its recovered frame over gRPC and the local socket. The second stream and lease stay usable.
+- Run `nix develop --command scripts/test.sh stereo`. The simulator and hardwared use a private copy of the shipped Milly deployment. The client discovers `stereo` and decodes its JPEG into 3200 × 1200 pixels. The transcript includes the frame sequence, dimensions and byte count.
+- Run `nix develop --command scripts/test.sh reconnect`. This drives two independent test inputs during a motor lease, disconnects one, and compares its recovered frame over gRPC and the local socket. The second stream and lease stay usable.
 
 ## Gotchas
 

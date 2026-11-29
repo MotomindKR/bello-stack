@@ -13,6 +13,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True)
     parser.add_argument("--binary-dir", type=Path)
+    parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
     if not args.platform or any(
         c not in "abcdefghijklmnopqrstuvwxyz0123456789-_" for c in args.platform
@@ -26,7 +27,7 @@ def main() -> None:
         or Path(os.environ.get("CARGO_TARGET_DIR", root / "target")) / "release"
     )
     suffix = ".exe" if os.name == "nt" else ""
-    bundle = root / "dist" / f"bello-desktop-{args.platform}"
+    bundle = (args.output_dir or root / "dist") / f"bello-desktop-{args.platform}"
     bundle.mkdir(parents=True, exist_ok=False)
     shutil.copy2(binary_dir / f"bello-hardwared{suffix}", bundle)
     tracked = subprocess.check_output(

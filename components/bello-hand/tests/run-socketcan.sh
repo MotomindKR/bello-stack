@@ -8,5 +8,9 @@ exec unshare --net sh -ec '
         ip link set "vcan$i" up
         ip link set "o6peer$i" up
     done
-    PYTHONPATH="$PWD/src" BELLO_HAND_VXCAN=1 python3 -m unittest discover -s tests -v
-'
+    if [ -n "${SUDO_UID:-}" ]; then
+        exec setpriv --reuid "$SUDO_UID" --regid "$SUDO_GID" --init-groups env \
+            PYTHONPATH="$PWD/src" BELLO_HAND_VXCAN=1 "$1" -m unittest discover -s tests -v
+    fi
+    PYTHONPATH="$PWD/src" BELLO_HAND_VXCAN=1 "$1" -m unittest discover -s tests -v
+' sh "${1:-python3}"

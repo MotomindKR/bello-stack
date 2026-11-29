@@ -10,7 +10,7 @@ Connect a Rust or Python client to hardwared. Acquire the group, enable it, and 
 
 ## Driving it with verify-bello
 
-Run `nix develop --command .agents/skills/verify-bello/verify control`. The scenario suspends the emulator while commands continue, observes a stale-feedback fault, restores feedback, recovers and starts control again. Subsequent phases stop commands and expire a lease. Look for both damping causes in the transcript.
+Run `nix develop --command scripts/test.sh control`. The scenario suspends the emulator while commands continue, observes a stale-feedback fault, restores feedback, recovers and starts control again. Subsequent phases stop commands and expire a lease. Look for both damping causes in the transcript.
 
 ## Gotchas
 

@@ -37,22 +37,28 @@ python components/bello-hardware-api/bindings/python/api/scripts/generate_proto.
 
 ## Normal checks
 
-Run formatting, lint, tests, and protobuf checks from the repository root:
+From the repository root, run the full test entry point:
 
 ```sh
-cargo fmt --all --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo test --workspace --all-features
-buf format --diff --exit-code
-buf lint
-(cd components/bello-hardware-api/bindings/python/api && python -m hatchling build)
-cd components/bello-hardware-api/bindings/python/client
-ruff format --check .
-ruff check .
-mypy src/bello_hardware tests
-pytest
-python -m hatchling build
+nix develop --command scripts/test.sh
 ```
+
+On Linux this runs the workspace, virtual CAN, and native desktop suites. The
+workspace covers Rust, MuJoCo, camera streaming, protobuf regeneration, Python
+clients, mesh tooling, and wheel installation. The CAN suite uses sudo to set up
+disposable virtual interfaces and runs the hand tests in a private network
+namespace. The desktop suite builds a release archive and runs its packaged daemon.
+
+Use `scripts/test.sh workspace` for the unprivileged workspace suite, or
+`scripts/test.sh --help` for individual checks. macOS runs the workspace and
+desktop suites and requires MuJoCo 3.12.0 for simulation. On Windows use Git
+Bash and the native build prerequisites to run `scripts/test.sh desktop`.
+Set `BELLO_DESKTOP_OUTPUT` to a directory to retain the desktop zip. Each run
+prints its transcript path. Building the test environments and installing wheel
+dependencies may use the network.
+
+The scheduled upstream firmware comparison can be run separately with
+`scripts/test.sh firmware` and an authenticated GitHub CLI.
 
 Configuration-only validation is quick and does not open
 hardware:
@@ -81,16 +87,9 @@ and coupled joints on two buses. These tests run in the normal workspace suite
 without creating network interfaces. The fault scenario also runs the Python
 client from the repository's development shell.
 
-The Linux SocketCAN checks capture frames from the kernel interface. To run them:
-
-```sh
-sudo modprobe vcan
-sudo ip link add dev vcan0 type vcan
-sudo ip link set dev vcan0 up
-cargo e2e-vcan
-```
-
-Set `BELLO_E2E_CAN_INTERFACE` to use a different isolated vCAN interface.
+Run the Linux SocketCAN suite in the development shell with `scripts/test.sh can`.
+For a manual run on an existing isolated vCAN interface, set
+`BELLO_E2E_CAN_INTERFACE` and run `cargo e2e-vcan`.
 
 To measure command-to-CAN and feedback-to-telemetry latency:
 
