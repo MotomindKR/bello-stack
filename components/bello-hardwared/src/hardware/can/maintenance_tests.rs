@@ -1,5 +1,4 @@
 use std::io::Write;
-use std::net::{Ipv4Addr, UdpSocket};
 
 use bello_sim_can::{SimBus, SimSocket};
 use robstride_protocol::{Feedback, Frame, Request, feedback_frame, parse_request};
@@ -11,8 +10,8 @@ use crate::hardware::robstride::MotorManager;
 
 #[test]
 fn maintenance_isolates_one_bus_and_restores_fresh_monitoring() {
-    let (first_ports, first_guard, first_peer) = sim_bus();
-    let (second_ports, second_guard, second_peer) = sim_bus();
+    let (first_ports, first_peer) = sim_bus(23200, 23201);
+    let (second_ports, second_peer) = sim_bus(23202, 23203);
     let mut config: Config = serde_yaml::from_str(
         r#"
 simulation: true
@@ -54,8 +53,6 @@ runtime:
     config.robot_description = urdf.path().into();
     let topology = ResolvedTopology::resolve(config).unwrap();
     let telemetry = Telemetry::new(64);
-    drop(first_guard);
-    drop(second_guard);
     let buses = BusManager::start(&topology, telemetry.clone()).unwrap();
     let motors = MotorManager::start(&topology, &buses, telemetry).unwrap();
     let first_name = MotorName::from("first");
@@ -172,8 +169,8 @@ fn hand_feedback_loss_requires_two_new_samples_and_explicit_rearming() {
     use crate::config::HandMode;
     use crate::hardware::hand::{HandFault, Hands};
 
-    let (left, left_guard, _left_peer) = sim_bus();
-    let (right, right_guard, peer) = sim_bus();
+    let (left, _left_peer) = sim_bus(23210, 23211);
+    let (right, peer) = sim_bus(23212, 23213);
     let mut config = Config::load_raw(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("config/milly-7dof-dual-o6-sim.yaml"),
     )
@@ -188,7 +185,6 @@ fn hand_feedback_loss_requires_two_new_samples_and_explicit_rearming() {
         .unwrap();
     spec.mode = HandMode::Control;
     let topology = ResolvedTopology::resolve(config).unwrap();
-    drop((left_guard, right_guard));
     let buses = BusManager::start(&topology, Telemetry::new(64)).unwrap();
     let hands = Hands::start(&topology.hands, &buses).unwrap();
     let hand = &hands.handles["right"];
@@ -256,17 +252,14 @@ fn hand_feedback_loss_requires_two_new_samples_and_explicit_rearming() {
     hand.arm_control_feedback().unwrap();
 }
 
-fn sim_bus() -> (SimBus, UdpSocket, SimSocket) {
-    let daemon = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let peer = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+fn sim_bus(daemon_port: u16, simulator_port: u16) -> (SimBus, SimSocket) {
     let spec = SimBus {
-        daemon_port: daemon.local_addr().unwrap().port(),
-        simulator_port: peer.local_addr().unwrap().port(),
+        daemon_port,
+        simulator_port,
     };
-    drop(peer);
     let peer = spec.open_simulator().unwrap();
     peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
-    (spec, daemon, peer)
+    (spec, peer)
 }
 
 fn wait_for_monitoring_request(peer: &SimSocket) {

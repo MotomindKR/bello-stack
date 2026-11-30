@@ -1,18 +1,20 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
+#[cfg(unix)]
+use nix::{
+    sys::signal::{Signal, kill},
+    unistd::Pid,
+};
 
 pub struct ManagedProcess {
     name: &'static str,
     executable: PathBuf,
     arguments: Vec<OsString>,
     child: Option<Child>,
+    #[cfg(unix)]
     suspended: bool,
 }
 
@@ -30,6 +32,7 @@ impl ManagedProcess {
                 .map(|argument| argument.as_ref().to_owned())
                 .collect(),
             child: None,
+            #[cfg(unix)]
             suspended: false,
         };
         process.restart()?;
@@ -70,10 +73,10 @@ impl ManagedProcess {
                 format!("starting {} from {}", self.name, self.executable.display())
             })?;
         self.child = Some(child);
-        self.suspended = false;
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn suspend(&mut self) -> Result<()> {
         self.ensure_running()?;
         let child = self.child.as_ref().expect("checked running child");
@@ -83,6 +86,7 @@ impl ManagedProcess {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn resume(&mut self) -> Result<()> {
         self.ensure_running()?;
         let child = self.child.as_ref().expect("checked running child");
@@ -92,6 +96,7 @@ impl ManagedProcess {
         Ok(())
     }
 
+    #[cfg(unix)]
     pub fn interrupt(&mut self) -> Result<()> {
         self.ensure_running()?;
         if self.suspended {
@@ -106,36 +111,35 @@ impl ManagedProcess {
     }
 
     pub fn stop(&mut self) {
-        let Some(child) = self.child.as_mut() else {
+        #[cfg(unix)]
+        let suspended = std::mem::take(&mut self.suspended);
+        let Some(mut child) = self.child.take() else {
             return;
         };
-        if matches!(child.try_wait(), Ok(Some(_))) {
-            self.child = None;
-            self.suspended = false;
-            return;
-        }
-        if self.suspended {
-            let _ = kill(Pid::from_raw(child.id() as i32), Signal::SIGCONT);
-            self.suspended = false;
-        }
-        let _ = kill(Pid::from_raw(child.id() as i32), Signal::SIGINT);
-        // Allow the daemon to drain gRPC before escalating to SIGKILL.
-        let deadline = Instant::now() + Duration::from_secs(3);
-        while Instant::now() < deadline {
-            match child.try_wait() {
-                Ok(Some(_)) => {
-                    self.child = None;
-                    self.suspended = false;
-                    return;
+        #[cfg(unix)]
+        {
+            use std::time::{Duration, Instant};
+
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            let pid = Pid::from_raw(child.id() as i32);
+            if suspended {
+                let _ = kill(pid, Signal::SIGCONT);
+            }
+            let _ = kill(pid, Signal::SIGINT);
+            // Allow the daemon to drain gRPC before escalating to SIGKILL.
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) => return,
+                    Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                    Err(_) => break,
                 }
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-                Err(_) => break,
             }
         }
         let _ = child.kill();
         let _ = child.wait();
-        self.child = None;
-        self.suspended = false;
     }
 }
 

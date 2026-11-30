@@ -2,13 +2,13 @@ use super::{
     pair::spawn_pair_with_config,
     process::ManagedProcess,
     scenario::{self, HardwareClient, acquire, enable, start_control},
-    sim,
 };
 use anyhow::Result;
 use bello_hardware_api::{
     AcquireLeaseRequest, AcquireLeaseResponse, GroupCause, GroupState, MotorCommand,
     RenewLeaseRequest,
 };
+use bello_sim_can::SimBus;
 use std::{fs, io::Write, os::fd::OwnedFd, path::Path, time::Duration};
 use tokio::time::{sleep, timeout};
 
@@ -23,13 +23,17 @@ pub struct RunningGroup {
 }
 
 impl RunningGroup {
-    pub async fn start(lease_ms: u64, configure: impl FnOnce(&Path) -> Result<()>) -> Result<Self> {
+    pub async fn start(
+        grpc_port: u16,
+        bus: SimBus,
+        lease_ms: u64,
+        configure: impl FnOnce(&Path) -> Result<()>,
+    ) -> Result<Self> {
         let pty = nix::pty::openpty(None, None)?;
         let port = nix::unistd::ttyname(&pty.slave)?;
         let board = fs::File::from(pty.master);
-        let [ports] = sim::available_ports()?;
         let (directory, endpoint, mut daemon, mut emulator) =
-            spawn_pair_with_config(&ports, &ports, |dir| {
+            spawn_pair_with_config(grpc_port, bus, bus, |dir| {
                 let mut description = fs::OpenOptions::new()
                     .append(true)
                     .open(dir.join("e2e-hardware.yaml"))?;

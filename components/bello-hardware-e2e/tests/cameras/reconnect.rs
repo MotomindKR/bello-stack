@@ -1,6 +1,7 @@
 use crate::support::{
     power::{RunningGroup, iwc},
     scenario::{CommandStream, HardwareClient, inventory},
+    sim,
 };
 use anyhow::{Context, Result};
 use bello_hardware_api as api;
@@ -204,7 +205,7 @@ async fn restart_and_check(
 async fn camera_reconnect_preserves_motor_lease_and_overcurrent_response() -> Result<()> {
     let tmp = tempfile::tempdir_in("/tmp")?;
     let socket = tmp.path().join("sim.sock");
-    let mut group = RunningGroup::start(30000, |dir| {
+    let mut group = RunningGroup::start(22210, sim::bus(22211, 22212), 30000, |dir| {
         configure(dir)?;
         writeln!(fs::OpenOptions::new().append(true).open(dir.join("hardwared.yaml"))?,
             "cameras:\n  stereo: {{ type: mujoco, socket: {} }}\n  side: {{ type: mujoco, socket: {} }}",

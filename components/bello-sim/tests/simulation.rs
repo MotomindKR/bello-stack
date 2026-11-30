@@ -42,9 +42,7 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
     let endpoints = tempfile::tempdir().unwrap();
     let imu_link = endpoints.path().join("imu");
     let power_link = endpoints.path().join("power");
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let address = "127.0.0.1:23090";
     let mut yaml: serde_yaml::Value =
         serde_yaml::from_reader(File::open(&profile).unwrap()).unwrap();
     yaml["model"] = config.settings.model.to_string_lossy().into_owned().into();
@@ -58,16 +56,21 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
     .unwrap();
     deployment["description"] = model.hardware.to_string_lossy().into_owned().into();
     let mut clients = BTreeMap::new();
-    let mut simulator_ports = Vec::new();
     for name in config.bus_interfaces.keys() {
-        let (bus, client, simulator_port) = support::reserve_bus().unwrap();
+        let (daemon_port, simulator_port) = match name.as_str() {
+            "can0" => (23030, 23031),
+            "can1" => (23032, 23033),
+            "can2" => (23034, 23035),
+            "can3" => (23036, 23037),
+            _ => panic!("no fixture ports configured for {name}"),
+        };
+        let (bus, client) = support::open_bus(daemon_port, simulator_port).unwrap();
         deployment["bus_transports"][name.as_str()] = serde_yaml::to_value(serde_json::json!({
             "type": "sim", "daemon_port": bus.daemon_port,
             "simulator_port": bus.simulator_port
         }))
         .unwrap();
         clients.insert(name, client);
-        simulator_ports.push(simulator_port);
     }
     let mut deployment_file = tempfile::NamedTempFile::new().unwrap();
     serde_yaml::to_writer(&mut deployment_file, &deployment).unwrap();
@@ -75,7 +78,7 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
     socket.set_nonblocking(true).unwrap();
     yaml["imu"]["pty_link"] = serde_yaml::to_value(&imu_link).unwrap();
     yaml["power_board"]["pty_link"] = serde_yaml::to_value(&power_link).unwrap();
-    yaml["pose"]["listen"] = address.to_string().into();
+    yaml["pose"]["listen"] = address.into();
     #[cfg(target_os = "linux")]
     let recording = tempfile::tempdir().unwrap();
     #[cfg(target_os = "linux")]
@@ -96,7 +99,6 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
     let operator = nix::pty::openpty(None, None).unwrap();
     let mut operator_input = File::from(operator.master);
     let mut process_log = tempfile::tempfile().unwrap();
-    drop(simulator_ports);
     let mut process = Process(
         Command::new(env!("CARGO_BIN_EXE_bello-sim"))
             .args(["run", "--config"])

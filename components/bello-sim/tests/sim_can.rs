@@ -14,13 +14,12 @@ use std::time::Duration;
 fn motor_follows_position_commands_over_sim_can() -> Result<()> {
     let profile = Path::new(env!("CARGO_MANIFEST_DIR")).join("config/emulator_milly.yaml");
     let mut config = RunConfig::load(&profile, None)?;
-    let (bus, client, simulator_port) = support::reserve_bus()?;
+    let (bus, client) = support::open_bus(23000, 23001)?;
     client.set_read_timeout(Some(Duration::from_millis(10)))?;
     config
         .bus_interfaces
         .insert("can0".into(), CanInterface::Sim(bus));
     config.settings.pose.listen.set_port(0);
-    drop(simulator_port);
 
     let params = MotorParams::for_model("RS_06", 1).unwrap();
     let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));
@@ -71,7 +70,7 @@ fn motor_follows_position_commands_over_sim_can() -> Result<()> {
 #[test]
 fn gimbal_only_deployment_releases_startup_hold_without_arm_commands() -> Result<()> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let (bus, client, reserved) = support::reserve_bus()?;
+    let (bus, client) = support::open_bus(23010, 23011)?;
     client.set_read_timeout(Some(Duration::from_millis(10)))?;
     let deployment = tempfile::NamedTempFile::new()?;
     serde_yaml::to_writer(
@@ -87,7 +86,6 @@ fn gimbal_only_deployment_releases_startup_hold_without_arm_commands() -> Result
         Some(deployment.path()),
     )?;
     config.settings.pose.listen.set_port(0);
-    drop(reserved);
     let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));
     let params = MotorParams::for_model("RS_05", -1).unwrap();
     let mut moved = false;
@@ -145,8 +143,8 @@ fn o6_reads_and_writes_follow_deployed_bus_and_standard_id() -> Result<()> {
     }
     serde_yaml::to_writer(std::fs::File::create(&hardware)?, &description)?;
 
-    let (bus0, left, reserved0) = support::reserve_bus()?;
-    let (bus1, right, reserved1) = support::reserve_bus()?;
+    let (bus0, left) = support::open_bus(23020, 23021)?;
+    let (bus1, right) = support::open_bus(23022, 23023)?;
     let deployment = dir.path().join("deployment.yaml");
     serde_yaml::to_writer(
         std::fs::File::create(&deployment)?,
@@ -164,7 +162,6 @@ fn o6_reads_and_writes_follow_deployed_bus_and_standard_id() -> Result<()> {
         Some(&deployment),
     )?;
     config.settings.pose.listen.set_port(0);
-    drop((reserved0, reserved1));
     left.set_read_timeout(Some(Duration::from_millis(20)))?;
     right.set_read_timeout(Some(Duration::from_millis(500)))?;
     let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));

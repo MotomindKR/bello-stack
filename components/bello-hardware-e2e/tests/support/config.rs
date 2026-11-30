@@ -9,6 +9,10 @@ use serde_yaml::Value;
 
 pub const FEEDBACK_TIMEOUT_MS: u64 = 100;
 
+pub fn loopback(port: u16) -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], port))
+}
+
 pub struct CanonicalLowerBodyFixture {
     pub motor_names: Vec<String>,
 }

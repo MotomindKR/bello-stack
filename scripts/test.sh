@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# Simulator fixtures use fixed loopback ports per test. Two copies of the same test can collide on one host.
 usage() {
   cat <<'HELP'
 Usage: scripts/test.sh [workspace | can | desktop]...
@@ -94,6 +95,7 @@ desktop() {
   platform=$host-$arch
   run cargo clippy --locked "${packages[@]}" --all-targets -- -D warnings
   run cargo test --locked "${packages[@]}" --all-targets
+  run cargo test --locked -p bello-hardware-e2e --test sim_can_motion
   run cargo build --locked --release
   run python scripts/package-desktop.py --platform "$platform" --output-dir "$output"
   if [[ -n ${BELLO_DESKTOP_OUTPUT:-} ]]; then

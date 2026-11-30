@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::net::TcpListener;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -19,8 +18,9 @@ use super::support::{self, process::ManagedProcess};
 async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> Result<()> {
     const GROUP: &str = "lower_body";
 
-    let [can0, can1] = super::sim::available_ports()?;
-    let listen = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+    let [can0, can1] =
+        [super::sim::bus(22031, 22032), super::sim::bus(22033, 22034)].map(super::sim::ports);
+    let listen = support::config::loopback(22030);
     let directory = tempfile::tempdir().context("creating canonical e2e directory")?;
     let hardwared_config = directory.path().join("hardwared.yaml");
     let can0_config = directory.path().join("can0-emulator.yaml");

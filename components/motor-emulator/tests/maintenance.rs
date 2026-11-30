@@ -295,7 +295,6 @@ fn invalid_images_do_not_install_and_a_new_start_can_recover() {
 #[test]
 fn standalone_emulator_answers_maintenance_over_loopback_can() {
     use std::io::{ErrorKind, Write};
-    use std::net::{Ipv4Addr, UdpSocket};
     use std::process::{Child, Command, Stdio};
     use std::time::Instant;
 
@@ -310,16 +309,11 @@ fn standalone_emulator_answers_maintenance_over_loopback_can() {
         }
     }
 
-    let reserve_port = || UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let daemon_port = reserve_port();
-    let simulator_port = reserve_port();
     let bus = SimBus {
-        daemon_port: daemon_port.local_addr().unwrap().port(),
-        simulator_port: simulator_port.local_addr().unwrap().port(),
+        daemon_port: 23300,
+        simulator_port: 23301,
     };
-    drop(daemon_port);
     let daemon = bus.open_daemon().unwrap();
-    drop(simulator_port);
     daemon
         .set_read_timeout(Some(Duration::from_millis(100)))
         .unwrap();

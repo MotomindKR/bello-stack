@@ -190,9 +190,7 @@ async fn absent_hardware_eof_restart_and_stall_do_not_stop_monitor() {
         <link name="right"><collision><geometry><box size=".1 .1 .02"/></geometry></collision></link>
         <joint name="left_fixed" type="fixed"><parent link="pelvis"/><child link="left"/><origin xyz="0 .1 -.8"/></joint>
         <joint name="right_fixed" type="fixed"><parent link="pelvis"/><child link="right"/><origin xyz="0 -.1 -.8"/></joint></robot>"#).unwrap();
-    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = reservation.local_addr().unwrap();
-    drop(reservation);
+    let address = "127.0.0.1:23990";
     let config: EstimatorConfig = serde_yaml::from_str(&format!(
         r#"
 urdf: {}

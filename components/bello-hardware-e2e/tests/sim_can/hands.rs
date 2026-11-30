@@ -8,7 +8,7 @@ use bello_hardware_api::{
     self as api, GetStateFrameRequest, GroupCause, GroupState, MotorCommand,
     SetHandPositionsRequest,
 };
-use bello_sim_can::{SimBus, SimSocket, StandardFrame, WireFrame};
+use bello_sim_can::{SimSocket, StandardFrame, WireFrame};
 use robstride_emulator::emulator::Emulator;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
@@ -110,7 +110,8 @@ async fn expect_hand_fault(client: &HardwareClient, cause: GroupCause) -> Result
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_motor_faults()
 -> Result<()> {
-    let ports: [String; 2] = sim::available_ports()?;
+    let buses = [sim::bus(22051, 22052), sim::bus(22053, 22054)];
+    let ports = buses.map(sim::ports);
     let description = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../descriptions/milly-7dof-o6/hardware.yaml");
     let dir = tempfile::tempdir()?;
@@ -134,10 +135,9 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
         (0, 0x28, 31, watch::channel(Some([0; 6])).1),
         (1, 0x27, 72, right_faults),
     ] {
-        let bus: SimBus = serde_yaml::from_str(&format!("{{ {} }}", ports[index]))?;
         let arm = config::milly_emulator(&description, &format!("can{index}"), &ports[index])?;
         peers.spawn(emulate(
-            bus.open_simulator()?,
+            buses[index].open_simulator()?,
             arm,
             id,
             measured,

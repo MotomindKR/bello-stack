@@ -6,7 +6,6 @@ mod hands;
 mod support;
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,7 +37,7 @@ async fn queued_socketcan_feedback_keeps_its_age() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let hardware_config = directory.path().join("hardwared.yaml");
     let emulator_config = directory.path().join("emulator.yaml");
-    let address = available_loopback_address()?;
+    let address = support::config::loopback(22300);
     support::config::write_hardwared_with_control_rate(
         &hardware_config,
         &interface,
@@ -83,7 +82,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     let directory = tempfile::tempdir()?;
     let hardware_config = directory.path().join("hardwared.yaml");
     let emulator_config = directory.path().join("emulator.yaml");
-    let address = available_loopback_address()?;
+    let address = support::config::loopback(22310);
     support::config::write_hardwared_with_control_rate(
         &hardware_config,
         &interface,
@@ -357,7 +356,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
 
     let interface = selected_interface()?;
     require_vcan(&interface)?;
-    let listen = available_loopback_address()?;
+    let listen = support::config::loopback(22320);
     let directory = tempfile::tempdir().context("creating latency configuration directory")?;
     let hardwared_config = directory.path().join("hardwared.yaml");
     let emulator_config = directory.path().join("emulator.yaml");
@@ -846,11 +845,4 @@ fn read_trimmed(path: impl AsRef<Path>) -> Result<String> {
         .with_context(|| format!("reading {}", path.display()))?
         .trim()
         .to_owned())
-}
-
-fn available_loopback_address() -> Result<SocketAddr> {
-    let listener = TcpListener::bind("127.0.0.1:0").context("reserving a loopback gRPC port")?;
-    let address = listener.local_addr()?;
-    drop(listener);
-    Ok(address)
 }

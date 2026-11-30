@@ -1,18 +1,15 @@
-use std::io;
-use std::net::UdpSocket;
+use bello_sim_can::SimBus;
 
-pub fn available_ports<const BUSES: usize>() -> io::Result<[String; BUSES]> {
-    let mut ports = std::array::from_fn(|_| String::new());
-    let mut sockets = Vec::with_capacity(2 * BUSES);
-    for bus in &mut ports {
-        let daemon = UdpSocket::bind(("127.0.0.1", 0))?;
-        let simulator = UdpSocket::bind(("127.0.0.1", 0))?;
-        *bus = format!(
-            "daemon_port: {}, simulator_port: {}",
-            daemon.local_addr()?.port(),
-            simulator.local_addr()?.port()
-        );
-        sockets.extend([daemon, simulator]);
+pub fn bus(daemon_port: u16, simulator_port: u16) -> SimBus {
+    SimBus {
+        daemon_port,
+        simulator_port,
     }
-    Ok(ports)
+}
+
+pub fn ports(bus: SimBus) -> String {
+    format!(
+        "daemon_port: {}, simulator_port: {}",
+        bus.daemon_port, bus.simulator_port
+    )
 }
