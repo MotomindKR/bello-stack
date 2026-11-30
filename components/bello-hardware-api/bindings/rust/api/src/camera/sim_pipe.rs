@@ -1,6 +1,6 @@
 //! Private GStreamer handoff. Caps describe all cameras, including for late joiners.
-//! Each buffer contains one protobuf Frame so all clocks travel with its JPEG.
-use crate::camera as proto;
+//! Each buffer contains one CameraFrame so all clocks travel with its JPEG.
+use crate::{Camera, CameraFrame, CameraLayout};
 use anyhow::{Context, Result, ensure};
 use gst::prelude::*;
 use prost::Message;
@@ -16,8 +16,8 @@ pub struct Catalog {
 #[derive(Clone, PartialEq, Message)]
 pub struct Stream {
     #[prost(message, required, tag = "1")]
-    pub camera: proto::Camera,
-    #[prost(enumeration = "proto::CameraLayout", tag = "2")]
+    pub camera: Camera,
+    #[prost(enumeration = "CameraLayout", tag = "2")]
     pub layout: i32,
 }
 
@@ -61,7 +61,7 @@ pub struct Output {
 impl Output {
     pub async fn open(path: &Path, streams: Vec<Stream>) -> Result<Self> {
         gst::init()?;
-        proto::socket::prepare(path).await?;
+        super::socket::prepare(path).await?;
         let caps = gst::Caps::builder(CAPS)
             .field(
                 "catalog",
@@ -88,10 +88,10 @@ impl Output {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
         Ok(Self { pipeline, input })
     }
-    pub fn publish(&self, frame: proto::Frame) -> Result<()> {
+    pub fn publish(&self, frame: CameraFrame) -> Result<()> {
         self.pipeline.check()?;
         ensure!(
-            frame.encoded_len() <= proto::MAX_FRAME_MESSAGE_BYTES,
+            frame.encoded_len() <= super::MAX_FRAME_MESSAGE_BYTES,
             "sim frame too large"
         );
         self.input
@@ -135,12 +135,12 @@ impl Input {
         ensure!(data.size() <= 1024 * 1024, "oversized camera catalog");
         Ok(Catalog::decode(data.map_readable()?.as_slice())?)
     }
-    pub fn frame(sample: &gst::Sample) -> Result<proto::Frame> {
+    pub fn frame(sample: &gst::Sample) -> Result<CameraFrame> {
         let data = sample.buffer().context("empty camera sample")?;
         ensure!(
-            data.size() <= proto::MAX_FRAME_MESSAGE_BYTES,
+            data.size() <= super::MAX_FRAME_MESSAGE_BYTES,
             "sim frame too large"
         );
-        Ok(proto::Frame::decode(data.map_readable()?.as_slice())?)
+        Ok(CameraFrame::decode(data.map_readable()?.as_slice())?)
     }
 }

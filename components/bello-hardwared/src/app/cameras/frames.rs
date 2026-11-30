@@ -1,10 +1,10 @@
-use bello_hardware_api::camera as proto;
+use bello_hardware_api as proto;
 use std::{pin::Pin, sync::Arc};
 use tokio::sync::{broadcast, watch};
 use tonic::{Request, Response, Status};
 struct Slot {
-    ordered: broadcast::Sender<Arc<proto::Frame>>,
-    latest: watch::Sender<Option<Arc<proto::Frame>>>,
+    ordered: broadcast::Sender<Arc<proto::CameraFrame>>,
+    latest: watch::Sender<Option<Arc<proto::CameraFrame>>>,
 }
 #[derive(Clone)]
 pub struct Frames {
@@ -60,11 +60,11 @@ impl Frames {
         &self.cameras
     }
     #[cfg(test)]
-    pub fn publish(&self, frame: proto::Frame) -> Result<(), Status> {
+    pub fn publish(&self, frame: proto::CameraFrame) -> Result<(), Status> {
         self.publish_shared(Arc::new(frame))
     }
     #[cfg(any(test, all(unix, feature = "cameras")))]
-    pub(super) fn publish_shared(&self, frame: Arc<proto::Frame>) -> Result<(), Status> {
+    pub(super) fn publish_shared(&self, frame: Arc<proto::CameraFrame>) -> Result<(), Status> {
         let i = self
             .cameras
             .iter()
@@ -154,8 +154,8 @@ mod tests {
         )
         .unwrap()
     }
-    fn frame(sequence: u64) -> proto::Frame {
-        proto::Frame {
+    fn frame(sequence: u64) -> proto::CameraFrame {
+        proto::CameraFrame {
             name: NAMES[0].into(),
             sequence,
             capture_ns: sequence + 1,

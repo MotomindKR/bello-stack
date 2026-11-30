@@ -4,7 +4,6 @@
 import grpc
 import warnings
 
-from . import camera_pb2 as bello_dot_camera_dot_v1_dot_camera__pb2
 from . import hardware_pb2 as bello_dot_hardware_dot_v1_dot_hardware__pb2
 
 GRPC_GENERATED_VERSION = '1.84.1'
@@ -54,13 +53,13 @@ class HardwareServiceStub:
                 _registered_method=True)
         self.GetCameras = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/GetCameras',
-                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.SerializeToString,
-                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasResponse.FromString,
                 _registered_method=True)
         self.WatchFrames = channel.unary_stream(
                 '/bello.hardware.v1.HardwareService/WatchFrames',
-                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.SerializeToString,
-                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesResponse.FromString,
                 _registered_method=True)
         self.AcquireLease = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/AcquireLease',
@@ -239,13 +238,13 @@ def add_HardwareServiceServicer_to_server(servicer, server):
             ),
             'GetCameras': grpc.unary_unary_rpc_method_handler(
                     servicer.GetCameras,
-                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.FromString,
-                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasResponse.SerializeToString,
             ),
             'WatchFrames': grpc.unary_stream_rpc_method_handler(
                     servicer.WatchFrames,
-                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.FromString,
-                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesResponse.SerializeToString,
             ),
             'AcquireLease': grpc.unary_unary_rpc_method_handler(
                     servicer.AcquireLease,
@@ -410,8 +409,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/GetCameras',
-            bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.SerializeToString,
-            bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetCamerasResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -437,8 +436,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/WatchFrames',
-            bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.SerializeToString,
-            bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchFramesResponse.FromString,
             options,
             channel_credentials,
             insecure,

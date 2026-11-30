@@ -6,7 +6,6 @@ from contextlib import suppress
 from typing import Any, Literal, Protocol
 
 import grpc  # type: ignore[import-untyped]
-from bello_hardware_api import camera_pb2 as camera
 from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc
 
@@ -126,12 +125,12 @@ class Robot:
         """Subscribe to individual events. A resumed stream yields TelemetryReconnected."""
         return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect, reconnect_delay)
 
-    def cameras(self) -> camera.GetCamerasResponse:
+    def cameras(self) -> proto.GetCamerasResponse:
         """Discover the current cameras and any host-local JPEG sockets."""
         self._ensure_open()
         try:
-            catalog: camera.GetCamerasResponse = self._stub.GetCameras(
-                camera.GetCamerasRequest(), timeout=self._rpc_timeout
+            catalog: proto.GetCamerasResponse = self._stub.GetCameras(
+                proto.GetCamerasRequest(), timeout=self._rpc_timeout
             )
         except grpc.RpcError as error:
             raise rpc_error("get cameras", error) from error

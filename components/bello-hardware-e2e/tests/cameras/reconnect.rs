@@ -3,6 +3,7 @@ use crate::support::{
     scenario::{CommandStream, HardwareClient, inventory},
 };
 use anyhow::{Context, Result};
+use bello_hardware_api as api;
 use bello_hardware_api::camera::{self, monotonic_ns, sim_pipe};
 use bello_hardware_api::{AcquireLeaseResponse, RenewLeaseRequest};
 use gst::prelude::*;
@@ -46,7 +47,7 @@ impl Drop for Source {
 async fn source(
     socket: &Path,
     calibration: &camera::config::Camera,
-    frame: camera::Frame,
+    frame: api::CameraFrame,
 ) -> Result<Source> {
     let stream = sim_pipe::Stream {
         camera: calibration.info("mujoco"),
@@ -60,10 +61,10 @@ async fn source(
         }
     })))
 }
-async fn read_both(hardware: &mut HardwareClient, expected: &camera::Frame) -> Result<PathBuf> {
+async fn read_both(hardware: &mut HardwareClient, expected: &api::CameraFrame) -> Result<PathBuf> {
     let catalog = timeout(Duration::from_secs(15), async {
         loop {
-            match hardware.get_cameras(camera::GetCamerasRequest {}).await {
+            match hardware.get_cameras(api::GetCamerasRequest {}).await {
                 Ok(result) if result.get_ref().local_sources.contains_key(&expected.name) => {
                     return anyhow::Ok(result.into_inner());
                 }
@@ -86,9 +87,9 @@ async fn read_both(hardware: &mut HardwareClient, expected: &camera::Frame) -> R
     )?;
     assert_eq!(metadata["stereo"]["left"]["link"].as_str(), Some("base"));
     let local = &catalog.local_sources[&expected.name];
-    assert_eq!(local.layout(), camera::CameraLayout::StereoSideBySide);
+    assert_eq!(local.layout(), api::CameraLayout::StereoSideBySide);
     let mut frames = hardware
-        .watch_frames(camera::WatchFramesRequest {
+        .watch_frames(api::WatchFramesRequest {
             name: expected.name.clone(),
             latest_only: true,
         })
@@ -128,7 +129,7 @@ async fn restart_and_check(
 ) -> Result<()> {
     let calibration = fixture_camera(directory)?;
     let now = monotonic_ns();
-    let mut frame = camera::Frame {
+    let mut frame = api::CameraFrame {
         name: "stereo".into(),
         sequence: 203,
         capture_ns: now - 100,
@@ -151,7 +152,7 @@ async fn restart_and_check(
     let side_path = read_both(hardware, &side_frame).await?;
     let old = read_both(hardware, &frame).await?;
     let mut old_subscription = hardware
-        .watch_frames(camera::WatchFramesRequest {
+        .watch_frames(api::WatchFramesRequest {
             name: frame.name.clone(),
             latest_only: true,
         })
@@ -171,7 +172,7 @@ async fn restart_and_check(
     })
     .await??;
     let offline = hardware
-        .watch_frames(camera::WatchFramesRequest {
+        .watch_frames(api::WatchFramesRequest {
             name: frame.name.clone(),
             latest_only: true,
         })

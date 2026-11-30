@@ -4,7 +4,7 @@ mod frames;
 #[cfg(all(unix, feature = "cameras"))]
 mod media;
 
-use bello_hardware_api::camera::{GetCamerasResponse, WatchFramesRequest, config::Source};
+use bello_hardware_api::{GetCamerasResponse, WatchFramesRequest, camera::config::Source};
 use frames::Frames;
 use std::collections::BTreeMap;
 use tokio::sync::watch;

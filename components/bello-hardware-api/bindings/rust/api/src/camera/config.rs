@@ -1,4 +1,4 @@
-use super::{Camera as CameraInfo, CameraLayout};
+use crate::{Camera as CameraInfo, CameraLayout};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

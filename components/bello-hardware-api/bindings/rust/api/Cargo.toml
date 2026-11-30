@@ -22,8 +22,6 @@ serde = { workspace = true, features = ["derive"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-hyper-util = { version = "0.1", features = ["tokio"] }
-tower = { version = "0.5", features = ["util"] }
 tokio = { workspace = true, features = ["net", "time"] }
 gst = { package = "gstreamer", version = "0.25", optional = true }
 gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_20"], optional = true }

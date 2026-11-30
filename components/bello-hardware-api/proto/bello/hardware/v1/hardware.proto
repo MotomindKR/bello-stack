@@ -2,15 +2,13 @@ syntax = "proto3";
 
 package bello.hardware.v1;
 
-import "bello/camera/v1/camera.proto";
-
 // Provides motor-group and hand control, hardware telemetry, and cameras.
 service HardwareService {
   rpc ListHardware(ListHardwareRequest) returns (ListHardwareResponse);
   rpc WatchTelemetry(WatchTelemetryRequest) returns (stream WatchTelemetryResponse);
   rpc GetStateFrame(GetStateFrameRequest) returns (GetStateFrameResponse);
-  rpc GetCameras(bello.camera.v1.GetCamerasRequest) returns (bello.camera.v1.GetCamerasResponse);
-  rpc WatchFrames(bello.camera.v1.WatchFramesRequest) returns (stream bello.camera.v1.WatchFramesResponse);
+  rpc GetCameras(GetCamerasRequest) returns (GetCamerasResponse);
+  rpc WatchFrames(WatchFramesRequest) returns (stream WatchFramesResponse);
   rpc AcquireLease(AcquireLeaseRequest) returns (AcquireLeaseResponse);
   rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
   rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
@@ -233,6 +231,57 @@ message GroupInfo {
 }
 
 message ListHardwareRequest {}
+
+message GetCamerasRequest {}
+
+message Camera {
+  string name = 1;
+  uint32 width = 2;
+  uint32 height = 3;
+  uint32 fps = 4;
+  // "v4l2" or "mujoco".
+  string source = 5;
+  string metadata_json = 6;
+}
+
+enum CameraLayout {
+  CAMERA_LAYOUT_UNSPECIFIED = 0;
+  CAMERA_LAYOUT_MONO = 1;
+  CAMERA_LAYOUT_STEREO_SIDE_BY_SIDE = 2;
+}
+
+message LocalCameraSource {
+  CameraLayout layout = 1;
+  // Host-local unixfdsrc socket carrying image/jpeg. Stereo packs the left eye first.
+  string unixfd_socket = 2;
+}
+
+message GetCamerasResponse {
+  repeated Camera cameras = 1;
+  // Keyed by camera name. Publishers offering only gRPC omit this entry.
+  map<string, LocalCameraSource> local_sources = 2;
+}
+
+message WatchFramesRequest {
+  string name = 1;
+  // Preview skips old frames; recording terminates with RESOURCE_EXHAUSTED on lag.
+  bool latest_only = 2;
+}
+
+message CameraFrame {
+  string name = 1;
+  uint64 sequence = 2;
+  uint64 capture_ns = 3;
+  uint64 received_ns = 4;
+  bytes jpeg = 5;
+  // Original V4L2 flags; zero for simulated images.
+  uint32 flags = 6;
+  optional uint64 simulation_time_ns = 7;
+}
+
+message WatchFramesResponse {
+  CameraFrame frame = 1;
+}
 
 enum HandMode {
   HAND_MODE_UNSPECIFIED = 0;

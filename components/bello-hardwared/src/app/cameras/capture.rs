@@ -1,7 +1,7 @@
 use super::{Cameras, frames::Frames, media::Publisher};
 use anyhow::{Context, Result, ensure};
+use bello_hardware_api as proto;
 use bello_hardware_api::camera::{
-    self as proto,
     config::{Binding, Source, Transport},
     sim_pipe::Input,
 };
@@ -107,7 +107,7 @@ fn simulated(
     socket: &Path,
     bindings: &[Binding],
     stop: &watch::Receiver<bool>,
-    mut publish: impl FnMut(proto::Frame) -> Result<()>,
+    mut publish: impl FnMut(proto::CameraFrame) -> Result<()>,
 ) -> Result<()> {
     let input = Input::open(socket)?;
     let mut sample = input.sample()?;

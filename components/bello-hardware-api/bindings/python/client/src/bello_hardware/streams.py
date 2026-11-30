@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import grpc  # type: ignore[import-untyped]
-from bello_hardware_api import camera_pb2 as camera
 from bello_hardware_api import hardware_pb2 as proto
 
 from .errors import ProtocolError, rpc_error
@@ -101,15 +100,15 @@ class Subscription(Iterator[_Item]):
         self.close()
 
 
-class FrameStream(Subscription[camera.Frame]):
+class FrameStream(Subscription[proto.CameraFrame]):
     def __init__(self, robot: Robot, name: str, mode: FrameMode) -> None:
         if mode not in ("latest", "ordered"):
             raise ValueError("frame mode must be 'latest' or 'ordered'")
         self._name = name
-        request = camera.WatchFramesRequest(name=name, latest_only=mode == "latest")
+        request = proto.WatchFramesRequest(name=name, latest_only=mode == "latest")
         super().__init__(robot, "watch frames", lambda: robot._stub.WatchFrames(request))
 
-    def _read(self) -> Iterator[camera.Frame]:
+    def _read(self) -> Iterator[proto.CameraFrame]:
         for reply in self._call:
             if not reply.HasField("frame") or reply.frame.name != self._name:
                 raise ProtocolError(f"missing or mismatched frame for camera {self._name!r}")

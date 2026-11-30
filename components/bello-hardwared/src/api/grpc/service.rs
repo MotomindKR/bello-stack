@@ -37,7 +37,7 @@ impl HardwareGrpc {
 impl HardwareService for HardwareGrpc {
     type WatchTelemetryStream = super::ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = super::ResponseStream<StreamCommandsResponse>;
-    type WatchFramesStream = super::ResponseStream<camera::WatchFramesResponse>;
+    type WatchFramesStream = super::ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
         &self,
@@ -48,14 +48,14 @@ impl HardwareService for HardwareGrpc {
 
     async fn get_cameras(
         &self,
-        _: Request<camera::GetCamerasRequest>,
-    ) -> Result<Response<camera::GetCamerasResponse>, Status> {
+        _: Request<GetCamerasRequest>,
+    ) -> Result<Response<GetCamerasResponse>, Status> {
         self.cameras.catalog().map(Response::new)
     }
 
     async fn watch_frames(
         &self,
-        request: Request<camera::WatchFramesRequest>,
+        request: Request<WatchFramesRequest>,
     ) -> Result<Response<Self::WatchFramesStream>, Status> {
         self.cameras.watch_frames(request)
     }

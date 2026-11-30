@@ -127,7 +127,7 @@ impl FakeHardware {
 impl HardwareService for FakeHardware {
     type WatchTelemetryStream = ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = ResponseStream<StreamCommandsResponse>;
-    type WatchFramesStream = ResponseStream<camera::WatchFramesResponse>;
+    type WatchFramesStream = ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
         &self,
@@ -369,22 +369,22 @@ impl HardwareService for FakeHardware {
 
     async fn get_cameras(
         &self,
-        _: Request<camera::GetCamerasRequest>,
-    ) -> Result<Response<camera::GetCamerasResponse>, Status> {
+        _: Request<GetCamerasRequest>,
+    ) -> Result<Response<GetCamerasResponse>, Status> {
         Err(Status::unimplemented("not used by this fake"))
     }
 
     async fn watch_frames(
         &self,
-        request: Request<camera::WatchFramesRequest>,
+        request: Request<WatchFramesRequest>,
     ) -> Result<Response<Self::WatchFramesStream>, Status> {
         let request = request.into_inner();
         if !matches!(request.name.as_str(), "stereo" | "side") {
             return Err(Status::not_found("unknown camera"));
         }
         let reply = if request.latest_only {
-            Ok(camera::WatchFramesResponse {
-                frame: Some(camera::Frame {
+            Ok(WatchFramesResponse {
+                frame: Some(CameraFrame {
                     name: "stereo".into(),
                     sequence: 7,
                     capture_ns: 19,

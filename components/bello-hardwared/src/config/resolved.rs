@@ -446,7 +446,7 @@ mod tests {
 
     #[test]
     fn camera_transport_preserves_the_robot_calibration() {
-        use bello_hardware_api::camera::{CameraLayout, config::Transport};
+        use bello_hardware_api::{CameraLayout, camera::config::Transport};
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/config/milly-7dof-gimbal-sim.yaml"
