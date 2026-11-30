@@ -4,7 +4,7 @@ use std::time::Instant;
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
 
-use super::{command_stream, conversion, inventory, state_frame, telemetry_stream};
+use super::{command_stream, conversion, hands, inventory, state_frame, telemetry_stream};
 use crate::app::{Cameras, HardwareDaemon};
 use crate::control::{GroupQueueError, LifecycleAction, Transition};
 use crate::domain::{GroupName, ImuName};
@@ -58,6 +58,21 @@ impl HardwareService for HardwareGrpc {
         request: Request<camera::WatchFramesRequest>,
     ) -> Result<Response<Self::WatchFramesStream>, Status> {
         self.cameras.watch_frames(request)
+    }
+
+    async fn get_hand_state(
+        &self,
+        request: Request<GetHandStateRequest>,
+    ) -> Result<Response<GetHandStateResponse>, Status> {
+        hands::get_hand_state(&self.daemon, &request.into_inner().name).map(Response::new)
+    }
+
+    async fn set_hand_positions(
+        &self,
+        request: Request<SetHandPositionsRequest>,
+    ) -> Result<Response<SetHandPositionsResponse>, Status> {
+        hands::set_hand_positions(&self.daemon, request.into_inner()).await?;
+        Ok(Response::new(SetHandPositionsResponse {}))
     }
 
     async fn watch_telemetry(

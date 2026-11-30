@@ -52,7 +52,7 @@ On the dual Milly O6 profiles, `ListHardware` returns the two hands from the
 | `monitor` | Read six positions and six fault bytes per hand | SocketCAN, GS-USB, UDP simulation |
 | `control` | Monitor and accept one-shot position targets under the arm group lease | UDP simulation |
 
-`HandService.GetHandState` returns positions and faults in the axis order from
+`HardwareService.GetHandState` returns positions and faults in the axis order from
 inventory. Each register has its own monotonic receipt time and stale flag. An
 absent sample means the daemon has yet to accept a reply. A poll accepts a
 matching reply within 150 ms. Samples go stale after 440 ms, a bus reconnect,
@@ -62,7 +62,7 @@ In control mode the group requires fresh positions and clear faults from both ha
 Hand loss or a hand fault during control triggers the arm group's fault policy.
 After recovery, start the group and send a new target.
 
-`HandService.SetHandPositions` takes the hand name, group lease token, six raw
+`HardwareService.SetHandPositions` takes the hand name, group lease token, six raw
 position bytes and `valid_for_ms` (1–250). Success acknowledges transmission.
 Read measured positions to observe motion. Each active hand reserves up to 50
 outgoing frames and 50 replies per second, or 1.5% of a 1 Mbit/s bus under the

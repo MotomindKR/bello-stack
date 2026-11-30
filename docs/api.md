@@ -40,6 +40,13 @@ with grpc.insecure_channel("127.0.0.1:50051") as channel:
     inventory = client.ListHardware(hardware_pb2.ListHardwareRequest(), timeout=5)
 ```
 
+## Hands
+
+Call `GetHandState` and `SetHandPositions` on `bello.hardware.v1.HardwareService`.
+Upgrade the daemon and clients together. Direct gRPC callers using the former
+`HandService` must regenerate their bindings and switch to the hardware stub.
+Managed Rust and Python callers can keep using `hand_state` and `set_hand_positions`.
+
 ## Cameras
 
 Use the same `HardwareService` client for inventory, camera discovery, and frame subscriptions. When upgrading from `CameraSourceService`, regenerate your bindings and call `GetCameras` and `WatchFrames` on the hardware stub. The camera request and response types still live in `bello.camera.v1`.

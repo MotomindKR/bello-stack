@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bello_hardware_api::hand_service_server::{HandService, HandServiceServer};
 use bello_hardware_api::hardware_service_server::{HardwareService, HardwareServiceServer};
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::*;
@@ -329,6 +328,36 @@ impl HardwareService for FakeHardware {
             .map(Response::new)
     }
 
+    async fn get_hand_state(
+        &self,
+        request: Request<GetHandStateRequest>,
+    ) -> Result<Response<GetHandStateResponse>, Status> {
+        if request.into_inner().name != "test_hand" {
+            return Err(Status::not_found("unknown hand"));
+        }
+        Ok(Response::new(GetHandStateResponse {
+            positions: None,
+            faults: Some(HandSample {
+                values: vec![0, 0, 0, 0, 0, 1],
+                received_monotonic_ns: 30,
+                stale: true,
+            }),
+            captured_monotonic_ns: 100,
+        }))
+    }
+
+    async fn set_hand_positions(
+        &self,
+        request: Request<SetHandPositionsRequest>,
+    ) -> Result<Response<SetHandPositionsResponse>, Status> {
+        self.state
+            .lock()
+            .unwrap()
+            .hand_commands
+            .push(request.into_inner());
+        Ok(Response::new(SetHandPositionsResponse {}))
+    }
+
     async fn get_cameras(
         &self,
         _: Request<camera::GetCamerasRequest>,
@@ -622,39 +651,6 @@ async fn frame_stream_preserves_large_frames_and_reports_ordered_delivery_loss()
     server.stop().await;
 }
 
-#[tonic::async_trait]
-impl HandService for FakeHardware {
-    async fn get_hand_state(
-        &self,
-        request: Request<GetHandStateRequest>,
-    ) -> Result<Response<GetHandStateResponse>, Status> {
-        if request.into_inner().name != "test_hand" {
-            return Err(Status::not_found("unknown hand"));
-        }
-        Ok(Response::new(GetHandStateResponse {
-            positions: None,
-            faults: Some(HandSample {
-                values: vec![0, 0, 0, 0, 0, 1],
-                received_monotonic_ns: 30,
-                stale: true,
-            }),
-            captured_monotonic_ns: 100,
-        }))
-    }
-
-    async fn set_hand_positions(
-        &self,
-        request: Request<SetHandPositionsRequest>,
-    ) -> Result<Response<SetHandPositionsResponse>, Status> {
-        self.state
-            .lock()
-            .unwrap()
-            .hand_commands
-            .push(request.into_inner());
-        Ok(Response::new(SetHandPositionsResponse {}))
-    }
-}
-
 struct FakeServer {
     endpoint: String,
     state: Arc<Mutex<Recorded>>,
@@ -675,7 +671,6 @@ impl FakeServer {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             Server::builder()
-                .add_service(HandServiceServer::new(service.clone()))
                 .add_service(HardwareServiceServer::new(service))
                 .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
                     let _ = shutdown_rx.await;

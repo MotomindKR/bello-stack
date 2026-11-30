@@ -36,7 +36,6 @@ class Robot:
         self._stub = hardware_pb2_grpc.HardwareServiceStub(  # type: ignore[no-untyped-call]
             channel
         )
-        self._hand_stub = hardware_pb2_grpc.HandServiceStub(channel)  # type: ignore[no-untyped-call]
         self._maintenance = MotorMaintenance(self)
         self._rpc_timeout = rpc_timeout
         self._children: set[_Closeable] = set()
@@ -150,7 +149,7 @@ class Robot:
         """Read the latest position and fault samples, each absent until first received."""
         self._ensure_open()
         try:
-            state = self._hand_stub.GetHandState(
+            state = self._stub.GetHandState(
                 proto.GetHandStateRequest(name=name), timeout=self._rpc_timeout
             )
         except grpc.RpcError as error:

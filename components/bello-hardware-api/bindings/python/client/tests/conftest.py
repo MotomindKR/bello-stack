@@ -359,9 +359,6 @@ def hardware_server() -> Iterator[RunningServer]:
     hardware_pb2_grpc.add_HardwareServiceServicer_to_server(  # type: ignore[no-untyped-call]
         service, server
     )
-    hardware_pb2_grpc.add_HandServiceServicer_to_server(  # type: ignore[no-untyped-call]
-        service, server
-    )
     port = server.add_insecure_port("127.0.0.1:0")
     server.start()
     try:

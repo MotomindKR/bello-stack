@@ -379,7 +379,7 @@ class ControlSession:
             self._check_renewal()
             self._unary(
                 "set hand positions",
-                self._group._robot._hand_stub.SetHandPositions,
+                self._group._robot._stub.SetHandPositions,
                 proto.SetHandPositionsRequest(
                     name=name,
                     lease_token=self._token,

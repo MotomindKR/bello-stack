@@ -66,7 +66,7 @@ pub async fn poll_until<T>(
 }
 
 pub async fn wait_for_hand(
-    client: &mut proto::hand_service_client::HandServiceClient<Channel>,
+    client: &mut HardwareClient,
     name: &str,
     stale: bool,
     duration: Duration,

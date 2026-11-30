@@ -1,6 +1,6 @@
 use std::{fs::OpenOptions, io::Write};
 
-use bello_hardware_api::{GetHandStateRequest, hand_service_client::HandServiceClient};
+use bello_hardware_api::GetHandStateRequest;
 use socketcan::{SocketOptions, StandardId};
 
 use super::*;
@@ -65,9 +65,8 @@ hands:
     )?;
     let endpoint = format!("http://{address}");
     let deadline = Duration::from_secs(5);
-    let client = scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
+    let mut client = scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
     scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator).await?;
-    let mut hands = HandServiceClient::connect(endpoint).await?;
     let query = |name: &str| GetHandStateRequest { name: name.into() };
     let local = CanSocket::open(&host)?;
 
@@ -86,7 +85,7 @@ hands:
     send(&peer, id, other_register, 0xdd)?;
     sleep(Duration::from_millis(80)).await;
     let side = if id == 0x28 { "left" } else { "right" };
-    let empty = hands.get_hand_state(query(side)).await?.into_inner();
+    let empty = client.get_hand_state(query(side)).await?.into_inner();
     assert!(
         empty.positions.is_none() && empty.faults.is_none(),
         "{empty:?}"
@@ -112,7 +111,7 @@ hands:
                 register,
                 if register == POSITION { value } else { 0 },
             )?;
-            let state = hands.get_hand_state(query(side)).await?.into_inner();
+            let state = client.get_hand_state(query(side)).await?.into_inner();
             if let (Some(pos), Some(fault)) = (state.positions, state.faults)
                 && !pos.stale
                 && !fault.stale
@@ -126,7 +125,7 @@ hands:
         if positions == 11 {
             drop(peer);
             for side in ["left", "right"] {
-                scenario::wait_for_hand(&mut hands, side, true, Duration::from_secs(2)).await?;
+                scenario::wait_for_hand(&mut client, side, true, Duration::from_secs(2)).await?;
             }
             assert!(
                 scenario::motors_online(&client).await?,
