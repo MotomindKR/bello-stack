@@ -2,17 +2,18 @@ use std::fmt;
 use std::sync::Arc;
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
-use bello_hardware_api::motor_configuration_service_client::MotorConfigurationServiceClient;
 use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest};
 use tonic::transport::Channel;
 
 use crate::inventory::{GroupDefinition, Inventory, Motor};
-use crate::{ConnectOptions, EnumValue, Error, GroupState, RobotStates, StateStreamOptions};
+use crate::{
+    ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates, StateStreamOptions,
+};
 
 /// Connected robot with a cached hardware inventory.
 #[derive(Clone)]
 pub struct Robot {
-    pub(crate) motor_configuration: MotorConfigurationServiceClient<Channel>,
+    pub(crate) maintenance: Maintenance,
     pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
@@ -20,12 +21,14 @@ pub struct Robot {
 impl Robot {
     /// Connects to the daemon and caches its hardware inventory before returning.
     pub async fn connect(options: impl Into<ConnectOptions>) -> Result<Self, Error> {
-        let channel = options.into().into_endpoint()?.connect().await?;
-        let motor_configuration = MotorConfigurationServiceClient::new(channel.clone());
+        let options = options.into();
+        let timeout = options.maintenance_timeout;
+        let channel = options.into_endpoint()?.connect().await?;
+        let maintenance = Maintenance::new(channel.clone(), timeout);
         let mut hardware = HardwareServiceClient::new(channel);
         let inventory = Arc::new(load_inventory(&mut hardware).await?);
         Ok(Self {
-            motor_configuration,
+            maintenance,
             hardware,
             inventory,
         })

@@ -14,6 +14,7 @@ const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(3);
 pub struct ConnectOptions {
     endpoint: String,
     connect_timeout: Duration,
+    pub(crate) maintenance_timeout: Duration,
     keepalive: Option<Keepalive>,
     tls: Option<TlsOptions>,
 }
@@ -75,6 +76,7 @@ impl ConnectOptions {
         Self {
             endpoint: endpoint.into(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            maintenance_timeout: Duration::from_secs(5),
             keepalive: Some(Keepalive {
                 interval: DEFAULT_KEEPALIVE_INTERVAL,
                 timeout: DEFAULT_KEEPALIVE_TIMEOUT,
@@ -86,6 +88,12 @@ impl ConnectOptions {
 
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
+        self
+    }
+
+    /// Sets the deadline for each maintenance request (five seconds by default).
+    pub fn maintenance_timeout(mut self, timeout: Duration) -> Self {
+        self.maintenance_timeout = timeout;
         self
     }
 
@@ -167,6 +175,14 @@ impl ConnectOptions {
                 "connect timeout must be positive".into(),
             ));
         }
+        // The largest gRPC timeout header is eight decimal digits in hours.
+        if self.maintenance_timeout.is_zero()
+            || self.maintenance_timeout.as_secs() / 3600 > 99_999_999
+        {
+            return Err(Error::InvalidArgument(
+                "maintenance timeout must be positive and fit a gRPC deadline".into(),
+            ));
+        }
         let mut endpoint = Endpoint::from_shared(self.endpoint)?;
         if https {
             let mut config = ClientTlsConfig::new()
@@ -239,6 +255,18 @@ mod tests {
                 .into_endpoint()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn maintenance_deadline_must_fit_the_wire_timeout() {
+        for timeout in [Duration::ZERO, Duration::MAX] {
+            assert!(matches!(
+                ConnectOptions::new("http://localhost")
+                    .maintenance_timeout(timeout)
+                    .validate(),
+                Err(Error::InvalidArgument(_))
+            ));
+        }
     }
 
     #[test]

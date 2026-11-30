@@ -16,6 +16,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 }
 ```
 
+- Use `error.rpc_code()` to inspect a server failure. A missing hand gives `Some(RpcCode::NotFound)`. A daemon without the hand method gives `Some(RpcCode::Unimplemented)`.
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
 - `StateFrameOptions` selects motor groups and IMUs and sets a deadline for a complete snapshot. Check sample ages and span when freshness matters.
@@ -37,7 +38,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. A reconnect is visible in the event stream. Use `robot.states(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.states(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;
@@ -90,4 +91,4 @@ A rejection closes the command stream. Resume after confirmed damping. Check gro
 
 ## Motor maintenance
 
-Use `robot.maintenance()` to prepare, inspect, commit, or cancel a motor configuration operation. Keep its ID to check the outcome after reconnecting. [Motor maintenance](../../../../../docs/operations.md#re-zero-a-motor-or-update-its-firmware)
+Use `robot.maintenance()` to prepare, inspect, commit, or cancel a motor configuration operation. Each maintenance call has a five-second deadline. Set `ConnectOptions::maintenance_timeout` to change it. If a commit times out, query the saved operation ID to learn its outcome. [Motor maintenance](../../../../../docs/operations.md#re-zero-a-motor-or-update-its-firmware)

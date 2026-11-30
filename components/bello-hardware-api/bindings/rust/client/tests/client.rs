@@ -5,9 +5,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bello_hardware_api::hardware_service_server::{HardwareService, HardwareServiceServer};
+use bello_hardware_api::motor_configuration_service_server::{
+    MotorConfigurationService, MotorConfigurationServiceServer,
+};
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::*;
-use bello_hardware_client::EnumValue;
+use bello_hardware_client::{ConnectOptions, EnumValue, RpcCode};
 use bello_hardware_client::{ControlOptions, ControlState, CoordinateTarget, Error, Robot};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
@@ -92,6 +95,8 @@ struct Recorded {
     starts: Vec<StartControlRequest>,
     commands: Vec<StreamCommandsRequest>,
     telemetry: Vec<WatchTelemetryRequest>,
+    subscription_errors: VecDeque<Status>,
+    maintenance_calls: Vec<&'static str>,
     state_frame_requests: Vec<GetStateFrameRequest>,
     state_frame_replies: VecDeque<Result<GetStateFrameResponse, Status>>,
     hand_commands: Vec<SetHandPositionsRequest>,
@@ -218,11 +223,13 @@ impl HardwareService for FakeHardware {
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
         let filter = request.into_inner();
-        self.state
-            .lock()
-            .expect("fake state mutex poisoned")
-            .telemetry
-            .push(filter.clone());
+        {
+            let mut recorded = self.state.lock().unwrap();
+            recorded.telemetry.push(filter.clone());
+            if let Some(status) = recorded.subscription_errors.pop_front() {
+                return Err(status);
+            }
+        }
         let group = WatchTelemetryResponse {
             monotonic_ns: 42,
             payload: Some(Payload::Group(GroupTelemetry {
@@ -332,8 +339,10 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<GetHandStateRequest>,
     ) -> Result<Response<GetHandStateResponse>, Status> {
-        if request.into_inner().name != "test_hand" {
-            return Err(Status::not_found("unknown hand"));
+        match request.into_inner().name.as_str() {
+            "test_hand" => {}
+            "legacy-daemon" => return Err(Status::unimplemented("hand method unavailable")),
+            _ => return Err(Status::not_found("unknown hand")),
         }
         Ok(Response::new(GetHandStateResponse {
             positions: None,
@@ -651,6 +660,48 @@ async fn frame_stream_preserves_large_frames_and_reports_ordered_delivery_loss()
     server.stop().await;
 }
 
+impl FakeHardware {
+    async fn stalled_maintenance<M, R>(
+        &self,
+        method: &'static str,
+        request: Request<M>,
+    ) -> Result<Response<R>, Status> {
+        if !request.metadata().contains_key("grpc-timeout") {
+            return Err(Status::invalid_argument("missing maintenance deadline"));
+        }
+        self.state.lock().unwrap().maintenance_calls.push(method);
+        std::future::pending().await
+    }
+}
+
+#[tonic::async_trait]
+impl MotorConfigurationService for FakeHardware {
+    async fn prepare_motor_configuration(
+        &self,
+        request: Request<PrepareMotorConfigurationRequest>,
+    ) -> Result<Response<PrepareMotorConfigurationResponse>, Status> {
+        self.stalled_maintenance("prepare", request).await
+    }
+    async fn get_motor_configuration(
+        &self,
+        request: Request<GetMotorConfigurationRequest>,
+    ) -> Result<Response<GetMotorConfigurationResponse>, Status> {
+        self.stalled_maintenance("status", request).await
+    }
+    async fn commit_motor_configuration(
+        &self,
+        request: Request<CommitMotorConfigurationRequest>,
+    ) -> Result<Response<CommitMotorConfigurationResponse>, Status> {
+        self.stalled_maintenance("commit", request).await
+    }
+    async fn cancel_motor_configuration(
+        &self,
+        request: Request<CancelMotorConfigurationRequest>,
+    ) -> Result<Response<CancelMotorConfigurationResponse>, Status> {
+        self.stalled_maintenance("cancel", request).await
+    }
+}
+
 struct FakeServer {
     endpoint: String,
     state: Arc<Mutex<Recorded>>,
@@ -671,6 +722,7 @@ impl FakeServer {
         let (shutdown, shutdown_rx) = oneshot::channel();
         let worker = tokio::spawn(async move {
             Server::builder()
+                .add_service(MotorConfigurationServiceServer::new(service.clone()))
                 .add_service(HardwareServiceServer::new(service))
                 .serve_with_incoming_shutdown(TcpListenerStream::new(listener), async {
                     let _ = shutdown_rx.await;
@@ -711,10 +763,15 @@ async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
     assert_eq!(faults.received_monotonic_ns, 30);
     assert!(faults.stale);
     assert_eq!(state.captured_monotonic_ns, 100);
-    assert!(matches!(
-        robot.hand_state("missing").await,
-        Err(Error::RequestFailed(_))
-    ));
+    for (name, expected) in [
+        ("missing", RpcCode::NotFound),
+        ("legacy-daemon", RpcCode::Unimplemented),
+    ] {
+        assert_eq!(
+            robot.hand_state(name).await.unwrap_err().rpc_code(),
+            Some(expected)
+        );
+    }
 
     let group = robot.group(&hand.group).unwrap();
     let mut session = group.control("test").await.unwrap();
@@ -1555,5 +1612,85 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         assert!(!recorded.telemetry[0].include_imu);
         assert_eq!(recorded.telemetry[0].groups, [GROUP]);
     }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn initial_telemetry_failure_respects_retry_policy() {
+    use bello_hardware_client::{TelemetryEvent, TelemetryOptions};
+
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    server.state.lock().unwrap().subscription_errors.extend([
+        Status::unavailable("disabled retry"),
+        Status::invalid_argument("invalid selector"),
+        Status::unavailable("starting up"),
+        Status::unavailable("still starting"),
+    ]);
+    let disabled = TelemetryOptions {
+        reconnect_on_unavailable: false,
+        ..Default::default()
+    };
+    let error = robot
+        .watch_telemetry(disabled)
+        .await
+        .err()
+        .expect("must fail on first rejection");
+    assert_eq!(error.rpc_code(), Some(RpcCode::Unavailable));
+    let retry = TelemetryOptions {
+        reconnect_delay: Duration::from_millis(1),
+        ..Default::default()
+    };
+    let error = robot
+        .watch_telemetry(retry.clone())
+        .await
+        .err()
+        .expect("invalid selector is permanent");
+    assert_eq!(error.rpc_code(), Some(RpcCode::InvalidArgument));
+
+    let mut stream = robot.watch_telemetry(retry).await.unwrap();
+    assert!(matches!(
+        stream.next().await.unwrap(),
+        Some(TelemetryEvent::Reconnected)
+    ));
+    assert!(matches!(
+        stream.next().await.unwrap(),
+        Some(TelemetryEvent::Group(_))
+    ));
+    assert_eq!(server.state.lock().unwrap().telemetry.len(), 5);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stalled_maintenance_requests_obey_the_deadline_without_replaying_writes() {
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(
+        ConnectOptions::new(&server.endpoint).maintenance_timeout(Duration::from_millis(100)),
+    )
+    .await
+    .unwrap();
+    let maintenance = robot.maintenance();
+    let run = async move {
+        let errors = [
+            maintenance
+                .prepare("motor_a", MotorConfigurationKind::Zero)
+                .await
+                .unwrap_err(),
+            maintenance.status("op").await.unwrap_err(),
+            maintenance.commit("op").await.unwrap_err(),
+            maintenance.cancel("op").await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(error.rpc_code(), Some(RpcCode::DeadlineExceeded), "{error}");
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), tokio::spawn(run))
+        .await
+        .expect("SDK deadline must bound every call")
+        .unwrap();
+    assert_eq!(
+        server.state.lock().unwrap().maintenance_calls,
+        ["prepare", "status", "commit", "cancel"]
+    );
     server.stop().await;
 }
