@@ -117,6 +117,8 @@ fn run_tx<W: FrameWriter>(
                             frame,
                             Instant::now() + spec.priority_batch_lifetime(1),
                             &mut None,
+                            Instant::now,
+                            thread::sleep,
                             |_| queues.access.check_request(&request).is_ok(),
                             |frame| writer.write_frame(frame),
                         )
@@ -182,9 +184,14 @@ fn run_tx<W: FrameWriter>(
                 let _ = batch.completion.send(Err(BatchFailure::Maintenance));
             }
             Outbound::Periodic(control, batch) => {
-                match transmit_periodic_batch(spec, &control, &batch, |frame| {
-                    writer.write_frame(frame)
-                }) {
+                match transmit_periodic_batch(
+                    spec,
+                    &control,
+                    &batch,
+                    Instant::now,
+                    thread::sleep,
+                    |frame| writer.write_frame(frame),
+                ) {
                     Ok(true) => control.sent(Instant::now()),
                     Ok(false) => {}
                     Err(detail) => {
@@ -236,19 +243,21 @@ fn transmit_periodic_batch(
     spec: &BusSpec,
     control: &PeriodicControl,
     batch: &PeriodicBatch,
+    clock: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
     mut write: impl FnMut(CanFrame) -> Result<(), WriteFailure>,
 ) -> Result<bool, String> {
     let Some(stall_deadline) = control.stall_deadline() else {
         return Ok(false);
     };
-    if !control_batch_can_finish(spec, batch.frames.len(), batch.expires_at) {
+    if !control_batch_can_finish(spec, batch.frames.len(), batch.expires_at, clock()) {
         return Ok(false);
     }
     let mut retry_until = None;
     for (index, frame) in batch.frames.iter().enumerate() {
         // Intentional revocation may interrupt a burst: its ordered safety
         // barrier follows on this same TX worker. It must never resume.
-        let now = Instant::now();
+        let now = clock();
         if !control.permits_transmission(batch, now, stall_deadline) {
             return Ok(false);
         }
@@ -263,13 +272,15 @@ fn transmit_periodic_batch(
             *frame,
             batch.expires_at,
             &mut retry_until,
+            &clock,
+            &mut sleep,
             |now| control.permits_transmission(batch, now, stall_deadline),
             &mut write,
         )? {
             return Ok(false);
         }
     }
-    let completed = Instant::now();
+    let completed = clock();
     if !control.permits_transmission(batch, completed, stall_deadline) {
         return Ok(false);
     }
@@ -285,7 +296,7 @@ fn transmit_control_batch<W: FrameWriter>(
     spec: &BusSpec,
     batch: ControlBatch,
 ) -> Result<bool, String> {
-    if !control_batch_can_finish(spec, batch.frames.len(), batch.expires_at) {
+    if !control_batch_can_finish(spec, batch.frames.len(), batch.expires_at, Instant::now()) {
         return Ok(false);
     }
     let expires_at = batch.expires_at;
@@ -295,6 +306,8 @@ fn transmit_control_batch<W: FrameWriter>(
             frame,
             expires_at,
             &mut retry_until,
+            Instant::now,
+            thread::sleep,
             |_| true,
             |frame| writer.write_frame(frame),
         )
@@ -364,6 +377,8 @@ fn transmit_priority_batch<W: FrameWriter>(
             frame,
             expires_at,
             &mut retry_until,
+            Instant::now,
+            thread::sleep,
             |_| true,
             |frame| writer.write_frame(frame),
         )
@@ -378,9 +393,13 @@ fn transmit_priority_batch<W: FrameWriter>(
     }
 }
 
-fn control_batch_can_finish(spec: &BusSpec, frame_count: usize, expires_at: Instant) -> bool {
-    Instant::now()
-        .checked_add(spec.control_batch_budget(frame_count))
+fn control_batch_can_finish(
+    spec: &BusSpec,
+    frame_count: usize,
+    expires_at: Instant,
+    now: Instant,
+) -> bool {
+    now.checked_add(spec.control_batch_budget(frame_count))
         .is_some_and(|completion| completion <= expires_at)
 }
 
@@ -394,12 +413,14 @@ fn write_with_backpressure(
     frame: CanFrame,
     expires_at: Instant,
     retry_until: &mut Option<Instant>,
+    clock: impl Fn() -> Instant,
+    mut sleep: impl FnMut(Duration),
     mut permitted: impl FnMut(Instant) -> bool,
     mut write: impl FnMut(CanFrame) -> Result<(), WriteFailure>,
 ) -> Result<bool, String> {
     let mut retrying = false;
     loop {
-        let now = Instant::now();
+        let now = clock();
         if !permitted(now) {
             return Ok(false);
         }
@@ -412,14 +433,14 @@ fn write_with_backpressure(
         match write(frame) {
             Ok(()) => return Ok(true),
             Err(error) if error.queue_full => {
-                let now = Instant::now();
+                let now = clock();
                 let deadline =
                     (*retry_until.get_or_insert(now + BACKPRESSURE_LIMIT)).min(expires_at);
                 if now >= deadline {
                     return Err(format!("CAN transmit queue stayed full: {}", error.detail));
                 }
                 retrying = true;
-                thread::sleep(BACKPRESSURE_POLL.min(deadline - now));
+                sleep(BACKPRESSURE_POLL.min(deadline - now));
             }
             Err(error) => return Err(error.detail),
         }
@@ -529,6 +550,7 @@ fn receive_prioritized(
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::sync::atomic::AtomicU64;
     use std::sync::mpsc;
     use std::thread;
@@ -552,7 +574,6 @@ mod tests {
         use super::super::{BusError, BusHandle};
         use crate::hardware::lifecycle::DeviceState;
         use crate::telemetry::Telemetry;
-        use std::cell::Cell;
 
         struct TestWriter {
             observed: Sender<u32>,
@@ -741,71 +762,107 @@ mod tests {
         });
     }
 
-    fn periodic_fixture(valid_for: Duration) -> (BusSpec, PeriodicControl, Arc<PeriodicBatch>) {
-        let spec = test_bus_spec();
-        let control = PeriodicControl::new(
-            crate::domain::GroupName::from("group"),
-            spec.name.clone(),
-            Duration::from_millis(10),
-            Arc::new(AtomicU64::new(1)),
-            Arc::new(AtomicBool::new(false)),
-            bounded(1).0,
-            Arc::new(BusAccess::default()),
-        );
-        control.publish(
-            vec![
-                CanFrame {
-                    id: 1,
-                    data: [0; 8],
-                },
-                CanFrame {
-                    id: 2,
-                    data: [0; 8],
-                },
-            ],
-            Instant::now() + valid_for,
-            1,
-        );
-        let batch = control.take_due(Instant::now()).unwrap();
-        (spec, control, batch)
+    struct TestClock(Cell<Instant>);
+
+    impl TestClock {
+        fn new() -> Self {
+            Self(Cell::new(Instant::now()))
+        }
+
+        fn now(&self) -> Instant {
+            self.0.get()
+        }
+
+        fn advance(&self, duration: Duration) {
+            self.0.set(self.now() + duration);
+        }
+    }
+
+    fn queue_full() -> WriteFailure {
+        WriteFailure {
+            queue_full: true,
+            detail: "injected queue pressure".into(),
+        }
+    }
+
+    struct PeriodicFixture {
+        spec: BusSpec,
+        control: PeriodicControl,
+        batch: Arc<PeriodicBatch>,
+        clock: TestClock,
+    }
+
+    impl PeriodicFixture {
+        fn new(valid_for: Duration) -> Self {
+            let spec = test_bus_spec();
+            let clock = TestClock::new();
+            let control = PeriodicControl::new(
+                GroupName::from("group"),
+                spec.name.clone(),
+                Duration::from_millis(10),
+                Arc::new(AtomicU64::new(1)),
+                Arc::new(AtomicBool::new(false)),
+                bounded(1).0,
+                Arc::new(BusAccess::default()),
+            );
+            let frames = (1..=2).map(|id| CanFrame { id, data: [0; 8] }).collect();
+            control.publish_with_clock(frames, clock.now() + valid_for, 1, || clock.now());
+            let batch = control.take_due(clock.now()).unwrap();
+            Self {
+                spec,
+                control,
+                batch,
+                clock,
+            }
+        }
+
+        fn transmit(
+            &self,
+            write: impl FnMut(CanFrame) -> Result<(), WriteFailure>,
+        ) -> Result<bool, String> {
+            transmit_periodic_batch(
+                &self.spec,
+                &self.control,
+                &self.batch,
+                || self.clock.now(),
+                |delay| self.clock.advance(delay),
+                write,
+            )
+        }
     }
 
     #[test]
     fn scheduling_stall_during_a_burst_cancels_remaining_frames_and_latches_fault() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_secs(1));
+        let fixture = PeriodicFixture::new(Duration::from_secs(1));
         let mut written = Vec::new();
-        assert!(
-            !transmit_periodic_batch(&spec, &control, &batch, |frame| {
-                written.push(frame.id);
-                thread::sleep(Duration::from_millis(45));
-                Ok(())
-            })
-            .unwrap()
-        );
-        assert_eq!(written, vec![1]);
-        assert!(control.failure(Instant::now()).is_some());
+        let result = fixture.transmit(|frame| {
+            written.push(frame.id);
+            fixture.clock.advance(Duration::from_millis(45));
+            Ok(())
+        });
+        assert_eq!(result, Ok(false));
+        assert_eq!(written, [1]);
+        assert!(fixture.control.failure(fixture.clock.now()).is_some());
     }
 
     #[test]
     fn periodic_revocation_interrupts_an_inflight_burst_without_resuming_old_frames() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_secs(1));
+        let fixture = PeriodicFixture::new(Duration::from_secs(1));
         let mut written = Vec::new();
-        assert!(
-            !transmit_periodic_batch(&spec, &control, &batch, |frame| {
-                written.push(frame.id);
-                control.revoke();
-                Ok(())
-            })
-            .unwrap()
-        );
-        assert_eq!(written, vec![1]);
-        assert!(control.next_tick(Instant::now()).is_none());
+        let result = fixture.transmit(|frame| {
+            written.push(frame.id);
+            fixture.control.revoke();
+            Ok(())
+        });
+        assert_eq!(result, Ok(false));
+        assert_eq!(written, [1]);
+        assert!(fixture.control.next_tick(fixture.clock.now()).is_none());
     }
 
     #[test]
     fn periodic_write_failure_after_partial_transmission_is_not_hidden() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_secs(1));
-        let result = transmit_periodic_batch(&spec, &control, &batch, |frame| {
+        let fixture = PeriodicFixture::new(Duration::from_secs(1));
+        let result = fixture.transmit(|frame| {
             if frame.id == 2 {
                 Err(WriteFailure::fatal("injected CAN write failure"))
             } else {
@@ -817,124 +874,151 @@ mod tests {
 
     #[test]
     fn transient_queue_pressure_retries_only_the_rejected_frame() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_secs(1));
+        let fixture = PeriodicFixture::new(Duration::from_secs(1));
         let mut attempted = Vec::new();
-        assert!(
-            transmit_periodic_batch(&spec, &control, &batch, |frame| {
-                attempted.push(frame.id);
-                if attempted.len() == 2 {
-                    Err(WriteFailure {
-                        queue_full: true,
-                        detail: "injected queue pressure".into(),
-                    })
-                } else {
-                    Ok(())
-                }
-            })
-            .unwrap()
-        );
-        assert_eq!(attempted, vec![1, 2, 2]);
+        let result = fixture.transmit(|frame| {
+            attempted.push(frame.id);
+            if attempted.len() == 2 {
+                Err(queue_full())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(result, Ok(true));
+        assert_eq!(attempted, [1, 2, 2]);
     }
 
     #[test]
     fn revocation_during_queue_pressure_prevents_retry() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_secs(1));
+        let PeriodicFixture {
+            spec,
+            control,
+            batch,
+            clock,
+        } = PeriodicFixture::new(Duration::from_secs(1));
         let mut attempted = Vec::new();
-        assert!(
-            !transmit_periodic_batch(&spec, &control, &batch, |frame| {
-                attempted.push(frame.id);
+        let result = transmit_periodic_batch(
+            &spec,
+            &control,
+            &batch,
+            || clock.now(),
+            |delay| {
+                clock.advance(delay);
                 control.revoke();
-                Err(WriteFailure {
-                    queue_full: true,
-                    detail: "injected queue pressure".into(),
-                })
-            })
-            .unwrap()
+            },
+            |frame| {
+                attempted.push(frame.id);
+                Err(queue_full())
+            },
         );
-        assert_eq!(attempted, vec![1]);
+        assert_eq!(result, Ok(false));
+        assert_eq!(attempted, [1]);
+    }
+
+    #[test]
+    fn queue_pressure_prevents_retry_at_or_after_the_budget_deadline() {
+        let frame = CanFrame {
+            id: 1,
+            data: [0; 8],
+        };
+        for oversleep in [Duration::ZERO, Duration::from_micros(25)] {
+            let clock = TestClock::new();
+            let deadline = clock.now() + BACKPRESSURE_LIMIT;
+            let mut last_attempt = None;
+            let result = write_with_backpressure(
+                frame,
+                clock.now() + Duration::from_secs(1),
+                &mut None,
+                || clock.now(),
+                |delay| {
+                    clock.advance(delay);
+                    if clock.now() == deadline {
+                        clock.advance(oversleep);
+                    }
+                },
+                |_| true,
+                |_| {
+                    last_attempt = Some(clock.now());
+                    Err(queue_full())
+                },
+            );
+            assert!(result.unwrap_err().contains("retry budget"));
+            assert_eq!(clock.now(), deadline + oversleep);
+            assert_eq!(last_attempt, Some(deadline - BACKPRESSURE_POLL));
+        }
     }
 
     #[test]
     fn persistent_queue_pressure_has_a_bounded_shared_budget() {
-        let mut retry_until = None;
-        let frame = CanFrame {
-            id: 1,
-            data: [0; 8],
-        };
-        let expires = Instant::now() + Duration::from_secs(1);
-        let result = write_with_backpressure(
-            frame,
-            expires,
-            &mut retry_until,
-            |_| true,
-            |_| {
-                Err(WriteFailure {
-                    queue_full: true,
-                    detail: "injected queue pressure".into(),
-                })
-            },
-        );
+        let fixture = PeriodicFixture::new(Duration::from_secs(1));
+        let started = fixture.clock.now();
+        let mut attempted = Vec::new();
+        let result = fixture.transmit(|frame| {
+            attempted.push(frame.id);
+            if attempted.len() == 2 {
+                fixture
+                    .clock
+                    .advance(BACKPRESSURE_LIMIT - BACKPRESSURE_POLL);
+                Ok(())
+            } else {
+                Err(queue_full())
+            }
+        });
         assert!(result.unwrap_err().contains("queue stayed full"));
-        let original_deadline = retry_until;
-        let mut attempts = 0;
-        let result = write_with_backpressure(
-            frame,
-            expires,
-            &mut retry_until,
-            |_| true,
-            |_| {
-                attempts += 1;
-                Err(WriteFailure {
-                    queue_full: true,
-                    detail: "injected queue pressure".into(),
-                })
-            },
-        );
-        assert!(result.is_err());
-        assert_eq!(attempts, 1);
-        assert_eq!(retry_until, original_deadline);
+        assert_eq!(attempted, [1, 1, 2]);
+        assert_eq!(fixture.clock.now(), started + BACKPRESSURE_LIMIT);
     }
 
     #[test]
     fn expiry_during_queue_pressure_prevents_retry() {
-        let mut retry_until = None;
         let frame = CanFrame {
             id: 1,
             data: [0; 8],
         };
-        let expires = Instant::now() + Duration::from_millis(1);
-        let mut attempts = 0;
-        let result = write_with_backpressure(
-            frame,
-            expires,
-            &mut retry_until,
-            |_| true,
-            |_| {
-                attempts += 1;
-                thread::sleep(Duration::from_millis(2));
-                Err(WriteFailure {
-                    queue_full: true,
-                    detail: "injected queue pressure".into(),
-                })
-            },
-        );
-        assert!(result.is_err());
-        assert_eq!(attempts, 1);
+        let validity = BACKPRESSURE_POLL / 2;
+        for write_time in [Duration::ZERO, BACKPRESSURE_POLL] {
+            let clock = TestClock::new();
+            let started = clock.now();
+            let mut attempts = 0;
+            let result = write_with_backpressure(
+                frame,
+                started + validity,
+                &mut None,
+                || clock.now(),
+                |delay| clock.advance(delay),
+                |_| true,
+                |_| {
+                    attempts += 1;
+                    clock.advance(write_time);
+                    Err(queue_full())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(attempts, 1);
+            assert_eq!(clock.now(), started + validity.max(write_time));
+        }
     }
 
     #[test]
     fn periodic_expiry_after_partial_transmission_is_an_error() {
-        let (spec, control, batch) = periodic_fixture(Duration::from_millis(5));
-        let result = transmit_periodic_batch(&spec, &control, &batch, |_| {
-            thread::sleep(Duration::from_millis(10));
+        let fixture = PeriodicFixture::new(Duration::from_millis(5));
+        let mut written = Vec::new();
+        let result = fixture.transmit(|frame| {
+            written.push(frame.id);
+            fixture.clock.advance(Duration::from_millis(10));
             Ok(())
         });
         assert!(result.unwrap_err().contains("partial transmission"));
+        assert_eq!(written, [1]);
     }
 
     #[test]
     fn safety_preempts_due_periodic_targets_and_shared_bus_groups_keep_separate_slots() {
-        let (spec, first, _) = periodic_fixture(Duration::from_secs(1));
+        let PeriodicFixture {
+            spec,
+            control: first,
+            ..
+        } = PeriodicFixture::new(Duration::from_secs(1));
         let second = PeriodicControl::new(
             crate::domain::GroupName::from("other"),
             spec.name,
@@ -1043,13 +1127,18 @@ mod tests {
             panic!("the due periodic group should be selected before queued control traffic");
         };
         let mut written = Vec::new();
-        assert!(
-            transmit_periodic_batch(&spec, &control, &batch, |frame| {
+        let result = transmit_periodic_batch(
+            &spec,
+            &control,
+            &batch,
+            Instant::now,
+            thread::sleep,
+            |frame| {
                 written.push(frame.id);
                 Ok(())
-            })
-            .unwrap()
+            },
         );
+        assert_eq!(result, Ok(true));
         assert_eq!(written, [2]);
     }
 
@@ -1193,7 +1282,7 @@ mod tests {
     #[test]
     fn a_late_control_batch_reports_how_long_its_writes_took() {
         let transmit = |frame_count: u32, write_time: Duration| {
-            let now = std::cell::Cell::new(Instant::now());
+            let now = Cell::new(Instant::now());
             let batch = ControlBatch {
                 generation: BusGeneration::INITIAL,
                 frames: (1..=frame_count)
@@ -1243,15 +1332,18 @@ mod tests {
         .unwrap();
         let spec = BusSpec::try_from(&config).unwrap();
 
+        let now = Instant::now();
         assert!(!control_batch_can_finish(
             &spec,
             25,
-            Instant::now() + Duration::from_millis(100)
+            now + Duration::from_millis(100),
+            now,
         ));
         assert!(control_batch_can_finish(
             &spec,
             25,
-            Instant::now() + Duration::from_secs(1)
+            now + Duration::from_secs(1),
+            now,
         ));
     }
 }

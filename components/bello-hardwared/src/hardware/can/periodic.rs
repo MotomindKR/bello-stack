@@ -80,7 +80,17 @@ impl PeriodicControl {
     }
 
     pub(crate) fn publish(&self, frames: Vec<CanFrame>, expires_at: Instant, generation: u64) {
-        let started = Instant::now();
+        self.publish_with_clock(frames, expires_at, generation, Instant::now);
+    }
+
+    pub(super) fn publish_with_clock(
+        &self,
+        frames: Vec<CanFrame>,
+        expires_at: Instant,
+        generation: u64,
+        clock: impl Fn() -> Instant,
+    ) {
+        let started = clock();
         let mut slot = self.slot.lock();
         let Some((bus_generation, _)) = self
             .access
@@ -106,7 +116,7 @@ impl PeriodicControl {
             permitted,
         }));
         if slot.next_tick.is_none() {
-            let now = Instant::now();
+            let now = clock();
             slot.next_tick = Some(now);
             slot.last_sent = Some(now);
         }
