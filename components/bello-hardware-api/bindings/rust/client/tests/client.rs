@@ -118,6 +118,7 @@ impl FakeHardware {
 impl HardwareService for FakeHardware {
     type WatchTelemetryStream = ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = ResponseStream<StreamCommandsResponse>;
+    type WatchFramesStream = ResponseStream<camera::WatchFramesResponse>;
 
     async fn list_hardware(
         &self,
@@ -299,6 +300,20 @@ impl HardwareService for FakeHardware {
         &self,
         _: Request<GetStateFrameRequest>,
     ) -> Result<Response<GetStateFrameResponse>, Status> {
+        Err(Status::unimplemented("not used by this fake"))
+    }
+
+    async fn get_cameras(
+        &self,
+        _: Request<camera::GetCamerasRequest>,
+    ) -> Result<Response<camera::GetCamerasResponse>, Status> {
+        Err(Status::unimplemented("not used by this fake"))
+    }
+
+    async fn watch_frames(
+        &self,
+        _: Request<camera::WatchFramesRequest>,
+    ) -> Result<Response<Self::WatchFramesStream>, Status> {
         Err(Status::unimplemented("not used by this fake"))
     }
 

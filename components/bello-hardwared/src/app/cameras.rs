@@ -4,17 +4,14 @@ mod frames;
 #[cfg(all(unix, feature = "cameras"))]
 mod media;
 
-use bello_hardware_api::camera::{
-    GetCamerasRequest, GetCamerasResponse, WatchFramesRequest,
-    camera_source_service_server::CameraSourceService, config::Source,
-};
+use bello_hardware_api::camera::{GetCamerasResponse, WatchFramesRequest, config::Source};
 use frames::Frames;
 use std::collections::BTreeMap;
 use tokio::sync::watch;
 use tonic::{Request, Response, Status};
 
-#[derive(Clone, Default)]
-pub(super) struct Cameras {
+#[derive(Default)]
+pub(crate) struct Cameras {
     by_name: BTreeMap<String, usize>,
     sources: Vec<watch::Receiver<Option<Frames>>>,
 }
@@ -32,14 +29,8 @@ impl Cameras {
         let _ = (source, shutdown);
         (Self::default(), tokio::task::JoinSet::new())
     }
-}
 
-#[tonic::async_trait]
-impl CameraSourceService for Cameras {
-    async fn get_cameras(
-        &self,
-        _: Request<GetCamerasRequest>,
-    ) -> Result<Response<GetCamerasResponse>, Status> {
+    pub(crate) fn catalog(&self) -> Result<GetCamerasResponse, Status> {
         let mut catalog = GetCamerasResponse::default();
         for source in &self.sources {
             if let Some(frames) = source.borrow().as_ref() {
@@ -50,14 +41,13 @@ impl CameraSourceService for Cameras {
             return Err(Status::unavailable("camera sources are offline"));
         }
         catalog.cameras.sort_by(|a, b| a.name.cmp(&b.name));
-        Ok(Response::new(catalog))
+        Ok(catalog)
     }
 
-    type WatchFramesStream = frames::FrameStream;
-    async fn watch_frames(
+    pub(crate) fn watch_frames(
         &self,
         request: Request<WatchFramesRequest>,
-    ) -> Result<Response<Self::WatchFramesStream>, Status> {
+    ) -> Result<Response<frames::FrameStream>, Status> {
         let id = self
             .by_name
             .get(&request.get_ref().name)

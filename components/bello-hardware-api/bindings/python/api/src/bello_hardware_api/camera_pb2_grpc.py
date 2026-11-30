@@ -4,7 +4,7 @@
 import grpc
 import warnings
 
-from . import camera_pb2 as camera__pb2
+from . import camera_pb2 as bello_dot_camera_dot_v1_dot_camera__pb2
 
 GRPC_GENERATED_VERSION = '1.84.1'
 GRPC_VERSION = grpc.__version__
@@ -19,130 +19,15 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in camera_pb2_grpc.py depends on'
+        + ' but the generated code in bello/camera/v1/camera_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
     )
 
 
-class CameraSourceServiceStub:
-    """Missing associated documentation comment in .proto file."""
-
-    def __init__(self, channel):
-        """Constructor.
-
-        Args:
-            channel: A grpc.Channel.
-        """
-        self.GetCameras = channel.unary_unary(
-                '/bello.camera.v1.CameraSourceService/GetCameras',
-                request_serializer=camera__pb2.GetCamerasRequest.SerializeToString,
-                response_deserializer=camera__pb2.GetCamerasResponse.FromString,
-                _registered_method=True)
-        self.WatchFrames = channel.unary_stream(
-                '/bello.camera.v1.CameraSourceService/WatchFrames',
-                request_serializer=camera__pb2.WatchFramesRequest.SerializeToString,
-                response_deserializer=camera__pb2.WatchFramesResponse.FromString,
-                _registered_method=True)
-
-
-class CameraSourceServiceServicer:
-    """Missing associated documentation comment in .proto file."""
-
-    def GetCameras(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def WatchFrames(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-
-def add_CameraSourceServiceServicer_to_server(servicer, server):
-    rpc_method_handlers = {
-            'GetCameras': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetCameras,
-                    request_deserializer=camera__pb2.GetCamerasRequest.FromString,
-                    response_serializer=camera__pb2.GetCamerasResponse.SerializeToString,
-            ),
-            'WatchFrames': grpc.unary_stream_rpc_method_handler(
-                    servicer.WatchFrames,
-                    request_deserializer=camera__pb2.WatchFramesRequest.FromString,
-                    response_serializer=camera__pb2.WatchFramesResponse.SerializeToString,
-            ),
-    }
-    generic_handler = grpc.method_handlers_generic_handler(
-            'bello.camera.v1.CameraSourceService', rpc_method_handlers)
-    server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('bello.camera.v1.CameraSourceService', rpc_method_handlers)
-
-
- # This class is part of an EXPERIMENTAL API.
-class CameraSourceService:
-    """Missing associated documentation comment in .proto file."""
-
-    @staticmethod
-    def GetCameras(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_unary(
-            request,
-            target,
-            '/bello.camera.v1.CameraSourceService/GetCameras',
-            camera__pb2.GetCamerasRequest.SerializeToString,
-            camera__pb2.GetCamerasResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-    @staticmethod
-    def WatchFrames(request,
-            target,
-            options=(),
-            channel_credentials=None,
-            call_credentials=None,
-            insecure=False,
-            compression=None,
-            wait_for_ready=None,
-            timeout=None,
-            metadata=None):
-        return grpc.experimental.unary_stream(
-            request,
-            target,
-            '/bello.camera.v1.CameraSourceService/WatchFrames',
-            camera__pb2.WatchFramesRequest.SerializeToString,
-            camera__pb2.WatchFramesResponse.FromString,
-            options,
-            channel_credentials,
-            insecure,
-            call_credentials,
-            compression,
-            wait_for_ready,
-            timeout,
-            metadata,
-            _registered_method=True)
-
-
 class WebRtcServiceStub:
-    """Dashboard signaling. Camera source publishers serve CameraSourceService.
+    """Dashboard WebRTC signaling.
     """
 
     def __init__(self, channel):
@@ -153,18 +38,18 @@ class WebRtcServiceStub:
         """
         self.CreateSession = channel.unary_unary(
                 '/bello.camera.v1.WebRtcService/CreateSession',
-                request_serializer=camera__pb2.CreateSessionRequest.SerializeToString,
-                response_deserializer=camera__pb2.CreateSessionResponse.FromString,
+                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionRequest.SerializeToString,
+                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionResponse.FromString,
                 _registered_method=True)
         self.CloseSession = channel.unary_unary(
                 '/bello.camera.v1.WebRtcService/CloseSession',
-                request_serializer=camera__pb2.CloseSessionRequest.SerializeToString,
-                response_deserializer=camera__pb2.CloseSessionResponse.FromString,
+                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionRequest.SerializeToString,
+                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionResponse.FromString,
                 _registered_method=True)
 
 
 class WebRtcServiceServicer:
-    """Dashboard signaling. Camera source publishers serve CameraSourceService.
+    """Dashboard WebRTC signaling.
     """
 
     def CreateSession(self, request, context):
@@ -184,13 +69,13 @@ def add_WebRtcServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'CreateSession': grpc.unary_unary_rpc_method_handler(
                     servicer.CreateSession,
-                    request_deserializer=camera__pb2.CreateSessionRequest.FromString,
-                    response_serializer=camera__pb2.CreateSessionResponse.SerializeToString,
+                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionRequest.FromString,
+                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionResponse.SerializeToString,
             ),
             'CloseSession': grpc.unary_unary_rpc_method_handler(
                     servicer.CloseSession,
-                    request_deserializer=camera__pb2.CloseSessionRequest.FromString,
-                    response_serializer=camera__pb2.CloseSessionResponse.SerializeToString,
+                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionRequest.FromString,
+                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -201,7 +86,7 @@ def add_WebRtcServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class WebRtcService:
-    """Dashboard signaling. Camera source publishers serve CameraSourceService.
+    """Dashboard WebRTC signaling.
     """
 
     @staticmethod
@@ -219,8 +104,8 @@ class WebRtcService:
             request,
             target,
             '/bello.camera.v1.WebRtcService/CreateSession',
-            camera__pb2.CreateSessionRequest.SerializeToString,
-            camera__pb2.CreateSessionResponse.FromString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionRequest.SerializeToString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.CreateSessionResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -246,8 +131,8 @@ class WebRtcService:
             request,
             target,
             '/bello.camera.v1.WebRtcService/CloseSession',
-            camera__pb2.CloseSessionRequest.SerializeToString,
-            camera__pb2.CloseSessionResponse.FromString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionRequest.SerializeToString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.CloseSessionResponse.FromString,
             options,
             channel_credentials,
             insecure,

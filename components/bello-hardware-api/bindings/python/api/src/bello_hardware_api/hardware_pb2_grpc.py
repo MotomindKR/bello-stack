@@ -4,7 +4,8 @@
 import grpc
 import warnings
 
-from . import hardware_pb2 as hardware__pb2
+from . import camera_pb2 as bello_dot_camera_dot_v1_dot_camera__pb2
+from . import hardware_pb2 as bello_dot_hardware_dot_v1_dot_hardware__pb2
 
 GRPC_GENERATED_VERSION = '1.84.1'
 GRPC_VERSION = grpc.__version__
@@ -19,7 +20,7 @@ except ImportError:
 if _version_not_supported:
     raise RuntimeError(
         f'The grpc package installed is at version {GRPC_VERSION},'
-        + ' but the generated code in hardware_pb2_grpc.py depends on'
+        + ' but the generated code in bello/hardware/v1/hardware_pb2_grpc.py depends on'
         + f' grpcio>={GRPC_GENERATED_VERSION}.'
         + f' Please upgrade your grpc module to grpcio>={GRPC_GENERATED_VERSION}'
         + f' or downgrade your generated code using grpcio-tools<={GRPC_VERSION}.'
@@ -27,7 +28,7 @@ if _version_not_supported:
 
 
 class HardwareServiceStub:
-    """Provides exclusive motor-group control and read-only hardware telemetry.
+    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
     """
 
     def __init__(self, channel):
@@ -38,68 +39,78 @@ class HardwareServiceStub:
         """
         self.ListHardware = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/ListHardware',
-                request_serializer=hardware__pb2.ListHardwareRequest.SerializeToString,
-                response_deserializer=hardware__pb2.ListHardwareResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareResponse.FromString,
                 _registered_method=True)
         self.WatchTelemetry = channel.unary_stream(
                 '/bello.hardware.v1.HardwareService/WatchTelemetry',
-                request_serializer=hardware__pb2.WatchTelemetryRequest.SerializeToString,
-                response_deserializer=hardware__pb2.WatchTelemetryResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryResponse.FromString,
                 _registered_method=True)
         self.GetStateFrame = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/GetStateFrame',
-                request_serializer=hardware__pb2.GetStateFrameRequest.SerializeToString,
-                response_deserializer=hardware__pb2.GetStateFrameResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameResponse.FromString,
+                _registered_method=True)
+        self.GetCameras = channel.unary_unary(
+                '/bello.hardware.v1.HardwareService/GetCameras',
+                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.SerializeToString,
+                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.FromString,
+                _registered_method=True)
+        self.WatchFrames = channel.unary_stream(
+                '/bello.hardware.v1.HardwareService/WatchFrames',
+                request_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.SerializeToString,
+                response_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.FromString,
                 _registered_method=True)
         self.AcquireLease = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/AcquireLease',
-                request_serializer=hardware__pb2.AcquireLeaseRequest.SerializeToString,
-                response_deserializer=hardware__pb2.AcquireLeaseResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseResponse.FromString,
                 _registered_method=True)
         self.RenewLease = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/RenewLease',
-                request_serializer=hardware__pb2.RenewLeaseRequest.SerializeToString,
-                response_deserializer=hardware__pb2.RenewLeaseResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseResponse.FromString,
                 _registered_method=True)
         self.ReleaseLease = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/ReleaseLease',
-                request_serializer=hardware__pb2.ReleaseLeaseRequest.SerializeToString,
-                response_deserializer=hardware__pb2.ReleaseLeaseResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseResponse.FromString,
                 _registered_method=True)
         self.EnableGroup = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/EnableGroup',
-                request_serializer=hardware__pb2.EnableGroupRequest.SerializeToString,
-                response_deserializer=hardware__pb2.EnableGroupResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupResponse.FromString,
                 _registered_method=True)
         self.StartControl = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/StartControl',
-                request_serializer=hardware__pb2.StartControlRequest.SerializeToString,
-                response_deserializer=hardware__pb2.StartControlResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
                 _registered_method=True)
         self.StopControl = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/StopControl',
-                request_serializer=hardware__pb2.StopControlRequest.SerializeToString,
-                response_deserializer=hardware__pb2.StopControlResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlResponse.FromString,
                 _registered_method=True)
         self.DisableGroup = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/DisableGroup',
-                request_serializer=hardware__pb2.DisableGroupRequest.SerializeToString,
-                response_deserializer=hardware__pb2.DisableGroupResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupResponse.FromString,
                 _registered_method=True)
         self.RecoverGroup = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/RecoverGroup',
-                request_serializer=hardware__pb2.RecoverGroupRequest.SerializeToString,
-                response_deserializer=hardware__pb2.RecoverGroupResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupResponse.FromString,
                 _registered_method=True)
         self.StreamCommands = channel.stream_stream(
                 '/bello.hardware.v1.HardwareService/StreamCommands',
-                request_serializer=hardware__pb2.StreamCommandsRequest.SerializeToString,
-                response_deserializer=hardware__pb2.StreamCommandsResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
                 _registered_method=True)
 
 
 class HardwareServiceServicer:
-    """Provides exclusive motor-group control and read-only hardware telemetry.
+    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
     """
 
     def ListHardware(self, request, context):
@@ -115,6 +126,18 @@ class HardwareServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def GetStateFrame(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def GetCameras(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def WatchFrames(self, request, context):
         """Missing associated documentation comment in .proto file."""
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
@@ -179,63 +202,73 @@ def add_HardwareServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'ListHardware': grpc.unary_unary_rpc_method_handler(
                     servicer.ListHardware,
-                    request_deserializer=hardware__pb2.ListHardwareRequest.FromString,
-                    response_serializer=hardware__pb2.ListHardwareResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareResponse.SerializeToString,
             ),
             'WatchTelemetry': grpc.unary_stream_rpc_method_handler(
                     servicer.WatchTelemetry,
-                    request_deserializer=hardware__pb2.WatchTelemetryRequest.FromString,
-                    response_serializer=hardware__pb2.WatchTelemetryResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryResponse.SerializeToString,
             ),
             'GetStateFrame': grpc.unary_unary_rpc_method_handler(
                     servicer.GetStateFrame,
-                    request_deserializer=hardware__pb2.GetStateFrameRequest.FromString,
-                    response_serializer=hardware__pb2.GetStateFrameResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameResponse.SerializeToString,
+            ),
+            'GetCameras': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetCameras,
+                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.FromString,
+                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.SerializeToString,
+            ),
+            'WatchFrames': grpc.unary_stream_rpc_method_handler(
+                    servicer.WatchFrames,
+                    request_deserializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.FromString,
+                    response_serializer=bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.SerializeToString,
             ),
             'AcquireLease': grpc.unary_unary_rpc_method_handler(
                     servicer.AcquireLease,
-                    request_deserializer=hardware__pb2.AcquireLeaseRequest.FromString,
-                    response_serializer=hardware__pb2.AcquireLeaseResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseResponse.SerializeToString,
             ),
             'RenewLease': grpc.unary_unary_rpc_method_handler(
                     servicer.RenewLease,
-                    request_deserializer=hardware__pb2.RenewLeaseRequest.FromString,
-                    response_serializer=hardware__pb2.RenewLeaseResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseResponse.SerializeToString,
             ),
             'ReleaseLease': grpc.unary_unary_rpc_method_handler(
                     servicer.ReleaseLease,
-                    request_deserializer=hardware__pb2.ReleaseLeaseRequest.FromString,
-                    response_serializer=hardware__pb2.ReleaseLeaseResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseResponse.SerializeToString,
             ),
             'EnableGroup': grpc.unary_unary_rpc_method_handler(
                     servicer.EnableGroup,
-                    request_deserializer=hardware__pb2.EnableGroupRequest.FromString,
-                    response_serializer=hardware__pb2.EnableGroupResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupResponse.SerializeToString,
             ),
             'StartControl': grpc.unary_unary_rpc_method_handler(
                     servicer.StartControl,
-                    request_deserializer=hardware__pb2.StartControlRequest.FromString,
-                    response_serializer=hardware__pb2.StartControlResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.SerializeToString,
             ),
             'StopControl': grpc.unary_unary_rpc_method_handler(
                     servicer.StopControl,
-                    request_deserializer=hardware__pb2.StopControlRequest.FromString,
-                    response_serializer=hardware__pb2.StopControlResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlResponse.SerializeToString,
             ),
             'DisableGroup': grpc.unary_unary_rpc_method_handler(
                     servicer.DisableGroup,
-                    request_deserializer=hardware__pb2.DisableGroupRequest.FromString,
-                    response_serializer=hardware__pb2.DisableGroupResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupResponse.SerializeToString,
             ),
             'RecoverGroup': grpc.unary_unary_rpc_method_handler(
                     servicer.RecoverGroup,
-                    request_deserializer=hardware__pb2.RecoverGroupRequest.FromString,
-                    response_serializer=hardware__pb2.RecoverGroupResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupResponse.SerializeToString,
             ),
             'StreamCommands': grpc.stream_stream_rpc_method_handler(
                     servicer.StreamCommands,
-                    request_deserializer=hardware__pb2.StreamCommandsRequest.FromString,
-                    response_serializer=hardware__pb2.StreamCommandsResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -246,7 +279,7 @@ def add_HardwareServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class HardwareService:
-    """Provides exclusive motor-group control and read-only hardware telemetry.
+    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
     """
 
     @staticmethod
@@ -264,8 +297,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/ListHardware',
-            hardware__pb2.ListHardwareRequest.SerializeToString,
-            hardware__pb2.ListHardwareResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.ListHardwareResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -291,8 +324,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/WatchTelemetry',
-            hardware__pb2.WatchTelemetryRequest.SerializeToString,
-            hardware__pb2.WatchTelemetryResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.WatchTelemetryResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -318,8 +351,62 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/GetStateFrame',
-            hardware__pb2.GetStateFrameRequest.SerializeToString,
-            hardware__pb2.GetStateFrameResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetStateFrameResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def GetCameras(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bello.hardware.v1.HardwareService/GetCameras',
+            bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasRequest.SerializeToString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.GetCamerasResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def WatchFrames(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_stream(
+            request,
+            target,
+            '/bello.hardware.v1.HardwareService/WatchFrames',
+            bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesRequest.SerializeToString,
+            bello_dot_camera_dot_v1_dot_camera__pb2.WatchFramesResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -345,8 +432,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/AcquireLease',
-            hardware__pb2.AcquireLeaseRequest.SerializeToString,
-            hardware__pb2.AcquireLeaseResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.AcquireLeaseResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -372,8 +459,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/RenewLease',
-            hardware__pb2.RenewLeaseRequest.SerializeToString,
-            hardware__pb2.RenewLeaseResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.RenewLeaseResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -399,8 +486,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/ReleaseLease',
-            hardware__pb2.ReleaseLeaseRequest.SerializeToString,
-            hardware__pb2.ReleaseLeaseResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.ReleaseLeaseResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -426,8 +513,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/EnableGroup',
-            hardware__pb2.EnableGroupRequest.SerializeToString,
-            hardware__pb2.EnableGroupResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.EnableGroupResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -453,8 +540,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/StartControl',
-            hardware__pb2.StartControlRequest.SerializeToString,
-            hardware__pb2.StartControlResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -480,8 +567,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/StopControl',
-            hardware__pb2.StopControlRequest.SerializeToString,
-            hardware__pb2.StopControlResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -507,8 +594,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/DisableGroup',
-            hardware__pb2.DisableGroupRequest.SerializeToString,
-            hardware__pb2.DisableGroupResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.DisableGroupResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -534,8 +621,8 @@ class HardwareService:
             request,
             target,
             '/bello.hardware.v1.HardwareService/RecoverGroup',
-            hardware__pb2.RecoverGroupRequest.SerializeToString,
-            hardware__pb2.RecoverGroupResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.RecoverGroupResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -561,8 +648,8 @@ class HardwareService:
             request_iterator,
             target,
             '/bello.hardware.v1.HardwareService/StreamCommands',
-            hardware__pb2.StreamCommandsRequest.SerializeToString,
-            hardware__pb2.StreamCommandsResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -585,13 +672,13 @@ class HandServiceStub:
         """
         self.GetHandState = channel.unary_unary(
                 '/bello.hardware.v1.HandService/GetHandState',
-                request_serializer=hardware__pb2.GetHandStateRequest.SerializeToString,
-                response_deserializer=hardware__pb2.GetHandStateResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.FromString,
                 _registered_method=True)
         self.SetHandPositions = channel.unary_unary(
                 '/bello.hardware.v1.HandService/SetHandPositions',
-                request_serializer=hardware__pb2.SetHandPositionsRequest.SerializeToString,
-                response_deserializer=hardware__pb2.SetHandPositionsResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.FromString,
                 _registered_method=True)
 
 
@@ -615,13 +702,13 @@ def add_HandServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'GetHandState': grpc.unary_unary_rpc_method_handler(
                     servicer.GetHandState,
-                    request_deserializer=hardware__pb2.GetHandStateRequest.FromString,
-                    response_serializer=hardware__pb2.GetHandStateResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.SerializeToString,
             ),
             'SetHandPositions': grpc.unary_unary_rpc_method_handler(
                     servicer.SetHandPositions,
-                    request_deserializer=hardware__pb2.SetHandPositionsRequest.FromString,
-                    response_serializer=hardware__pb2.SetHandPositionsResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -649,8 +736,8 @@ class HandService:
             request,
             target,
             '/bello.hardware.v1.HandService/GetHandState',
-            hardware__pb2.GetHandStateRequest.SerializeToString,
-            hardware__pb2.GetHandStateResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -676,8 +763,8 @@ class HandService:
             request,
             target,
             '/bello.hardware.v1.HandService/SetHandPositions',
-            hardware__pb2.SetHandPositionsRequest.SerializeToString,
-            hardware__pb2.SetHandPositionsResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -701,23 +788,23 @@ class MotorConfigurationServiceStub:
         """
         self.PrepareMotorConfiguration = channel.unary_unary(
                 '/bello.hardware.v1.MotorConfigurationService/PrepareMotorConfiguration',
-                request_serializer=hardware__pb2.PrepareMotorConfigurationRequest.SerializeToString,
-                response_deserializer=hardware__pb2.PrepareMotorConfigurationResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationResponse.FromString,
                 _registered_method=True)
         self.CommitMotorConfiguration = channel.unary_unary(
                 '/bello.hardware.v1.MotorConfigurationService/CommitMotorConfiguration',
-                request_serializer=hardware__pb2.CommitMotorConfigurationRequest.SerializeToString,
-                response_deserializer=hardware__pb2.CommitMotorConfigurationResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationResponse.FromString,
                 _registered_method=True)
         self.GetMotorConfiguration = channel.unary_unary(
                 '/bello.hardware.v1.MotorConfigurationService/GetMotorConfiguration',
-                request_serializer=hardware__pb2.GetMotorConfigurationRequest.SerializeToString,
-                response_deserializer=hardware__pb2.GetMotorConfigurationResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationResponse.FromString,
                 _registered_method=True)
         self.CancelMotorConfiguration = channel.unary_unary(
                 '/bello.hardware.v1.MotorConfigurationService/CancelMotorConfiguration',
-                request_serializer=hardware__pb2.CancelMotorConfigurationRequest.SerializeToString,
-                response_deserializer=hardware__pb2.CancelMotorConfigurationResponse.FromString,
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationResponse.FromString,
                 _registered_method=True)
 
 
@@ -754,23 +841,23 @@ def add_MotorConfigurationServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'PrepareMotorConfiguration': grpc.unary_unary_rpc_method_handler(
                     servicer.PrepareMotorConfiguration,
-                    request_deserializer=hardware__pb2.PrepareMotorConfigurationRequest.FromString,
-                    response_serializer=hardware__pb2.PrepareMotorConfigurationResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationResponse.SerializeToString,
             ),
             'CommitMotorConfiguration': grpc.unary_unary_rpc_method_handler(
                     servicer.CommitMotorConfiguration,
-                    request_deserializer=hardware__pb2.CommitMotorConfigurationRequest.FromString,
-                    response_serializer=hardware__pb2.CommitMotorConfigurationResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationResponse.SerializeToString,
             ),
             'GetMotorConfiguration': grpc.unary_unary_rpc_method_handler(
                     servicer.GetMotorConfiguration,
-                    request_deserializer=hardware__pb2.GetMotorConfigurationRequest.FromString,
-                    response_serializer=hardware__pb2.GetMotorConfigurationResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationResponse.SerializeToString,
             ),
             'CancelMotorConfiguration': grpc.unary_unary_rpc_method_handler(
                     servicer.CancelMotorConfiguration,
-                    request_deserializer=hardware__pb2.CancelMotorConfigurationRequest.FromString,
-                    response_serializer=hardware__pb2.CancelMotorConfigurationResponse.SerializeToString,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -799,8 +886,8 @@ class MotorConfigurationService:
             request,
             target,
             '/bello.hardware.v1.MotorConfigurationService/PrepareMotorConfiguration',
-            hardware__pb2.PrepareMotorConfigurationRequest.SerializeToString,
-            hardware__pb2.PrepareMotorConfigurationResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.PrepareMotorConfigurationResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -826,8 +913,8 @@ class MotorConfigurationService:
             request,
             target,
             '/bello.hardware.v1.MotorConfigurationService/CommitMotorConfiguration',
-            hardware__pb2.CommitMotorConfigurationRequest.SerializeToString,
-            hardware__pb2.CommitMotorConfigurationResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.CommitMotorConfigurationResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -853,8 +940,8 @@ class MotorConfigurationService:
             request,
             target,
             '/bello.hardware.v1.MotorConfigurationService/GetMotorConfiguration',
-            hardware__pb2.GetMotorConfigurationRequest.SerializeToString,
-            hardware__pb2.GetMotorConfigurationResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.GetMotorConfigurationResponse.FromString,
             options,
             channel_credentials,
             insecure,
@@ -880,8 +967,8 @@ class MotorConfigurationService:
             request,
             target,
             '/bello.hardware.v1.MotorConfigurationService/CancelMotorConfiguration',
-            hardware__pb2.CancelMotorConfigurationRequest.SerializeToString,
-            hardware__pb2.CancelMotorConfigurationResponse.FromString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.CancelMotorConfigurationResponse.FromString,
             options,
             channel_credentials,
             insecure,

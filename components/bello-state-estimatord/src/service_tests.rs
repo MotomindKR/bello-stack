@@ -18,6 +18,8 @@ impl HardwareService for Hardware {
         Pin<Box<dyn Stream<Item = Result<api::WatchTelemetryResponse, Status>> + Send>>;
     type StreamCommandsStream =
         Pin<Box<dyn Stream<Item = Result<api::StreamCommandsResponse, Status>> + Send>>;
+    type WatchFramesStream =
+        Pin<Box<dyn Stream<Item = Result<api::camera::WatchFramesResponse, Status>> + Send>>;
 
     async fn list_hardware(
         &self,
@@ -80,6 +82,18 @@ impl HardwareService for Hardware {
         &self,
         _: Request<api::GetStateFrameRequest>,
     ) -> Result<Response<api::GetStateFrameResponse>, Status> {
+        unreachable!()
+    }
+    async fn get_cameras(
+        &self,
+        _: Request<api::camera::GetCamerasRequest>,
+    ) -> Result<Response<api::camera::GetCamerasResponse>, Status> {
+        unreachable!()
+    }
+    async fn watch_frames(
+        &self,
+        _: Request<api::camera::WatchFramesRequest>,
+    ) -> Result<Response<Self::WatchFramesStream>, Status> {
         unreachable!()
     }
     async fn acquire_lease(

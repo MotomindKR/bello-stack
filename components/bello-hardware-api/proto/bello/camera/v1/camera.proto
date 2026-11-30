@@ -44,10 +44,6 @@ message Frame {
 message WatchFramesResponse {
   Frame frame = 1;
 }
-service CameraSourceService {
-  rpc GetCameras(GetCamerasRequest) returns (GetCamerasResponse);
-  rpc WatchFrames(WatchFramesRequest) returns (stream WatchFramesResponse);
-}
 message CreateSessionRequest {
   string sdp = 1;
 }
@@ -59,7 +55,7 @@ message CloseSessionRequest {
   string session = 1;
 }
 message CloseSessionResponse {}
-// Dashboard signaling. Camera source publishers serve CameraSourceService.
+// Dashboard WebRTC signaling.
 service WebRtcService {
   rpc CreateSession(CreateSessionRequest) returns (CreateSessionResponse);
   rpc CloseSession(CloseSessionRequest) returns (CloseSessionResponse);

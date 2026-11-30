@@ -28,7 +28,9 @@ with grpc.insecure_channel("127.0.0.1:50051") as channel:
 
 ## Cameras
 
-Call `bello.camera.v1.CameraSourceService` on the hardware gRPC endpoint. `GetCameras` lists configured streams and their encoded dimensions. With no cameras configured it returns an empty list. `WatchFrames` returns JPEGs with source sequence numbers and monotonic capture and receive timestamps. Simulated frames also include simulation time. Set `latest_only` for a preview. Ordered subscriptions end with `RESOURCE_EXHAUSTED` when the reader falls behind.
+Use the same `HardwareService` client for inventory, camera discovery, and frame subscriptions. When upgrading from `CameraSourceService`, regenerate your bindings and call `GetCameras` and `WatchFrames` on the hardware stub. The camera request and response types still live in `bello.camera.v1`.
+
+`GetCameras` lists online streams and their encoded dimensions. With no cameras configured it returns an empty list. `WatchFrames` returns JPEGs with source sequence numbers and monotonic capture and receive timestamps. Simulated frames also include simulation time. Set `latest_only` for a preview. Ordered subscriptions end with `RESOURCE_EXHAUSTED` when the reader falls behind.
 
 On the camera host, GStreamer can read the same JPEGs with `unixfdsrc` using the socket in `GetCameras.local_sources`. After capture restarts, call `GetCameras` again and open a new subscription or socket. Discovery lists online sources. It returns `UNAVAILABLE` while all configured sources are offline. Subscribing to a disconnected camera returns `UNAVAILABLE`. Other capture sources and motor control continue during reconnection.
 

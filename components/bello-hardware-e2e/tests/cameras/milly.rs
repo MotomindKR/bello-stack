@@ -1,6 +1,6 @@
 use crate::support::{process::ManagedProcess, sim};
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::camera::{self, camera_source_service_client::CameraSourceServiceClient};
+use bello_hardware_api::{camera, hardware_service_client::HardwareServiceClient};
 use serde_yaml::Value;
 use std::{
     fs,
@@ -82,7 +82,7 @@ async fn rendered_stereo_frame() -> Result<()> {
             simulator.ensure_running()?;
             daemon.ensure_running()?;
             if let Ok(channel) = camera::connect(&grpc).await {
-                let mut client = CameraSourceServiceClient::new(channel)
+                let mut client = HardwareServiceClient::new(channel)
                     .max_decoding_message_size(camera::MAX_FRAME_MESSAGE_BYTES);
                 match client.get_cameras(camera::GetCamerasRequest {}).await {
                     Ok(reply) => return anyhow::Ok((client, reply.into_inner())),
