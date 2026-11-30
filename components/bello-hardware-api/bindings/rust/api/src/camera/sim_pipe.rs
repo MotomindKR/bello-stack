@@ -8,6 +8,33 @@ use std::path::Path;
 
 const CAPS: &str = "application/x-bello-camera-frame-v1";
 
+/// Construct a camera buffer for a GStreamer unixfdsink.
+pub fn unixfd_buffer(bytes: impl AsRef<[u8]> + Send + 'static) -> Result<gst::Buffer> {
+    #[cfg(target_os = "macos")]
+    {
+        // GStreamer's shm_open fallback names allocations with a non-atomic counter.
+        // Pass FD-backed memory so concurrent sinks never invoke that fallback themselves.
+        static ALLOCATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let bytes = bytes.as_ref();
+        let allocator =
+            gst::Allocator::find(Some("shm")).context("missing GStreamer shm allocator")?;
+        let mut memory = {
+            let _guard = ALLOCATION.lock().unwrap();
+            allocator.alloc(bytes.len(), None)?
+        };
+        memory
+            .get_mut()
+            .unwrap()
+            .map_writable()?
+            .copy_from_slice(bytes);
+        Ok(memory.into())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Ok(gst::Buffer::from_slice(bytes))
+    }
+}
+
 #[derive(Clone, PartialEq, Message)]
 pub struct Catalog {
     #[prost(message, repeated, tag = "1")]
@@ -95,7 +122,7 @@ impl Output {
             "sim frame too large"
         );
         self.input
-            .push_buffer(gst::Buffer::from_mut_slice(frame.encode_to_vec()))?;
+            .push_buffer(unixfd_buffer(frame.encode_to_vec())?)?;
         Ok(())
     }
 }

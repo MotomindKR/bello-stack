@@ -117,7 +117,7 @@ impl Publisher {
             .current_running_time()
             .unwrap_or_default()
             .saturating_sub(gst::ClockTime::from_nseconds(capture_age));
-        let mut buffer = gst::Buffer::from_slice(Jpeg(frame));
+        let mut buffer = proto::camera::sim_pipe::unixfd_buffer(Jpeg(frame))?;
         buffer.get_mut().unwrap().set_pts(pts);
         stream.input.push_buffer(buffer)?;
         Ok(())
