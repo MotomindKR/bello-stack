@@ -36,7 +36,7 @@ async fn mixed_bus_accepts_only_polled_hand_replies_and_survives_hand_loss() -> 
     let directory = tempfile::tempdir()?;
     let hardware = directory.path().join("hardwared.yaml");
     let motors = directory.path().join("emulator.yaml");
-    let address = available_loopback_address()?;
+    let address = support::config::loopback(22330);
     support::config::write_hardwared_with_control_rate(&hardware, &host, address, 100.0)?;
     writeln!(
         OpenOptions::new().append(true).open(&hardware)?,

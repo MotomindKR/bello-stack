@@ -1,4 +1,5 @@
 use super::*;
+use crate::support::process::ManagedProcess;
 use bello_hardware_api::GetStateFrameResponse;
 use bello_hardware_client::{
     Error, Maintenance, MotorConfigurationKind as Kind, MotorConfigurationPhase as Phase,
@@ -51,11 +52,11 @@ async fn wait_for_versions(client: &HardwareClient, target: &str) -> Result<()> 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
-    let [ports] = sim::available_ports()?;
+    let ports = sim::ports(sim::bus(22061, 22062));
     let directory = tempfile::tempdir()?;
     let deployment = directory.path().join("hardwared.yaml");
     let emulator_config = directory.path().join("emulator.yaml");
-    let grpc = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+    let grpc = support::config::loopback(22060);
     support::config::write_hardwared_with_grpc(
         &deployment,
         &format!("{{ type: sim, {ports} }}"),
@@ -167,9 +168,10 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lost_readback_faults_the_group_until_the_operator_recovers_it() -> Result<()> {
-    let [host, peer] = sim::available_ports()?;
-    let host_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {host} }}"))?.open_simulator()?;
-    let peer_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {peer} }}"))?.open_daemon()?;
+    let host = sim::bus(22071, 22072);
+    let peer = sim::bus(22073, 22074);
+    let host_socket = host.open_simulator()?;
+    let peer_socket = peer.open_daemon()?;
     host_socket.set_nonblocking(true)?;
     peer_socket.set_nonblocking(true)?;
     let (reconnect, reconnected) = tokio::sync::watch::channel(false);
@@ -190,7 +192,7 @@ async fn lost_readback_faults_the_group_until_the_operator_recovers_it() -> Resu
     });
 
     let (_directory, endpoint, mut daemon, mut emulator) =
-        spawn_pair_with_transports(&host, &peer)?;
+        spawn_pair_with_config(22070, host, peer, |_| Ok(()))?;
     let deadline = Duration::from_secs(8);
     let client =
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
@@ -220,9 +222,10 @@ async fn lost_readback_faults_the_group_until_the_operator_recovers_it() -> Resu
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verified_flash_preserves_its_result_when_a_milly_peer_stops_reporting() -> Result<()> {
-    let [host, peer] = sim::available_ports()?;
-    let host_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {host} }}"))?.open_simulator()?;
-    let peer_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {peer} }}"))?.open_daemon()?;
+    let host = sim::bus(22081, 22082);
+    let peer = sim::bus(22083, 22084);
+    let host_socket = host.open_simulator()?;
+    let peer_socket = peer.open_daemon()?;
     host_socket.set_nonblocking(true)?;
     peer_socket.set_nonblocking(true)?;
     let bridge = tokio::spawn(async move {
@@ -245,7 +248,7 @@ async fn verified_flash_preserves_its_result_when_a_milly_peer_stops_reporting()
     let directory = tempfile::tempdir()?;
     let deployment = directory.path().join("hardwared.yaml");
     let simulator = directory.path().join("emulator.yaml");
-    let grpc = TcpListener::bind(("127.0.0.1", 0))?.local_addr()?;
+    let grpc = support::config::loopback(22080);
     let description = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../descriptions/milly/hardware.yaml"
@@ -253,13 +256,17 @@ async fn verified_flash_preserves_its_result_when_a_milly_peer_stops_reporting()
     fs::write(
         &deployment,
         format!(
-            "description: {description}\ngrpc:\n  listen: [{{type: tcp, address: '{grpc}'}}]\nbus_transports:\n  can0: {{type: sim, {host}}}\nenabled_groups: [arm]\n"
+            "description: {description}\ngrpc:\n  listen: [{{type: tcp, address: '{grpc}'}}]\nbus_transports:\n  can0: {{type: sim, {}}}\nenabled_groups: [arm]\n",
+            sim::ports(host)
         ),
     )?;
     let actuators = include_str!("../../../motor-emulator/config/milly-vcan.yaml");
     fs::write(
         &simulator,
-        actuators.replace("interface: vcan0", &format!("interface: {{ {peer} }}")),
+        actuators.replace(
+            "interface: vcan0",
+            &format!("interface: {{ {} }}", sim::ports(peer)),
+        ),
     )?;
     let mut daemon = ManagedProcess::spawn(
         "hardwared",

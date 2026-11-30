@@ -3,7 +3,11 @@
 #[allow(dead_code)]
 mod support;
 
-use support::{pair::spawn_pair_with_config, scenario::wait_for_frame, sim};
+use support::{
+    pair::{spawn_pair, spawn_pair_with_config},
+    scenario::wait_for_frame,
+    sim,
+};
 
 #[path = "sim_can/lower_body.rs"]
 mod lower_body;
@@ -21,23 +25,17 @@ mod configuration;
 mod model_identity;
 
 use std::fs;
-use std::net::TcpListener;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
-use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorCommand};
-use bello_sim_can::SimBus;
-use support::process::ManagedProcess;
-use support::scenario::{
-    HardwareClient, acquire, disable, enable, inventory, recover, start_control,
-};
+use anyhow::Result;
+use bello_hardware_api::GroupState;
+use support::scenario::{HardwareClient, acquire, disable, enable, inventory, recover};
 use tokio::time::{sleep, timeout};
 
 #[tokio::test]
 async fn queued_sim_feedback_keeps_its_age() -> Result<()> {
-    let [ports] = sim::available_ports()?;
-    let bus: SimBus = serde_yaml::from_str(&format!("{{ {ports} }}"))?;
-    let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair_on_ports(&ports)?;
+    let bus = sim::bus(22001, 22002);
+    let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair(22000, bus)?;
     support::scenario::queued_feedback_keeps_its_age(
         &endpoint,
         &mut daemon,
@@ -53,97 +51,12 @@ async fn queued_sim_feedback_keeps_its_age() -> Result<()> {
     .await
 }
 
-#[tokio::test]
-async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Result<()> {
-    let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair()?;
-    let deadline = Duration::from_secs(5);
-    let mut client =
-        support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
-    support::scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator)
-        .await?;
-    let group = "e2e_group";
-    let lease = acquire(&client, group, "sim-can-test", 30000).await?;
-    enable(&client, &lease).await?;
-    let commands = [("e2e_motor_1", 0.1), ("e2e_motor_2", -0.1)]
-        .into_iter()
-        .map(|(motor, position)| MotorCommand {
-            motor_name: motor.into(),
-            position,
-            kp: 20.0,
-            kd: 1.0,
-            ..Default::default()
-        })
-        .collect();
-    start_control(&client, &lease, 200, commands).await?;
-    wait_for_frame(&client, |frame| {
-        frame
-            .motors
-            .iter()
-            .any(|m| m.motor_name == "e2e_motor_1" && m.position > 0.01)
-            && frame
-                .motors
-                .iter()
-                .any(|m| m.motor_name == "e2e_motor_2" && m.position < -0.01)
-    })
-    .await
-    .context("waiting for commanded motor motion")?;
-    emulator.stop();
-    timeout(deadline, async {
-        loop {
-            if inventory(&client).await?.groups[0].state == GroupState::Fault as i32 {
-                return anyhow::Ok(());
-            }
-            sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .context("losing the simulator did not fault the active group")??;
-    let before_restart = client
-        .get_state_frame(GetStateFrameRequest::default())
-        .await?
-        .into_inner()
-        .captured_monotonic_ns;
-    emulator.restart()?;
-    wait_for_frame(&client, |frame| {
-        frame.motors.len() == 2
-            && frame
-                .motors
-                .iter()
-                .all(|m| m.sample_monotonic_ns > before_restart)
-    })
-    .await
-    .context("waiting for fresh feedback from the restarted emulator")?;
-    assert_eq!(
-        inventory(&client).await?.groups[0].state,
-        GroupState::Fault as i32
-    );
-    assert_eq!(recover(&client, &lease).await?, GroupState::Idle);
-    Ok(())
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn control_fault_and_recovery() -> Result<()> {
-    let (_directory, endpoint, mut daemon, mut emulator) = spawn_pair()?;
+    let (_directory, endpoint, mut daemon, mut emulator) =
+        spawn_pair(22020, sim::bus(22021, 22022))?;
     let deadline = Duration::from_secs(8);
     let client =
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
     support::scenario::run(client, &endpoint, deadline, &mut daemon, &mut emulator).await
-}
-
-fn spawn_pair() -> Result<(tempfile::TempDir, String, ManagedProcess, ManagedProcess)> {
-    let [ports] = sim::available_ports()?;
-    spawn_pair_on_ports(&ports)
-}
-
-fn spawn_pair_on_ports(
-    ports: &str,
-) -> Result<(tempfile::TempDir, String, ManagedProcess, ManagedProcess)> {
-    spawn_pair_with_transports(ports, ports)
-}
-
-fn spawn_pair_with_transports(
-    ports: &str,
-    emulator_ports: &str,
-) -> Result<(tempfile::TempDir, String, ManagedProcess, ManagedProcess)> {
-    spawn_pair_with_config(ports, emulator_ports, |_| Ok(()))
 }

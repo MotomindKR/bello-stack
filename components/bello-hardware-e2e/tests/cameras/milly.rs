@@ -1,4 +1,4 @@
-use crate::support::{process::ManagedProcess, sim};
+use crate::support::{config, process::ManagedProcess, sim};
 use anyhow::{Context, Result, ensure};
 use bello_hardware_api::CameraLayout;
 use bello_hardware_client::{Error, FrameMode, Robot};
@@ -32,7 +32,7 @@ fn isolated_profiles(scratch: &Path, grpc: &Path) -> Result<(PathBuf, PathBuf)> 
     );
     deployment["description"] = serde_yaml::to_value(description)?;
     runtime["model"] = serde_yaml::to_value(model)?;
-    runtime["pose"]["listen"] = "127.0.0.1:0".into();
+    runtime["pose"]["listen"] = config::loopback(22200).to_string().into();
     let mut listener = Value::Mapping(Default::default());
     listener["type"] = "unix".into();
     listener["path"] = serde_yaml::to_value(grpc)?;
@@ -41,16 +41,14 @@ fn isolated_profiles(scratch: &Path, grpc: &Path) -> Result<(PathBuf, PathBuf)> 
     let buses = deployment["bus_transports"]
         .as_mapping_mut()
         .context("Milly CAN buses")?;
-    let ports = sim::available_ports::<2>()?;
+    let ports = [sim::bus(22201, 22202), sim::bus(22203, 22204)];
     ensure!(
         buses.len() == ports.len(),
         "expected two simulated Milly buses"
     );
     for (bus, ports) in buses.values_mut().zip(ports) {
-        let allocated: Value = serde_yaml::from_str(&format!("{{ {ports} }}"))?;
-        for key in ["daemon_port", "simulator_port"] {
-            bus[key] = allocated[key].clone();
-        }
+        bus["daemon_port"] = ports.daemon_port.into();
+        bus["simulator_port"] = ports.simulator_port.into();
     }
     let runtime_path = scratch.join("runtime.yaml");
     let deployment_path = scratch.join("deployment.yaml");

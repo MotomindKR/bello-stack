@@ -7,9 +7,10 @@ use robstride_protocol::{Request, feedback_motor_id, firmware_version_reply, par
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn whole_group_waits_for_matching_motor_models_after_an_unplug() -> Result<()> {
-    let [host, peer] = sim::available_ports()?;
-    let host_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {host} }}"))?.open_simulator()?;
-    let peer_socket = serde_yaml::from_str::<SimBus>(&format!("{{ {peer} }}"))?.open_daemon()?;
+    let host = sim::bus(22091, 22092);
+    let peer = sim::bus(22093, 22094);
+    let host_socket = host.open_simulator()?;
+    let peer_socket = peer.open_daemon()?;
     host_socket.set_nonblocking(true)?;
     peer_socket.set_nonblocking(true)?;
     let unplugged = 255;
@@ -46,7 +47,7 @@ async fn whole_group_waits_for_matching_motor_models_after_an_unplug() -> Result
     });
 
     let (_directory, endpoint, mut daemon, mut emulator) =
-        spawn_pair_with_transports(&host, &peer)?;
+        spawn_pair_with_config(22090, host, peer, |_| Ok(()))?;
     let client = support::scenario::connect(
         &endpoint,
         Duration::from_secs(5),

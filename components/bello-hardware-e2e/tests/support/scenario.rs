@@ -1,12 +1,15 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
+#[cfg(unix)]
+use bello_hardware_api::WatchTelemetryRequest;
 use bello_hardware_api::{
     self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GetStateFrameResponse,
-    GroupCause, GroupState, MotorCommand, WatchTelemetryRequest,
-    hardware_service_client::HardwareServiceClient, watch_telemetry_response::Payload,
+    GroupCause, GroupState, MotorCommand, hardware_service_client::HardwareServiceClient,
+    watch_telemetry_response::Payload,
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
+#[cfg(unix)]
 use robstride_protocol::{Feedback, Frame, MotorParams, feedback_frame};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -85,6 +88,7 @@ pub async fn wait_for_hand(
     .with_context(|| format!("waiting for {name} hand samples with stale={stale}"))
 }
 
+#[cfg(unix)]
 pub async fn queued_feedback_keeps_its_age(
     endpoint: &str,
     daemon: &mut ManagedProcess,
@@ -162,6 +166,7 @@ pub async fn queued_feedback_keeps_its_age(
     .context("waiting for queued samples and the stale-feedback watchdog")?
 }
 
+#[cfg(unix)]
 pub async fn run(
     mut client: HardwareClient,
     endpoint: &str,

@@ -12,13 +12,13 @@ mod python;
 mod sim;
 
 use std::fs;
-use std::net::{SocketAddr, TcpListener};
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bello_hardware_client::Robot;
 use bello_hardware_client::{ConnectOptions, TlsOptions};
+use bello_sim_can::SimBus;
 use process::ManagedProcess;
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -31,7 +31,7 @@ async fn daemon_accepts_server_authenticated_tls() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let pki = TestPki::new()?;
     let paths = pki.write(directory.path())?;
-    let address = available_loopback_address()?;
+    let address = config::loopback(22100);
     let listeners = format!("    - {{ type: tcp, address: {address} }}\n");
     #[cfg(unix)]
     let socket = directory.path().join("hardwared-tls.sock");
@@ -46,7 +46,7 @@ async fn daemon_accepts_server_authenticated_tls() -> Result<()> {
         paths.server_private_key.display(),
     );
     let config = directory.path().join("hardwared-tls.yaml");
-    write_test_deployment(&config, &grpc)?;
+    write_test_deployment(&config, &grpc, sim::bus(22101, 22102))?;
     let mut daemon = start_daemon(&config)?;
 
     let options = ConnectOptions::new(format!("https://localhost:{}", address.port()))
@@ -72,7 +72,7 @@ async fn daemon_requires_a_trusted_client_certificate_for_mtls() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let pki = TestPki::new()?;
     let paths = pki.write(directory.path())?;
-    let address = available_loopback_address()?;
+    let address = config::loopback(22110);
     let grpc = format!(
         "  listen: [{{ type: tcp, address: {address} }}]\n  tls:\n    certificate: {}\n    private_key: {}\n    client_ca: {}\n  default_lease_ms: 1000\n  maximum_lease_ms: 10000",
         paths.server_certificate.display(),
@@ -80,7 +80,7 @@ async fn daemon_requires_a_trusted_client_certificate_for_mtls() -> Result<()> {
         paths.ca_certificate.display(),
     );
     let config = directory.path().join("hardwared-mtls.yaml");
-    write_test_deployment(&config, &grpc)?;
+    write_test_deployment(&config, &grpc, sim::bus(22111, 22112))?;
     let mut daemon = start_daemon(&config)?;
     let endpoint = format!("https://localhost:{}", address.port());
 
@@ -121,7 +121,7 @@ async fn daemon_accepts_unix_connections_and_owns_socket_lifecycle() -> Result<(
         socket.display(),
     );
     let config = directory.path().join("hardwared-unix.yaml");
-    write_test_deployment(&config, &grpc)?;
+    write_test_deployment(&config, &grpc, sim::bus(22121, 22122))?;
     let mut daemon = start_daemon(&config)?;
     let endpoint = format!("unix://{}", socket.display());
 
@@ -142,13 +142,13 @@ async fn daemon_accepts_unix_connections_and_owns_socket_lifecycle() -> Result<(
 async fn tcp_and_unix_share_inventory_and_control_leases() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let socket = directory.path().join("hardwared.sock");
-    let address = available_loopback_address()?;
+    let address = config::loopback(22130);
     let grpc = format!(
         "  listen:\n    - {{ type: tcp, address: {address} }}\n    - {{ type: unix, path: {}, mode: \"0600\" }}",
         socket.display(),
     );
     let config = directory.path().join("hardwared-dual.yaml");
-    write_test_deployment(&config, &grpc)?;
+    write_test_deployment(&config, &grpc, sim::bus(22131, 22132))?;
     let mut daemon = start_daemon(&config)?;
     let tcp = connect(
         ConnectOptions::new(format!("http://{address}")),
@@ -185,16 +185,18 @@ async fn tcp_and_unix_share_inventory_and_control_leases() -> Result<()> {
 #[cfg(unix)]
 #[tokio::test]
 async fn failed_second_listener_cleans_up_first_socket() -> Result<()> {
+    use std::net::TcpListener;
+
     let directory = tempfile::tempdir()?;
     let socket = directory.path().join("hardwared.sock");
-    let occupied = TcpListener::bind("127.0.0.1:0")?;
-    let address = occupied.local_addr()?;
+    let address = config::loopback(22140);
+    let _occupied = TcpListener::bind(address)?;
     let grpc = format!(
         "  listen:\n    - {{ type: unix, path: {}, mode: \"0600\" }}\n    - {{ type: tcp, address: {address} }}",
         socket.display(),
     );
     let config = directory.path().join("hardwared-bind-failure.yaml");
-    write_test_deployment(&config, &grpc)?;
+    write_test_deployment(&config, &grpc, sim::bus(22141, 22142))?;
     let mut daemon = start_daemon(&config)?;
     timeout(Duration::from_secs(3), async {
         while daemon.ensure_running().is_ok() {
@@ -210,8 +212,8 @@ async fn failed_second_listener_cleans_up_first_socket() -> Result<()> {
     Ok(())
 }
 
-fn write_test_deployment(path: &Path, grpc: &str) -> Result<()> {
-    let [ports] = sim::available_ports()?;
+fn write_test_deployment(path: &Path, grpc: &str, bus: SimBus) -> Result<()> {
+    let ports = sim::ports(bus);
     config::write_hardwared_with_grpc(path, &format!("{{ type: sim, {ports} }}"), grpc, 250.0)?;
     Ok(())
 }
@@ -237,13 +239,6 @@ async fn connect(options: ConnectOptions, daemon: &mut ManagedProcess) -> Result
             Err(error) => return Err(error).context("connecting to hardwared transport"),
         }
     }
-}
-
-fn available_loopback_address() -> Result<SocketAddr> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
-    let address = listener.local_addr()?;
-    drop(listener);
-    Ok(address)
 }
 
 #[cfg(unix)]

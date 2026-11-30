@@ -1,4 +1,3 @@
-use std::net::{Ipv4Addr, UdpSocket};
 use std::path::Path;
 
 use bello_sim_can::{SimBus, SimSocket};
@@ -12,6 +11,7 @@ use crate::hardware::{can::BusManager, robstride::MotorManager};
 #[test]
 fn safe_position_transient_faults_enabled_group() {
     assert_transient_fault(
+        (23100, 23101),
         Feedback {
             position: 2.0,
             mode_status: 2,
@@ -25,6 +25,7 @@ fn safe_position_transient_faults_enabled_group() {
 #[test]
 fn reported_fault_transient_faults_running_group() {
     assert_transient_fault(
+        (23110, 23111),
         Feedback {
             fault_bits: 1,
             mode_status: 2,
@@ -38,6 +39,7 @@ fn reported_fault_transient_faults_running_group() {
 #[test]
 fn wrong_mode_transient_faults_enabled_group() {
     assert_transient_fault(
+        (23120, 23121),
         Feedback {
             mode_status: 1,
             ..healthy_feedback()
@@ -47,12 +49,15 @@ fn wrong_mode_transient_faults_enabled_group() {
     );
 }
 
-fn assert_transient_fault(bad: Feedback, cause: GroupCause, state: GroupState) {
-    let reservation = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let peer_reservation = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+fn assert_transient_fault(
+    (daemon_port, simulator_port): (u16, u16),
+    bad: Feedback,
+    cause: GroupCause,
+    state: GroupState,
+) {
     let sim_bus = SimBus {
-        daemon_port: reservation.local_addr().unwrap().port(),
-        simulator_port: peer_reservation.local_addr().unwrap().port(),
+        daemon_port,
+        simulator_port,
     };
     let mut config: Config = serde_yaml::from_str(
         r#"
@@ -75,12 +80,10 @@ motor_groups:
     let topology = ResolvedTopology::resolve(config).unwrap();
     let telemetry = Telemetry::new(64);
     let mut events = telemetry.subscribe();
-    drop(peer_reservation);
     let simulator = sim_bus.open_simulator().unwrap();
     simulator
         .set_read_timeout(Some(Duration::from_secs(2)))
         .unwrap();
-    drop(reservation);
     let buses = BusManager::start(&topology, telemetry.clone()).unwrap();
     let motors = MotorManager::start(&topology, &buses, telemetry.clone()).unwrap();
     let motor = motors.controller(&MotorName::from("motor")).unwrap();
