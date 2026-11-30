@@ -153,7 +153,7 @@ configuration commands. The device lifecycle waits for valid feedback, which
 may be received before the group is enabled. See
 `manager.rs` in the [hardware modules](../components/bello-hardwared/src/hardware).
 
-An `EnableGroup` operation performs the motor-side setup. For each motor, the
+Enabling a group performs the motor-side setup. For each motor, the
 controller sends one configuration-priority CAN batch in this order:
 
 1. write parameter `0x7005` to value `0` (impedance run mode);
@@ -365,7 +365,7 @@ timestamps, not serial-chunk receive times,
 and resets after timestamp discontinuities, gaps over 100 ms, and reconnects.
 Multiple IMUs remain distinct by name; their samples are neither averaged nor
 combined. The telemetry channel remains event-based; the IMU worker also
-retains one filtered latest sample for complete `GetStateFrame` reads. The
+retains one filtered latest sample for complete `state_frame` reads. The
 cutoffs and validation contract are documented in
 [`configuration.md`](configuration.md#runtime).
 

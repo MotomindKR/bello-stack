@@ -1,8 +1,6 @@
-# Hardware gRPC API
+# Hardware client guide
 
-Managed SDKs · [Rust](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python](../components/bello-hardware-api/bindings/python/client/README.md) · [Wire contract](../components/bello-hardware-api/proto/bello/hardware/v1/hardware.proto).
-
-The [hardware bindings](../components/bello-hardware-api/bindings) are grouped by language. Each language has an `api/` package for generated gRPC types and a `client/` package for the managed SDK. Both use the same wire contract.
+Connect with the Rust or Python SDK to read hardware, control a group, or maintain a motor. When upgrading from a version that served cameras or hands separately, upgrade the SDK and daemon together. [Rust setup and examples](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python setup and examples](../components/bello-hardware-api/bindings/python/client/README.md)
 
 ## Managed clients
 
@@ -16,60 +14,29 @@ The [hardware bindings](../components/bello-hardware-api/bindings) are grouped b
 | Hand position target | `control.set_hand_positions(name, positions, validity).await?` | `control.set_hand_positions(name, positions, valid_for=...)` |
 | Motor maintenance | `robot.maintenance()` | `robot.maintenance` |
 
-A state frame holds the latest cached sample from each selected source. Use its sample ages and span to judge freshness. Telemetry delivers individual motor, group, IMU, health, command-policy, and power-board events. Use a running parent arm control session for hand writes. The SDK reuses its group lease.
+## Read hardware
 
-## Direct clients
+Reading hardware requires no lease. On connection, the SDK caches inventory. Use `refresh_inventory` to update device status or firmware versions.
 
-**Rust** · `bello-hardware-api` crate, inside an async function
+For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. Empty group or IMU selectors include every device in that category. Check the sample ages and span to judge freshness.
 
-```rust
-use bello_hardware_api::{ListHardwareRequest, hardware_service_client::HardwareServiceClient};
-
-let mut client = HardwareServiceClient::connect("http://127.0.0.1:50051").await?;
-let inventory = client.list_hardware(ListHardwareRequest {}).await?.into_inner();
-```
-
-**Python** · Install from the repository root with `python -m pip install ./components/bello-hardware-api/bindings/python/api`.
-
-```python
-import grpc
-from bello_hardware_api import hardware_pb2, hardware_pb2_grpc
-
-with grpc.insecure_channel("127.0.0.1:50051") as channel:
-    client = hardware_pb2_grpc.HardwareServiceStub(channel)
-    inventory = client.ListHardware(hardware_pb2.ListHardwareRequest(), timeout=5)
-```
+For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. A reconnect marker identifies a gap between subscriptions.
 
 ## Hands
 
-Call `GetHandState` and `SetHandPositions` on `bello.hardware.v1.HardwareService`.
-Upgrade the daemon and clients together. Direct gRPC callers using the former
-`HandService` must regenerate their bindings and switch to the hardware stub.
-Managed Rust and Python callers can keep using `hand_state` and `set_hand_positions`.
+Discover the configured hands and their axis order with `robot.hands()` in Rust or `robot.inventory.hands` in Python. Use `hand_state` for measured positions and faults. Hand feedback is available separately from state frames and telemetry. Send position targets through the running parent arm’s control session.
 
 ## Cameras
 
-Use the same `HardwareService` client for inventory, camera discovery, and frame subscriptions. When upgrading from `CameraSourceService`, regenerate your bindings and call `GetCameras` and `WatchFrames` on the hardware stub. The camera request and response types still live in `bello.camera.v1`.
+Use `cameras()` for the online catalog. An empty catalog means no cameras are configured. If every configured source is offline, discovery reports an availability error.
 
-`GetCameras` lists online streams and their encoded dimensions. With no cameras configured it returns an empty list. `WatchFrames` returns JPEGs with source sequence numbers and monotonic capture and receive timestamps. Simulated frames also include simulation time. Set `latest_only` for a preview. Ordered subscriptions end with `RESOURCE_EXHAUSTED` when the reader falls behind.
-
-On the camera host, GStreamer can read the same JPEGs with `unixfdsrc` using the socket in `GetCameras.local_sources`. After capture restarts, call `GetCameras` again and open a new subscription or socket. Discovery lists online sources. It returns `UNAVAILABLE` while all configured sources are offline. Subscribing to a disconnected camera returns `UNAVAILABLE`. Other capture sources and motor control continue during reconnection.
-
-## Read hardware
-
-These calls require no lease.
-
-| RPC | Result |
-| --- | --- |
-| `ListHardware` | Current inventory and device status. |
-| `GetStateFrame` | Latest cached samples for the selected motors, groups, and IMUs. Returns `FAILED_PRECONDITION` until every selected source has reported. Check sample ages and span before using a frame for control. |
-| `WatchTelemetry` | Stream of individual events. A `grpc_telemetry` health event reports how many events a slow subscriber lost. |
+Use latest mode for a preview and ordered mode for recording. Frames contain JPEG bytes, source sequence numbers, and monotonic capture and receive timestamps. Simulated frames also include simulation time. An ordered stream reports an error if the subscriber falls behind. After a source restart, rediscover the camera and open a new stream. On the camera host, the catalog’s `local_sources` also gives GStreamer access to the JPEGs. [Stereo preview](../components/bello-sim/README.md#dual-milly-stereo)
 
 ## Normal control workflow
 
-1. **Own the group.** Call `AcquireLease` for one motor group. Renew with `RenewLease` before expiry, including while lifecycle calls are pending.
-2. **Start.** `EnableGroup` enters `Damped`. `StartControl` enters `Running` with one initial target per motor.
-3. **Send.** Each `StreamCommands` batch carries the group, lease token, increasing sequence, and one target per motor. Match replies by group and sequence. An accepted reply confirms daemon admission. Use telemetry for motor feedback. Domain rejections arrive in the reply. Malformed requests can terminate the stream.
-4. **Finish.** `StopControl` returns to `Damped`. Resume with a fresh `StartControl`, or call `DisableGroup` and `ReleaseLease`. Lease loss while running applies damping.
+1. Open a control session with `group.control`. The SDK acquires and renews the group lease.
+2. Call `start` with one target per coordinate. Use `send` for subsequent targets. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
+3. Call `stop` to enter damping and `resume` with fresh targets to run again.
+4. Call `shutdown().await` in Rust or exit the Python control context to disable the group and release the lease.
 
-[Fault recovery and state transitions](control-and-safety.md#motor-group-fsm) · [TLS and Unix sockets](configuration.md#grpc) · [Re-zeroing and firmware updates](operations.md#re-zero-a-motor-or-update-its-firmware) · [Pose service](../components/bello-pose-api/proto/bello/pose/v1/pose.proto)
+[Fault recovery and state transitions](control-and-safety.md#motor-group-fsm) · [TLS and Unix sockets](configuration.md#grpc) · [Re-zeroing and firmware updates](operations.md#re-zero-a-motor-or-update-its-firmware)

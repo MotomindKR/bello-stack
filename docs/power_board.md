@@ -44,9 +44,8 @@ the same serial reconnect infrastructure as the IMU, not a second port opener.
 
 ## API and telemetry
 
-`ListHardware` includes board identity, transport, profile and status.
-`WatchTelemetry` uses `include_power_boards` and optional `power_boards`
-selectors. Each snapshot contains at most one sample per packet type, its own
+The SDK inventory includes board identity, transport, profile and status.
+Use `watch_telemetry` with the power-board event kind and optional board names. Each snapshot contains at most one sample per packet type, its own
 age/stale flag, connection generation and error counts. Fresh tick packets do
 not refresh old battery data. Reconnection clears prior samples.
 Each decoded known COG packet publishes a snapshot immediately, including

@@ -1,7 +1,7 @@
 # bello-state-estimatord
 
 `bello-state-estimatord` combines motor encoders and EBIMU readings to estimate
-local odometry. It streams the result through [WatchPose](../bello-pose-api/proto/bello/pose/v1/pose.proto).
+local odometry. It publishes the estimated pose in the configured reference frame.
 Position can drift during foot slip, flight, or non-foot support.
 
 Set `imu_frame` to hardwared's IMU output frame. It must be the tracked frame
@@ -25,9 +25,8 @@ cargo run -p bello-state-estimatord -- \
   --config components/bello-state-estimatord/config/bello-mini.yaml
 ```
 
-Use the same profile for hardware and emulation. With the supplied profiles, connect
-to `127.0.0.1:50053` and request `odom` as the reference frame and `pelvis_link` as
-the tracked frame. Set `RUST_LOG=bello_state_estimatord=debug` to inspect contact
+Use the same profile for hardware and emulation. The supplied profiles publish on
+`127.0.0.1:50053` with reference frame `odom` and tracked frame `pelvis_link`. Set `RUST_LOG=bello_state_estimatord=debug` to inspect contact
 probabilities and motor alignment.
 
 The Mini profile uses the nominal IMU pose and ankle differential reductions in

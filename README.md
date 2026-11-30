@@ -1,6 +1,6 @@
 # Bello Stack
 
-Bello Stack lets a Rust or Python application read a robot's sensors and command its motors through one gRPC API. The same application can drive a physical robot or exercise its controller against MuJoCo. The hardware daemon, client libraries, robot descriptions, and simulator live in this repository.
+Bello Stack lets a Rust or Python application read a robot's sensors and command its motors with the managed hardware SDKs. The same application can drive a physical robot or exercise its controller against MuJoCo. The hardware daemon, client libraries, robot descriptions, and simulator live in this repository.
 
 ## How the pieces fit together
 
