@@ -70,6 +70,10 @@ pub enum Error {
     RenewalFailed { group: String, detail: String },
     #[error("control cleanup encountered errors: {0:?}")]
     CleanupFailed(Vec<String>),
+    #[error("timed out waiting for complete hardware state")]
+    StateFrameTimeout,
+    #[error("camera frame stream failed: {0}")]
+    CameraStream(#[source] Box<tonic::Status>),
     #[error("dynamic state for {kind} {name:?} is not available yet")]
     StateUnavailable { kind: &'static str, name: String },
 }

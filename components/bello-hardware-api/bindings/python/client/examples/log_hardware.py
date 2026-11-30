@@ -228,7 +228,7 @@ def run(args: argparse.Namespace) -> int:
         else output_path.open("x", encoding="utf-8", buffering=1)
     )
     if str(output_path) != "-":
-        print(f"logging hardware telemetry to {output_path}", file=sys.stderr)
+        print(f"logging hardware state frames to {output_path}", file=sys.stderr)
 
     with (
         output_context as output,

@@ -1,5 +1,6 @@
 //! Managed hardware inventory, motor-group control, and telemetry.
 
+mod camera;
 mod command;
 mod control;
 mod duration;
@@ -12,6 +13,8 @@ mod lease;
 mod power;
 mod robot;
 mod state;
+mod state_frame;
+mod telemetry;
 
 pub use bello_hardware_api::{
     CommandBehavior, CommandPolicyCheck, CommandResult, DeviceState, FaultResponse,
@@ -32,3 +35,10 @@ pub use state::{
     CommandPolicySnapshot, GroupSnapshot, HealthSnapshot, ImuSnapshot, MotorSnapshot, Quaternion,
     RobotState, RobotStateChange, RobotStates, StateStreamOptions, Vector3,
 };
+
+pub use camera::{CameraCatalog, CameraFrame, FrameMode};
+pub use state::TelemetryEvent;
+pub use state_frame::{
+    HardwareStateFrame, StateFrameGroup, StateFrameImu, StateFrameMotor, StateFrameOptions,
+};
+pub use telemetry::{TelemetryKind, TelemetryOptions, TelemetryStream};

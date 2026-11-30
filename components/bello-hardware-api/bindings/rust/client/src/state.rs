@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use crate::error::is_unavailable;
+use crate::{TelemetryOptions, TelemetryStream};
+use bello_hardware_api::WatchTelemetryResponse;
 use bello_hardware_api::watch_telemetry_response::Payload;
 pub use bello_hardware_api::{Quaternion, Vector3};
-use bello_hardware_api::{WatchTelemetryRequest, WatchTelemetryResponse};
 
 use crate::inventory::DeviceStatus;
 use crate::{
@@ -71,13 +71,12 @@ pub struct CommandPolicySnapshot {
     pub fault_response: EnumValue<FaultResponse>,
 }
 
-/// Exact aggregate entry updated by the most recently received telemetry event.
-///
-/// This is event identity, unlike `monotonic_ns`, which is a source timestamp
-/// and is not required to be unique across telemetry events.
+/// One telemetry update or a boundary between subscriptions.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-pub enum RobotStateChange {
+pub enum TelemetryEvent {
+    /// The subscription restarted. Events between subscriptions cannot be replayed.
+    Reconnected,
     Motor(MotorSnapshot),
     Imu(ImuSnapshot),
     PowerBoard(crate::PowerBoardSnapshot),
@@ -85,6 +84,8 @@ pub enum RobotStateChange {
     Health(HealthSnapshot),
     CommandPolicy(CommandPolicySnapshot),
 }
+
+pub use TelemetryEvent as RobotStateChange;
 
 /// Latest-value aggregate built from the event-based telemetry stream.
 #[derive(Clone, Debug)]
@@ -229,36 +230,72 @@ impl RobotState {
         self.last_change = None;
     }
 
-    fn apply(&mut self, event: WatchTelemetryResponse) -> Result<(), Error> {
-        self.monotonic_ns = event.monotonic_ns;
-        match event
+    fn apply(&mut self, event: TelemetryEvent) {
+        self.monotonic_ns = match &event {
+            TelemetryEvent::Motor(v) => {
+                self.motors.insert(v.motor.clone(), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::Imu(v) => {
+                self.imus.insert(v.imu.clone(), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::Group(v) => {
+                self.groups.insert(v.group.clone(), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::Health(v) => {
+                self.health.insert(v.component.clone(), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::PowerBoard(v) => {
+                self.power_boards.insert(v.board.clone(), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::CommandPolicy(v) => {
+                self.command_policies
+                    .insert((v.motor.clone(), v.check.known()), v.clone());
+                v.monotonic_ns
+            }
+            TelemetryEvent::Reconnected => {
+                self.clear_after_reconnect();
+                return;
+            }
+        };
+        self.last_change = Some(event);
+    }
+}
+
+impl TelemetryEvent {
+    pub(crate) fn decode(robot: &Robot, event: WatchTelemetryResponse) -> Result<Self, Error> {
+        let payload = event
             .payload
-            .ok_or_else(|| Error::Protocol("telemetry response has no payload".into()))?
-        {
+            .ok_or_else(|| Error::Protocol("telemetry response has no payload".into()))?;
+        Ok(match payload {
             Payload::PowerBoard(value) => {
-                let board = self
-                    .robot
+                let board = robot
                     .inventory
                     .power_boards
                     .get(&value.board_name)
                     .ok_or_else(|| Error::Protocol("unknown power board".into()))?;
-                let snapshot = crate::PowerBoardSnapshot::decode(value, board, event.monotonic_ns)?;
-                self.power_boards
-                    .insert(snapshot.board.clone(), snapshot.clone());
-                self.last_change = Some(RobotStateChange::PowerBoard(snapshot));
+                Self::PowerBoard(crate::PowerBoardSnapshot::decode(
+                    value,
+                    board,
+                    event.monotonic_ns,
+                )?)
             }
             Payload::Motor(motor) => {
-                let configured = self
-                    .robot
-                    .inventory
-                    .motors
-                    .get(&motor.motor_name)
-                    .ok_or_else(|| {
-                        Error::Protocol(format!(
-                            "telemetry references unknown motor {:?}",
-                            motor.motor_name
-                        ))
-                    })?;
+                let configured =
+                    robot
+                        .inventory
+                        .motors
+                        .get(&motor.motor_name)
+                        .ok_or_else(|| {
+                            Error::Protocol(format!(
+                                "telemetry references unknown motor {:?}",
+                                motor.motor_name
+                            ))
+                        })?;
                 if configured.group() != motor.group {
                     return Err(Error::Protocol(format!(
                         "motor {:?} telemetry names group {:?}, expected {:?}",
@@ -267,7 +304,7 @@ impl RobotState {
                         configured.group()
                     )));
                 }
-                let snapshot = MotorSnapshot {
+                Self::Motor(MotorSnapshot {
                     monotonic_ns: event.monotonic_ns,
                     group: motor.group,
                     motor: motor.motor_name,
@@ -279,12 +316,10 @@ impl RobotState {
                     fault_bits: motor.fault_bits,
                     mode_status: motor.mode_status,
                     feedback_age: Duration::from_millis(motor.feedback_age_ms),
-                };
-                self.motors.insert(snapshot.motor.clone(), snapshot.clone());
-                self.last_change = Some(RobotStateChange::Motor(snapshot));
+                })
             }
             Payload::Imu(imu) => {
-                if !self.robot.inventory.imus.contains_key(&imu.imu_name) {
+                if !robot.inventory.imus.contains_key(&imu.imu_name) {
                     return Err(Error::Protocol(format!(
                         "telemetry references unknown IMU {:?}",
                         imu.imu_name
@@ -299,7 +334,7 @@ impl RobotState {
                 let linear_acceleration = imu.linear_acceleration.ok_or_else(|| {
                     Error::Protocol(format!("IMU {:?} has no linear acceleration", imu.imu_name))
                 })?;
-                let snapshot = ImuSnapshot {
+                Self::Imu(ImuSnapshot {
                     monotonic_ns: event.monotonic_ns,
                     imu: imu.imu_name,
                     orientation,
@@ -307,18 +342,16 @@ impl RobotState {
                     linear_acceleration,
                     device_timestamp: Duration::from_millis(imu.device_timestamp_ms),
                     sample_age: Duration::from_millis(imu.sample_age_ms),
-                };
-                self.imus.insert(snapshot.imu.clone(), snapshot.clone());
-                self.last_change = Some(RobotStateChange::Imu(snapshot));
+                })
             }
             Payload::Group(group) => {
-                if !self.robot.inventory.groups.contains_key(&group.group) {
+                if !robot.inventory.groups.contains_key(&group.group) {
                     return Err(Error::Protocol(format!(
                         "telemetry references unknown motor group {:?}",
                         group.group
                     )));
                 }
-                let snapshot = GroupSnapshot {
+                Self::Group(GroupSnapshot {
                     monotonic_ns: event.monotonic_ns,
                     group: group.group,
                     state: EnumValue::from_raw(group.state),
@@ -327,33 +360,26 @@ impl RobotState {
                     command_count: group.command_count,
                     control_tick: group.control_tick,
                     jitter_us: group.jitter_us,
-                };
-                self.groups.insert(snapshot.group.clone(), snapshot.clone());
-                self.last_change = Some(RobotStateChange::Group(snapshot));
+                })
             }
-            Payload::Health(health) => {
-                let snapshot = HealthSnapshot {
-                    monotonic_ns: event.monotonic_ns,
-                    component: health.component,
-                    status: health.device_status.map(Into::into),
-                    dropped_events: health.dropped_events,
-                };
-                self.health
-                    .insert(snapshot.component.clone(), snapshot.clone());
-                self.last_change = Some(RobotStateChange::Health(snapshot));
-            }
+            Payload::Health(health) => Self::Health(HealthSnapshot {
+                monotonic_ns: event.monotonic_ns,
+                component: health.component,
+                status: health.device_status.map(Into::into),
+                dropped_events: health.dropped_events,
+            }),
             Payload::CommandPolicy(policy) => {
-                let configured = self
-                    .robot
-                    .inventory
-                    .motors
-                    .get(&policy.motor_name)
-                    .ok_or_else(|| {
-                        Error::Protocol(format!(
-                            "command-policy telemetry references unknown motor {:?}",
-                            policy.motor_name
-                        ))
-                    })?;
+                let configured =
+                    robot
+                        .inventory
+                        .motors
+                        .get(&policy.motor_name)
+                        .ok_or_else(|| {
+                            Error::Protocol(format!(
+                                "command-policy telemetry references unknown motor {:?}",
+                                policy.motor_name
+                            ))
+                        })?;
                 if configured.group() != policy.group {
                     return Err(Error::Protocol(format!(
                         "motor {:?} command-policy telemetry names group {:?}, expected {:?}",
@@ -363,7 +389,7 @@ impl RobotState {
                     )));
                 }
                 let check = EnumValue::from_raw(policy.check);
-                let snapshot = CommandPolicySnapshot {
+                Self::CommandPolicy(CommandPolicySnapshot {
                     monotonic_ns: event.monotonic_ns,
                     group: policy.group,
                     motor: policy.motor_name,
@@ -373,13 +399,9 @@ impl RobotState {
                     command_modified: policy.command_modified,
                     command_rejected: policy.command_rejected,
                     fault_response: EnumValue::from_raw(policy.fault_response),
-                };
-                let key = (snapshot.motor.clone(), snapshot.check.known());
-                self.command_policies.insert(key, snapshot.clone());
-                self.last_change = Some(RobotStateChange::CommandPolicy(snapshot));
+                })
             }
-        }
-        Ok(())
+        })
     }
 }
 
@@ -409,41 +431,29 @@ impl StateStreamOptions {
         self.reconnect_delay = delay;
         self
     }
-
-    fn validate(self) -> Result<Self, Error> {
-        if self.reconnect_on_unavailable && self.reconnect_delay.is_zero() {
-            Err(Error::InvalidArgument(
-                "telemetry reconnect delay must be positive".into(),
-            ))
-        } else {
-            Ok(self)
-        }
-    }
 }
 
 /// Aggregates every telemetry event into a latest-value [`RobotState`].
 pub struct RobotStates {
-    robot: Robot,
-    options: StateStreamOptions,
-    stream: tonic::Streaming<WatchTelemetryResponse>,
+    telemetry: TelemetryStream,
     state: RobotState,
 }
 
 impl RobotStates {
     pub(crate) async fn open(robot: Robot, options: StateStreamOptions) -> Result<Self, Error> {
-        let options = options.validate()?;
-        let stream = robot
-            .hardware
-            .clone()
-            .watch_telemetry(state_filter())
-            .await?
-            .into_inner();
-        let state = RobotState::new(robot.clone());
+        let telemetry = TelemetryStream::open(
+            &robot,
+            TelemetryOptions {
+                reconnect_on_unavailable: options.reconnect_on_unavailable,
+                reconnect_delay: options.reconnect_delay,
+                ..Default::default()
+            },
+            crate::error::is_unavailable,
+        )
+        .await?;
         Ok(Self {
-            robot,
-            options,
-            stream,
-            state,
+            telemetry,
+            state: RobotState::new(robot),
         })
     }
 
@@ -453,51 +463,13 @@ impl RobotStates {
 
     /// Applies the next event and returns the updated aggregate. Normal server EOF returns `None`.
     pub async fn changed(&mut self) -> Result<Option<&RobotState>, Error> {
-        loop {
-            match self.stream.message().await {
-                Ok(Some(event)) => {
-                    self.state.apply(event)?;
-                    return Ok(Some(&self.state));
-                }
-                Ok(None) => return Ok(None),
-                Err(error) if self.options.reconnect_on_unavailable && is_unavailable(&error) => {
-                    self.reconnect().await?;
-                }
-                Err(error) => return Err(error.into()),
+        while let Some(event) = self.telemetry.next().await? {
+            self.state.apply(event);
+            if self.state.last_change.is_some() {
+                return Ok(Some(&self.state));
             }
         }
-    }
-
-    async fn reconnect(&mut self) -> Result<(), Error> {
-        loop {
-            tokio::time::sleep(self.options.reconnect_delay).await;
-            match self
-                .robot
-                .hardware
-                .clone()
-                .watch_telemetry(state_filter())
-                .await
-            {
-                Ok(stream) => {
-                    self.stream = stream.into_inner();
-                    self.state.clear_after_reconnect();
-                    return Ok(());
-                }
-                Err(error) if is_unavailable(&error) => {}
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
-}
-
-fn state_filter() -> WatchTelemetryRequest {
-    WatchTelemetryRequest {
-        include_motors: true,
-        include_imu: true,
-        include_health: true,
-        include_command_policy_events: true,
-        include_power_boards: true,
-        ..Default::default()
+        Ok(None)
     }
 }
 
@@ -505,7 +477,6 @@ impl std::fmt::Debug for RobotStates {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("RobotStates")
-            .field("options", &self.options)
             .field("state", &self.state)
             .finish_non_exhaustive()
     }

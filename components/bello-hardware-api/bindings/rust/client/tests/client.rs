@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -41,6 +42,7 @@ struct FakeSettings {
     renew_started: Notify,
     renew_in_flight: AtomicBool,
     fail_renew: AtomicBool,
+    interrupt_telemetry: AtomicBool,
     fail_start: AtomicBool,
     close_stream_during_start: AtomicBool,
     reject_commands: AtomicBool,
@@ -62,6 +64,7 @@ impl Default for FakeHardware {
                 renew_started: Notify::new(),
                 renew_in_flight: AtomicBool::new(false),
                 fail_renew: AtomicBool::new(false),
+                interrupt_telemetry: AtomicBool::new(false),
                 fail_start: AtomicBool::new(false),
                 close_stream_during_start: AtomicBool::new(false),
                 reject_commands: AtomicBool::new(false),
@@ -90,6 +93,8 @@ struct Recorded {
     starts: Vec<StartControlRequest>,
     commands: Vec<StreamCommandsRequest>,
     telemetry: Vec<WatchTelemetryRequest>,
+    state_frame_requests: Vec<GetStateFrameRequest>,
+    state_frame_replies: VecDeque<Result<GetStateFrameResponse, Status>>,
     hand_commands: Vec<SetHandPositionsRequest>,
 }
 
@@ -293,14 +298,35 @@ impl HardwareService for FakeHardware {
                 })),
             }));
         }
+        if self
+            .settings
+            .interrupt_telemetry
+            .swap(false, Ordering::Relaxed)
+        {
+            events.push(Ok(WatchTelemetryResponse {
+                monotonic_ns: 47,
+                payload: Some(Payload::Health(HealthTelemetry {
+                    component: "grpc_telemetry".into(),
+                    dropped_events: 3,
+                    ..Default::default()
+                })),
+            }));
+            events.push(Err(Status::unavailable("simulated disconnect")));
+        }
         Ok(Response::new(Box::pin(tokio_stream::iter(events))))
     }
 
     async fn get_state_frame(
         &self,
-        _: Request<GetStateFrameRequest>,
+        request: Request<GetStateFrameRequest>,
     ) -> Result<Response<GetStateFrameResponse>, Status> {
-        Err(Status::unimplemented("not used by this fake"))
+        let mut recorded = self.state.lock().unwrap();
+        recorded.state_frame_requests.push(request.into_inner());
+        recorded
+            .state_frame_replies
+            .pop_front()
+            .unwrap_or_else(|| Err(Status::failed_precondition("missing feedback")))
+            .map(Response::new)
     }
 
     async fn get_cameras(
@@ -312,9 +338,28 @@ impl HardwareService for FakeHardware {
 
     async fn watch_frames(
         &self,
-        _: Request<camera::WatchFramesRequest>,
+        request: Request<camera::WatchFramesRequest>,
     ) -> Result<Response<Self::WatchFramesStream>, Status> {
-        Err(Status::unimplemented("not used by this fake"))
+        let request = request.into_inner();
+        if !matches!(request.name.as_str(), "stereo" | "side") {
+            return Err(Status::not_found("unknown camera"));
+        }
+        let reply = if request.latest_only {
+            Ok(camera::WatchFramesResponse {
+                frame: Some(camera::Frame {
+                    name: "stereo".into(),
+                    sequence: 7,
+                    capture_ns: 19,
+                    received_ns: 20,
+                    jpeg: vec![0xab; 4 * 1024 * 1024 + 1],
+                    flags: 1,
+                    simulation_time_ns: Some(3),
+                }),
+            })
+        } else {
+            Err(Status::resource_exhausted("camera consumer missed frames"))
+        };
+        Ok(Response::new(Box::pin(tokio_stream::once(reply))))
     }
 
     async fn acquire_lease(
@@ -528,6 +573,53 @@ impl HardwareService for FakeHardware {
         };
         Ok(Response::new(Box::pin(output)))
     }
+}
+
+#[tokio::test]
+async fn frame_stream_rejects_mismatched_camera_name() {
+    use bello_hardware_client::FrameMode;
+    use tokio_stream::StreamExt;
+
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let mut frames = robot.watch_frames("side", FrameMode::Latest).await.unwrap();
+    assert!(matches!(frames.next().await, Some(Err(Error::Protocol(_)))));
+    assert!(frames.next().await.is_none());
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn frame_stream_preserves_large_frames_and_reports_ordered_delivery_loss() {
+    use bello_hardware_client::FrameMode;
+    use tokio_stream::StreamExt;
+
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let mut preview = robot
+        .watch_frames("stereo", FrameMode::Latest)
+        .await
+        .unwrap();
+    let frame = preview.next().await.unwrap().unwrap();
+    assert_eq!(frame.name, "stereo");
+    assert_eq!(frame.sequence, 7);
+    assert_eq!(frame.jpeg, vec![0xab; 4 * 1024 * 1024 + 1]);
+    assert_eq!(
+        (frame.capture_ns, frame.received_ns, frame.flags),
+        (19, 20, 1)
+    );
+    assert_eq!(frame.simulation_time_ns, Some(3));
+    assert!(preview.next().await.is_none());
+
+    let mut recording = robot
+        .watch_frames("stereo", FrameMode::Ordered)
+        .await
+        .unwrap();
+    assert!(matches!(
+        recording.next().await,
+        Some(Err(Error::CameraStream(status))) if status.code() == tonic::Code::ResourceExhausted
+    ));
+    assert!(recording.next().await.is_none());
+    server.stop().await;
 }
 
 #[tonic::async_trait]
@@ -1313,5 +1405,160 @@ async fn failed_start_rolls_back_to_damping() {
             .iter()
             .any(|call| call.action == "disable")
     );
+    server.stop().await;
+}
+
+fn complete_state_frame() -> GetStateFrameResponse {
+    GetStateFrameResponse {
+        captured_monotonic_ns: 100,
+        oldest_sample_age_ns: 9,
+        sample_span_ns: 5,
+        motors: vec![StateMotor {
+            motor_name: "motor_a".into(),
+            group: GROUP.into(),
+            sample_monotonic_ns: 94,
+            sample_age_ns: 6,
+            position: 0.25,
+            ..Default::default()
+        }],
+        groups: vec![StateGroup {
+            group: GROUP.into(),
+            sample_monotonic_ns: 96,
+            sample_age_ns: 4,
+            state: GroupState::Idle.into(),
+            ..Default::default()
+        }],
+        imus: vec![StateImu {
+            imu_name: "test_imu".into(),
+            sample_monotonic_ns: 91,
+            sample_age_ns: 9,
+            orientation: Some(Quaternion {
+                w: 1.0,
+                ..Default::default()
+            }),
+            angular_velocity: Some(Vector3::default()),
+            linear_acceleration: Some(Vector3::default()),
+            ..Default::default()
+        }],
+    }
+}
+
+#[tokio::test]
+async fn state_frame_waits_for_a_complete_selected_snapshot() {
+    use bello_hardware_client::StateFrameOptions;
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
+    server.state.lock().unwrap().state_frame_replies.extend([
+        Err(Status::failed_precondition("starting up")),
+        Ok(complete_state_frame()),
+    ]);
+    let frame = robot
+        .state_frame(StateFrameOptions {
+            groups: vec![GROUP.into()],
+            imus: vec!["test_imu".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(frame.motors[0].coordinate, "coordinate_a");
+    assert_eq!(frame.motors[0].sample_age_ns, 6);
+    assert_eq!(frame.groups[0].group, GROUP);
+    assert_eq!(frame.imus[0].orientation.w, 1.0);
+    assert_eq!(frame.captured_monotonic_ns, 100);
+    assert_eq!((frame.oldest_sample_age_ns, frame.sample_span_ns), (9, 5));
+    assert!(frame.round_trip >= Duration::from_millis(10));
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.state_frame_requests.len(), 2);
+        assert!(
+            recorded
+                .state_frame_requests
+                .iter()
+                .all(|req| req.groups == [GROUP] && req.imus == ["test_imu"])
+        );
+        assert!(recorded.telemetry.is_empty());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
+    use bello_hardware_client::StateFrameOptions;
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
+    let mut incomplete = complete_state_frame();
+    incomplete.motors.clear();
+    let mut duplicate = complete_state_frame();
+    duplicate.groups.push(duplicate.groups[0].clone());
+    let mut missing_vector = complete_state_frame();
+    missing_vector.imus[0].angular_velocity = None;
+    server.state.lock().unwrap().state_frame_replies.extend([
+        Ok(incomplete),
+        Ok(duplicate),
+        Ok(missing_vector),
+        Err(Status::unavailable("offline")),
+    ]);
+    for _ in 0..3 {
+        assert!(matches!(
+            robot.state_frame(Default::default()).await,
+            Err(Error::Protocol(_))
+        ));
+    }
+    assert!(matches!(
+        robot.state_frame(Default::default()).await,
+        Err(Error::Unavailable(_))
+    ));
+    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 4);
+    let options = StateFrameOptions {
+        timeout: Duration::from_millis(40),
+        ..Default::default()
+    };
+    assert!(matches!(
+        robot.state_frame(options).await,
+        Err(Error::StateFrameTimeout)
+    ));
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
+    use bello_hardware_client::{TelemetryEvent, TelemetryKind, TelemetryOptions};
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
+    server
+        .settings
+        .interrupt_telemetry
+        .store(true, Ordering::Relaxed);
+    let mut stream = robot
+        .watch_telemetry(TelemetryOptions {
+            kinds: vec![TelemetryKind::Motor],
+            groups: vec![GROUP.into()],
+            reconnect_delay: Duration::from_millis(1),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        matches!(stream.next().await.unwrap(), Some(TelemetryEvent::Motor(motor)) if motor.coordinate == "coordinate_a")
+    );
+    assert!(
+        matches!(stream.next().await.unwrap(), Some(TelemetryEvent::Health(health)) if health.dropped_events == 3)
+    );
+    assert!(matches!(
+        stream.next().await.unwrap(),
+        Some(TelemetryEvent::Reconnected)
+    ));
+    assert!(matches!(
+        stream.next().await.unwrap(),
+        Some(TelemetryEvent::Motor(_))
+    ));
+    assert!(stream.next().await.unwrap().is_none());
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.telemetry.len(), 2);
+        assert_eq!(recorded.telemetry[0], recorded.telemetry[1]);
+        assert!(!recorded.telemetry[0].include_imu);
+        assert_eq!(recorded.telemetry[0].groups, [GROUP]);
+    }
     server.stop().await;
 }

@@ -3,18 +3,14 @@
 ## Read hardware
 
 ```rust
-use bello_hardware_client::{Robot, RobotStateChange};
+use bello_hardware_client::{Robot, StateFrameOptions};
 
 #[tokio::main]
 async fn main() -> Result<(), bello_hardware_client::Error> {
     let robot = Robot::connect("http://127.0.0.1:50051").await?;
-    println!("{:?}", robot.group_names().collect::<Vec<_>>());
-
-    let mut states = robot.states(Default::default()).await?;
-    while let Some(state) = states.changed().await? {
-        if let Some(RobotStateChange::Motor(motor)) = state.last_change() {
-            println!("{}: {} rad", motor.motor, motor.position);
-        }
+    let frame = robot.state_frame(StateFrameOptions::default()).await?;
+    for motor in frame.motors {
+        println!("{}: {} rad", motor.coordinate, motor.position);
     }
     Ok(())
 }
@@ -22,8 +18,42 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
-- Each `changed()` applies one telemetry event. `generation()` changes when a reconnect clears cached state.
+- `StateFrameOptions` selects motor groups and IMUs and sets a deadline for a complete snapshot. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
+
+## Subscribe to events and camera frames
+
+```rust
+use bello_hardware_client::{TelemetryEvent, TelemetryKind, TelemetryOptions};
+
+let mut events = robot.watch_telemetry(TelemetryOptions {
+    kinds: vec![TelemetryKind::Motor],
+    ..Default::default()
+}).await?;
+while let Some(event) = events.next().await? {
+    if let TelemetryEvent::Motor(motor) = event {
+        println!("{}: {} rad", motor.coordinate, motor.position);
+    }
+}
+```
+
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. A reconnect is visible in the event stream. Use `robot.states(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
+
+```rust
+use bello_hardware_client::FrameMode;
+use tokio_stream::StreamExt;
+
+let catalog = robot.cameras().await?;
+for camera in catalog.cameras {
+    println!("{}: {} × {}", camera.name, camera.width, camera.height);
+}
+let mut frames = robot.watch_frames("stereo", FrameMode::Latest).await?;
+if let Some(frame) = frames.next().await.transpose()? {
+    println!("frame {}: {} JPEG bytes", frame.sequence, frame.jpeg.len());
+}
+```
+
+Use `FrameMode::Ordered` for recording. A slow recording subscriber gets an error if it misses frames. Drop the stream to cancel it. Rediscover the camera after a source restart before subscribing again.
 
 ## Control a motor group
 

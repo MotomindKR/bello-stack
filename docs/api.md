@@ -4,6 +4,19 @@ Managed SDKs · [Rust](../components/bello-hardware-api/bindings/rust/client/REA
 
 The [hardware bindings](../components/bello-hardware-api/bindings) are grouped by language. Each language has an `api/` package for generated gRPC types and a `client/` package for the managed SDK. Both use the same wire contract.
 
+## Managed clients
+
+| Operation | Rust | Python |
+| --- | --- | --- |
+| Complete motor, group, and IMU snapshot | `robot.state_frame(options).await?` | `robot.state_frame(groups=..., imus=..., timeout=...)` |
+| Individual telemetry events | `robot.watch_telemetry(options).await?` | `robot.watch_telemetry(kinds=..., groups=...)` |
+| Online camera catalog | `robot.cameras().await?` | `robot.cameras()` |
+| JPEG frames | `robot.watch_frames(name, FrameMode::Ordered).await?` | `robot.watch_frames(name, mode="ordered")` |
+| Hand feedback | `robot.hand_state(name).await?` | `robot.hand_state(name)` |
+| Hand position target | `control.set_hand_positions(name, positions, validity).await?` | `control.set_hand_positions(name, positions, valid_for=...)` |
+
+A state frame holds the latest cached sample from each selected source. Use its sample ages and span to judge freshness. Telemetry delivers individual motor, group, IMU, health, command-policy, and power-board events. Use a running parent arm control session for hand writes. The SDK reuses its group lease.
+
 ## Direct clients
 
 **Rust** · `bello-hardware-api` crate, inside an async function

@@ -1,6 +1,7 @@
 use crate::support::{process::ManagedProcess, sim};
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::{camera, hardware_service_client::HardwareServiceClient};
+use bello_hardware_api::camera::CameraLayout;
+use bello_hardware_client::{Error, FrameMode, Robot};
 use serde_yaml::Value;
 use std::{
     fs,
@@ -8,6 +9,7 @@ use std::{
     time::Duration,
 };
 use tokio::time::{sleep, timeout};
+use tokio_stream::StreamExt;
 
 fn yaml(path: &Path) -> Result<Value> {
     Ok(serde_yaml::from_reader(fs::File::open(path)?)?)
@@ -77,16 +79,15 @@ async fn rendered_stereo_frame() -> Result<()> {
     )?;
     let mut daemon = ManagedProcess::spawn("hardwared", daemon_bin, [&deployment_path])?;
 
-    let (mut client, catalog) = timeout(Duration::from_secs(60), async {
+    let endpoint = format!("unix://{}", grpc.display());
+    let (robot, catalog) = timeout(Duration::from_secs(60), async {
         loop {
             simulator.ensure_running()?;
             daemon.ensure_running()?;
-            if let Ok(channel) = camera::connect(&grpc).await {
-                let mut client = HardwareServiceClient::new(channel)
-                    .max_decoding_message_size(camera::MAX_FRAME_MESSAGE_BYTES);
-                match client.get_cameras(camera::GetCamerasRequest {}).await {
-                    Ok(reply) => return anyhow::Ok((client, reply.into_inner())),
-                    Err(error) if error.code() == tonic::Code::Unavailable => {}
+            if let Ok(robot) = Robot::connect(&endpoint).await {
+                match robot.cameras().await {
+                    Ok(catalog) => return anyhow::Ok((robot, catalog)),
+                    Err(Error::Unavailable(_)) => {}
                     Err(error) => return Err(error.into()),
                 }
             }
@@ -104,19 +105,15 @@ async fn rendered_stereo_frame() -> Result<()> {
     );
     assert_eq!(
         catalog.local_sources["stereo"].layout(),
-        camera::CameraLayout::StereoSideBySide
+        CameraLayout::StereoSideBySide
     );
     let frame = timeout(Duration::from_secs(10), async {
-        client
-            .watch_frames(camera::WatchFramesRequest {
-                name: stereo.name.clone(),
-                latest_only: true,
-            })
+        robot
+            .watch_frames(&stereo.name, FrameMode::Latest)
             .await?
-            .into_inner()
-            .message()
-            .await?
-            .and_then(|reply| reply.frame)
+            .next()
+            .await
+            .transpose()?
             .context("WatchFrames ended before a stereo frame arrived")
     })
     .await??;
