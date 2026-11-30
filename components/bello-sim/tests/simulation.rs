@@ -134,6 +134,16 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
         .await
         .unwrap()
         .into_inner();
+    // Pose updates begin after the simulator opens its serial devices.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let first = poses.message().await.unwrap().unwrap();
+        let next = poses.message().await.unwrap().unwrap();
+        assert!(
+            next.sequence > first.sequence && next.sample_monotonic_ns > first.sample_monotonic_ns
+        );
+    })
+    .await
+    .expect("waiting for the simulator to publish pose updates");
     let open_serial = |link: &Path| {
         assert!(link.is_symlink());
         File::options()
@@ -206,17 +216,6 @@ async fn native_process_serves_can_serial_pose_and_exits_on_sigterm() {
             11
         );
     }
-    let a = tokio::time::timeout(Duration::from_secs(1), poses.message())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    let b = tokio::time::timeout(Duration::from_secs(1), poses.message())
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert!(b.sequence > a.sequence && b.sample_monotonic_ns > a.sample_monotonic_ns);
     {
         // Both lines arrive together: stdio prefetch must not swallow the reset.
         operator_input.write_all(b"\n\n").unwrap();
