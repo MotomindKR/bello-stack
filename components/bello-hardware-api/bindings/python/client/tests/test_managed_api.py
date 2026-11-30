@@ -57,9 +57,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         self, request: proto.GetCamerasRequest, context: Any
     ) -> proto.GetCamerasResponse:
         return proto.GetCamerasResponse(
-            cameras=[
-                proto.Camera(name="stereo", width=3200, height=1200, fps=30, source="mujoco")
-            ],
+            cameras=[proto.Camera(name="stereo", width=3200, height=1200, fps=30, source="mujoco")],
             local_sources={"stereo": proto.LocalCameraSource(unixfd_socket="/tmp/source")},
         )
 
