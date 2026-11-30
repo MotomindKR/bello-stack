@@ -76,7 +76,8 @@ async fn read_both(hardware: &mut HardwareClient, expected: &api::CameraFrame) -
             }
         }
     })
-    .await??;
+    .await
+    .with_context(|| format!("camera {} did not appear in the catalog", expected.name))??;
     let metadata: serde_yaml::Value = serde_yaml::from_str(
         &catalog
             .cameras
@@ -96,7 +97,8 @@ async fn read_both(hardware: &mut HardwareClient, expected: &api::CameraFrame) -
         .await?
         .into_inner();
     let frame = timeout(Duration::from_secs(3), frames.message())
-        .await??
+        .await
+        .with_context(|| format!("timed out waiting for a gRPC frame from {}", expected.name))??
         .context("gRPC camera closed")?
         .frame;
     assert!(

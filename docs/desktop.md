@@ -33,7 +33,7 @@ The Desktop GitHub Actions workflow builds and tests the portable components on
 Linux x86-64, macOS Apple Silicon, and Windows x86-64. Each successful job uploads
 a `bello-desktop-<platform>` artifact containing the release daemon, robot
 descriptions and meshes, deployment examples, and the license.
-The Linux and macOS bundles link the GStreamer runtime. Camera capture requires GStreamer 1.28+ with the unixfd plugin. Linux supports USB cameras and simulator inputs. macOS supports simulator inputs. For a motor-only binary without GStreamer, build hardwared with `cargo build --release -p bello-hardwared --no-default-features`.
+The Linux and macOS bundles link the GStreamer runtime. Camera capture requires GStreamer 1.28.9 or later with the unixfd plugin. Linux supports USB cameras and simulator inputs. macOS supports simulator inputs. For a motor-only binary without GStreamer, build hardwared with `cargo build --release -p bello-hardwared --no-default-features`.
 Extract the entire archive and keep its directory layout. Rust and `protoc` are
 needed only to build from source.
 
