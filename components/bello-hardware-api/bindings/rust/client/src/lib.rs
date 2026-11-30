@@ -36,6 +36,7 @@ pub use state::{
     CommandPolicySnapshot, GroupSnapshot, HealthSnapshot, ImuSnapshot, MotorSnapshot, Quaternion,
     RobotState, RobotStateChange, RobotStates, StateStreamOptions, Vector3,
 };
+pub use tonic::Code as RpcCode;
 
 pub use camera::{CameraCatalog, CameraFrame, FrameMode};
 pub use maintenance::{

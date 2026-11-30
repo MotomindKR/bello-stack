@@ -12,7 +12,7 @@ pub enum Error {
     #[error("hardware precondition failed: {0}")]
     PreconditionFailed(String),
     #[error("hardware request failed: {0}")]
-    RequestFailed(String),
+    RequestFailed(#[source] Box<tonic::Status>),
     #[error("invalid client argument: {0}")]
     InvalidArgument(String),
     #[error("hardware server violated the client protocol: {0}")]
@@ -78,6 +78,18 @@ pub enum Error {
     StateUnavailable { kind: &'static str, name: String },
 }
 
+impl Error {
+    /// The RPC status code, when the failure has one.
+    pub fn rpc_code(&self) -> Option<Code> {
+        match self {
+            Self::RequestFailed(status) | Self::CameraStream(status) => Some(status.code()),
+            Self::PreconditionFailed(_) => Some(Code::FailedPrecondition),
+            Self::Unavailable(source) => source.downcast_ref::<tonic::Status>().map(|s| s.code()),
+            _ => None,
+        }
+    }
+}
+
 impl From<tonic::transport::Error> for Error {
     fn from(error: tonic::transport::Error) -> Self {
         Self::Unavailable(Box::new(error))
@@ -89,7 +101,7 @@ impl From<tonic::Status> for Error {
         match status.code() {
             tonic::Code::FailedPrecondition => Self::PreconditionFailed(status.message().into()),
             _ if is_unavailable(&status) => Self::Unavailable(Box::new(status)),
-            _ => Self::RequestFailed(status.to_string()),
+            _ => Self::RequestFailed(Box::new(status)),
         }
     }
 }

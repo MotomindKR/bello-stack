@@ -88,19 +88,23 @@ impl TelemetryStream {
             include_command_policy_events: options.kinds.contains(&TelemetryKind::CommandPolicy),
             include_power_boards: options.kinds.contains(&TelemetryKind::PowerBoard),
         };
-        let stream = robot
+        let stream = match robot
             .hardware
             .clone()
             .watch_telemetry(request.clone())
-            .await?
-            .into_inner();
+            .await
+        {
+            Ok(response) => Some(response.into_inner()),
+            Err(status) if reconnect_delay.is_some() && retryable(&status) => None,
+            Err(status) => return Err(status.into()),
+        };
         Ok(Self {
             robot: robot.clone(),
             retryable,
             request,
             include_groups,
             reconnect_delay,
-            stream: Some(stream),
+            stream,
         })
     }
 
