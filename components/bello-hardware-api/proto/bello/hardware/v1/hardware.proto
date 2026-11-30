@@ -4,7 +4,7 @@ package bello.hardware.v1;
 
 import "bello/camera/v1/camera.proto";
 
-// Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
+// Provides motor-group and hand control, hardware telemetry, and cameras.
 service HardwareService {
   rpc ListHardware(ListHardwareRequest) returns (ListHardwareResponse);
   rpc WatchTelemetry(WatchTelemetryRequest) returns (stream WatchTelemetryResponse);
@@ -20,9 +20,6 @@ service HardwareService {
   rpc DisableGroup(DisableGroupRequest) returns (DisableGroupResponse);
   rpc RecoverGroup(RecoverGroupRequest) returns (RecoverGroupResponse);
   rpc StreamCommands(stream StreamCommandsRequest) returns (stream StreamCommandsResponse);
-}
-
-service HandService {
   rpc GetHandState(GetHandStateRequest) returns (GetHandStateResponse);
   rpc SetHandPositions(SetHandPositionsRequest) returns (SetHandPositionsResponse);
 }

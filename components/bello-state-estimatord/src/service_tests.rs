@@ -84,6 +84,18 @@ impl HardwareService for Hardware {
     ) -> Result<Response<api::GetStateFrameResponse>, Status> {
         unreachable!()
     }
+    async fn get_hand_state(
+        &self,
+        _: Request<api::GetHandStateRequest>,
+    ) -> Result<Response<api::GetHandStateResponse>, Status> {
+        unreachable!()
+    }
+    async fn set_hand_positions(
+        &self,
+        _: Request<api::SetHandPositionsRequest>,
+    ) -> Result<Response<api::SetHandPositionsResponse>, Status> {
+        unreachable!()
+    }
     async fn get_cameras(
         &self,
         _: Request<api::camera::GetCamerasRequest>,

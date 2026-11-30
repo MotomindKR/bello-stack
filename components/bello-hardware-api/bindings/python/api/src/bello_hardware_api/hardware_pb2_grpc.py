@@ -28,7 +28,7 @@ if _version_not_supported:
 
 
 class HardwareServiceStub:
-    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
+    """Provides motor-group and hand control, hardware telemetry, and cameras.
     """
 
     def __init__(self, channel):
@@ -107,10 +107,20 @@ class HardwareServiceStub:
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
                 _registered_method=True)
+        self.GetHandState = channel.unary_unary(
+                '/bello.hardware.v1.HardwareService/GetHandState',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.FromString,
+                _registered_method=True)
+        self.SetHandPositions = channel.unary_unary(
+                '/bello.hardware.v1.HardwareService/SetHandPositions',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.FromString,
+                _registered_method=True)
 
 
 class HardwareServiceServicer:
-    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
+    """Provides motor-group and hand control, hardware telemetry, and cameras.
     """
 
     def ListHardware(self, request, context):
@@ -197,6 +207,18 @@ class HardwareServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def GetHandState(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def SetHandPositions(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_HardwareServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -270,6 +292,16 @@ def add_HardwareServiceServicer_to_server(servicer, server):
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
             ),
+            'GetHandState': grpc.unary_unary_rpc_method_handler(
+                    servicer.GetHandState,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.SerializeToString,
+            ),
+            'SetHandPositions': grpc.unary_unary_rpc_method_handler(
+                    servicer.SetHandPositions,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'bello.hardware.v1.HardwareService', rpc_method_handlers)
@@ -279,7 +311,7 @@ def add_HardwareServiceServicer_to_server(servicer, server):
 
  # This class is part of an EXPERIMENTAL API.
 class HardwareService:
-    """Provides exclusive motor-group control, read-only hardware telemetry, and cameras.
+    """Provides motor-group and hand control, hardware telemetry, and cameras.
     """
 
     @staticmethod
@@ -660,67 +692,6 @@ class HardwareService:
             metadata,
             _registered_method=True)
 
-
-class HandServiceStub:
-    """Missing associated documentation comment in .proto file."""
-
-    def __init__(self, channel):
-        """Constructor.
-
-        Args:
-            channel: A grpc.Channel.
-        """
-        self.GetHandState = channel.unary_unary(
-                '/bello.hardware.v1.HandService/GetHandState',
-                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.SerializeToString,
-                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.FromString,
-                _registered_method=True)
-        self.SetHandPositions = channel.unary_unary(
-                '/bello.hardware.v1.HandService/SetHandPositions',
-                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.SerializeToString,
-                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.FromString,
-                _registered_method=True)
-
-
-class HandServiceServicer:
-    """Missing associated documentation comment in .proto file."""
-
-    def GetHandState(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-    def SetHandPositions(self, request, context):
-        """Missing associated documentation comment in .proto file."""
-        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
-        context.set_details('Method not implemented!')
-        raise NotImplementedError('Method not implemented!')
-
-
-def add_HandServiceServicer_to_server(servicer, server):
-    rpc_method_handlers = {
-            'GetHandState': grpc.unary_unary_rpc_method_handler(
-                    servicer.GetHandState,
-                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.FromString,
-                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.SerializeToString,
-            ),
-            'SetHandPositions': grpc.unary_unary_rpc_method_handler(
-                    servicer.SetHandPositions,
-                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.FromString,
-                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.SerializeToString,
-            ),
-    }
-    generic_handler = grpc.method_handlers_generic_handler(
-            'bello.hardware.v1.HandService', rpc_method_handlers)
-    server.add_generic_rpc_handlers((generic_handler,))
-    server.add_registered_method_handlers('bello.hardware.v1.HandService', rpc_method_handlers)
-
-
- # This class is part of an EXPERIMENTAL API.
-class HandService:
-    """Missing associated documentation comment in .proto file."""
-
     @staticmethod
     def GetHandState(request,
             target,
@@ -735,7 +706,7 @@ class HandService:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/bello.hardware.v1.HandService/GetHandState',
+            '/bello.hardware.v1.HardwareService/GetHandState',
             bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateRequest.SerializeToString,
             bello_dot_hardware_dot_v1_dot_hardware__pb2.GetHandStateResponse.FromString,
             options,
@@ -762,7 +733,7 @@ class HandService:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/bello.hardware.v1.HandService/SetHandPositions',
+            '/bello.hardware.v1.HardwareService/SetHandPositions',
             bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsRequest.SerializeToString,
             bello_dot_hardware_dot_v1_dot_hardware__pb2.SetHandPositionsResponse.FromString,
             options,

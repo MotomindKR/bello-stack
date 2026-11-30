@@ -267,7 +267,7 @@ impl ControlSession {
             .map_err(|_| Error::InvalidArgument("hand command validity is too large".into()))?;
         self.group
             .robot
-            .hand_service
+            .hardware
             .clone()
             .set_hand_positions(SetHandPositionsRequest {
                 name: name.into(),
