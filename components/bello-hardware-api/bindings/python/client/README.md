@@ -13,7 +13,7 @@ from bello_hardware import Robot
 
 with Robot.connect() as robot:
     print(robot.inventory.group_names)
-    frame = robot.states().read(timeout=1.0)
+    frame = robot.state_frame(timeout=1.0)
     for motor in frame.motors:
         print(motor.coordinate, motor.position)
 ```
@@ -22,10 +22,25 @@ with Robot.connect() as robot:
 | --- | --- |
 | `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
 | `robot.refresh_inventory()` | Fetch and cache new inventory. Existing groups and readers keep their snapshot. |
-| `robot.states(groups=..., imus=...).read(timeout=...)` | One complete frame for the selection. Check sample ages, round-trip time, and sample span before using it for control. |
+| `robot.state_frame(groups=..., imus=..., timeout=...)` | One complete frame for the selection. Check sample ages, round-trip time, and sample span before using it for control. |
 | `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
 
 The default endpoint is `http://127.0.0.1:50051`. Pass an HTTPS URL or Unix socket path such as `unix:///run/bello/hardwared.sock` to `Robot.connect()`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
+
+## Subscribe to events and camera frames
+
+Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.states(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
+
+```python
+with Robot.connect() as robot:
+    for camera in robot.cameras().cameras:
+        print(camera.name, camera.width, camera.height)
+    with robot.watch_frames("stereo", mode="latest") as frames:
+        frame = next(frames)
+        print(frame.sequence, frame.capture_ns, len(frame.jpeg))
+```
+
+Use `mode="ordered"` for recording. A slow recording subscriber gets an error if it misses frames. When a camera disconnects, rediscover it before starting another subscription. Exiting the context closes the stream.
 
 ## Control a motor group
 
@@ -53,4 +68,4 @@ with Robot.connect() as robot:
 
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md)
 
-[Record telemetry](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Direct RPCs](../../../../../docs/api.md#direct-clients) · [Development](../../../../../docs/development.md)
+[Record state frames](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Direct RPCs](../../../../../docs/api.md#direct-clients) · [Development](../../../../../docs/development.md)

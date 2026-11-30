@@ -6,6 +6,7 @@ from contextlib import suppress
 from typing import Any, Literal, Protocol
 
 import grpc  # type: ignore[import-untyped]
+from bello_hardware_api import camera_pb2 as camera
 from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc
 
@@ -14,8 +15,9 @@ from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import RobotStateReader
 from .power import PowerBoardReader
+from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
-from .types import HandSample, HandState
+from .types import HandSample, HandState, HardwareStateFrame
 
 
 class _Closeable(Protocol):
@@ -99,6 +101,44 @@ class Robot:
             groups=groups,
             imus=imus,
         )
+
+    def state_frame(
+        self,
+        *,
+        groups: tuple[str, ...] = (),
+        imus: tuple[str, ...] = (),
+        timeout: float | None = None,
+    ) -> HardwareStateFrame:
+        """Read one complete frame, including the selected motors, groups, and IMUs."""
+        return self.states(groups=groups, imus=imus).read(timeout=timeout)
+
+    def watch_telemetry(
+        self,
+        *,
+        kinds: tuple[TelemetryKind, ...] = ALL_TELEMETRY,
+        groups: tuple[str, ...] = (),
+        imus: tuple[str, ...] = (),
+        power_boards: tuple[str, ...] = (),
+        reconnect: bool = True,
+        reconnect_delay: float = 0.2,
+    ) -> TelemetryStream:
+        """Subscribe to individual events. A resumed stream yields TelemetryReconnected."""
+        return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect, reconnect_delay)
+
+    def cameras(self) -> camera.GetCamerasResponse:
+        """Discover the current cameras and any host-local JPEG sockets."""
+        self._ensure_open()
+        try:
+            catalog: camera.GetCamerasResponse = self._stub.GetCameras(
+                camera.GetCamerasRequest(), timeout=self._rpc_timeout
+            )
+        except grpc.RpcError as error:
+            raise rpc_error("get cameras", error) from error
+        return catalog
+
+    def watch_frames(self, name: str, *, mode: FrameMode = "latest") -> FrameStream:
+        """Stream original JPEG frames. Ordered subscribers receive an error if they lag."""
+        return FrameStream(self, name, mode)
 
     def hand_state(self, name: str) -> HandState:
         """Read the latest position and fault samples, each absent until first received."""

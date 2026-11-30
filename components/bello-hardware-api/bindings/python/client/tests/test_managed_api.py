@@ -1,0 +1,223 @@
+from __future__ import annotations
+
+import threading
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from typing import Any
+
+import grpc  # type: ignore[import-untyped]
+import pytest
+from bello_hardware_api import camera_pb2 as camera
+from bello_hardware_api import hardware_pb2 as proto
+from bello_hardware_api import hardware_pb2_grpc as rpc
+
+from bello_hardware import RequestError, Robot, TelemetryEvent, TelemetryReconnected
+
+from .conftest import FakeHardware
+
+
+class ManagedHardware(FakeHardware):
+    def __init__(self) -> None:
+        super().__init__()
+        self.telemetry_requests: list[proto.WatchTelemetryRequest] = []
+        self.disconnect_before_event = False
+        self.idle_reconnect = False
+        self.release_idle_stream = threading.Event()
+        self.frame_requests: list[camera.WatchFramesRequest] = []
+        self.read_started = threading.Event()
+        self.read_cancelled = threading.Event()
+        self.jpeg = b"\xff\xd8" + bytes(4 * 1024 * 1024) + b"\xff\xd9"
+
+    def WatchTelemetry(
+        self, request: proto.WatchTelemetryRequest, context: Any
+    ) -> Iterator[proto.WatchTelemetryResponse]:
+        self.telemetry_requests.append(request)
+        if self.disconnect_before_event and len(self.telemetry_requests) == 1:
+            context.send_initial_metadata(())
+            context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected before first event")
+        if self.idle_reconnect:
+            if len(self.telemetry_requests) == 2:
+                context.abort(grpc.StatusCode.UNAVAILABLE, "subscription rejected")
+            context.send_initial_metadata(())
+            self.release_idle_stream.wait(timeout=5)
+        yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group="leg"))
+        yield proto.WatchTelemetryResponse(
+            monotonic_ns=10,
+            motor=proto.MotorTelemetry(group="leg", motor_name="hip_motor", position=0.25),
+        )
+        if len(self.telemetry_requests) == 1:
+            context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected")
+        yield proto.WatchTelemetryResponse(
+            monotonic_ns=11,
+            health=proto.HealthTelemetry(component="grpc_telemetry", dropped_events=5),
+        )
+
+    def GetCameras(
+        self, request: camera.GetCamerasRequest, context: Any
+    ) -> camera.GetCamerasResponse:
+        return camera.GetCamerasResponse(
+            cameras=[
+                camera.Camera(name="stereo", width=3200, height=1200, fps=30, source="mujoco")
+            ],
+            local_sources={"stereo": camera.LocalCameraSource(unixfd_socket="/tmp/source")},
+        )
+
+    def WatchFrames(
+        self, request: camera.WatchFramesRequest, context: Any
+    ) -> Iterator[camera.WatchFramesResponse]:
+        self.frame_requests.append(request)
+        if request.name != "stereo":
+            context.abort(grpc.StatusCode.NOT_FOUND, "unknown camera")
+        yield camera.WatchFramesResponse(
+            frame=camera.Frame(
+                name="stereo",
+                jpeg=self.jpeg,
+                sequence=7,
+                capture_ns=100,
+                received_ns=120,
+                flags=2,
+                simulation_time_ns=0,
+            )
+        )
+        if not request.latest_only:
+            context.abort(grpc.StatusCode.RESOURCE_EXHAUSTED, "camera consumer missed frames")
+        context.add_callback(self.read_cancelled.set)
+        self.read_started.set()
+        self.read_cancelled.wait(timeout=5)
+
+
+@pytest.fixture
+def managed_server() -> Iterator[tuple[str, ManagedHardware]]:
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        server = grpc.server(executor)
+        service = ManagedHardware()
+        rpc.add_HardwareServiceServicer_to_server(service, server)  # type: ignore[no-untyped-call]
+        port = server.add_insecure_port("127.0.0.1:0")
+        server.start()
+        try:
+            yield f"http://127.0.0.1:{port}", service
+        finally:
+            server.stop(grace=0).wait()
+
+
+def test_one_shot_snapshot(managed_server: tuple[str, ManagedHardware]) -> None:
+    endpoint, service = managed_server
+    with Robot.connect(endpoint) as robot:
+        frame = robot.state_frame(groups=("leg",), imus=("body",))
+        assert {m.coordinate for m in frame.motors} == {"hip", "knee"}
+        assert service.state_frame_calls == 1
+        assert not service.telemetry_requests
+
+
+def test_filtered_stream_reports_gaps_and_resubscriptions(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_telemetry(kinds=("motor",), groups=("leg",), reconnect_delay=0.001) as events,
+    ):
+        motor = next(events)
+        assert isinstance(motor, TelemetryEvent) and isinstance(motor.payload, proto.MotorTelemetry)
+        assert (motor.monotonic_ns, motor.payload.position) == (10, 0.25)
+        assert isinstance(next(events), TelemetryReconnected)
+        assert next(events) == motor
+        loss = next(events)
+        assert isinstance(loss, TelemetryEvent) and isinstance(loss.payload, proto.HealthTelemetry)
+        assert loss.payload.dropped_events == 5
+        with pytest.raises(StopIteration):
+            next(events)
+        assert (
+            service.telemetry_requests
+            == [proto.WatchTelemetryRequest(groups=["leg"], include_motors=True)] * 2
+        )
+
+
+def test_stream_reconnects_before_first_payload(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_before_event = True
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_telemetry(kinds=("motor",), reconnect_delay=0.001) as events,
+    ):
+        assert isinstance(next(events), TelemetryReconnected)
+        event = next(events)
+        assert isinstance(event, TelemetryEvent) and isinstance(event.payload, proto.MotorTelemetry)
+        assert event.payload.position == 0.25
+        assert len(service.telemetry_requests) == 2
+
+
+def test_idle_resubscription_reports_reconnected_at_headers(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_before_event = True
+    service.idle_reconnect = True
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_telemetry(kinds=("motor",), reconnect_delay=0.001) as events,
+        ThreadPoolExecutor(max_workers=1) as executor,
+    ):
+        waiting = executor.submit(next, events)
+        try:
+            assert isinstance(waiting.result(timeout=2), TelemetryReconnected)
+            assert len(service.telemetry_requests) == 3
+        finally:
+            service.release_idle_stream.set()
+        event = next(events)
+        assert isinstance(event, TelemetryEvent) and isinstance(event.payload, proto.MotorTelemetry)
+
+
+def test_stream_without_reconnect_surfaces_error(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    with Robot.connect(endpoint) as robot:
+        events = robot.watch_telemetry(kinds=("motor",), reconnect=False)
+        next(events)
+        with pytest.raises(RequestError) as failure:
+            next(events)
+        assert failure.value.code == "UNAVAILABLE"
+        assert len(service.telemetry_requests) == 1
+
+
+def test_ordered_camera_keeps_large_frames_and_reports_loss(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    with Robot.connect(endpoint) as robot:
+        catalog = robot.cameras()
+        assert [(c.name, c.width, c.height) for c in catalog.cameras] == [("stereo", 3200, 1200)]
+        assert catalog.local_sources["stereo"].unixfd_socket == "/tmp/source"
+        with robot.watch_frames("stereo", mode="ordered") as frames:
+            frame = next(frames)
+            assert frame.jpeg == service.jpeg
+            assert (frame.sequence, frame.capture_ns, frame.received_ns, frame.flags) == (
+                7,
+                100,
+                120,
+                2,
+            )
+            assert frame.HasField("simulation_time_ns") and frame.simulation_time_ns == 0
+            with pytest.raises(RequestError) as failure:
+                next(frames)
+            assert failure.value.code == "RESOURCE_EXHAUSTED"
+        assert not service.frame_requests[0].latest_only
+
+
+def test_robot_close_cancels_blocked_camera_read(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    with Robot.connect(endpoint) as robot:
+        frames = robot.watch_frames("stereo")
+        next(frames)
+        assert service.read_started.wait(timeout=2)
+        assert service.frame_requests[0].latest_only
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            blocked = executor.submit(next, frames, None)
+            robot.close()
+            assert blocked.result(timeout=2) is None
+        assert service.read_cancelled.wait(timeout=2)

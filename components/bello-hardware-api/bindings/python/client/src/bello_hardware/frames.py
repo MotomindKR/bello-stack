@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Set
 from typing import TYPE_CHECKING
@@ -44,8 +45,8 @@ class RobotStateReader:
 
     def read(self, timeout: float | None = None) -> HardwareStateFrame:
         """Wait for a complete snapshot and conservatively measure the full delay."""
-        if timeout is not None and timeout <= 0.0:
-            raise ValueError("state frame timeout must be positive")
+        if timeout is not None and (not math.isfinite(timeout) or timeout <= 0.0):
+            raise ValueError("state frame timeout must be positive and finite")
         self._robot._ensure_open()
         timeout_seconds = self._robot._rpc_timeout if timeout is None else timeout
         deadline = time.monotonic() + timeout_seconds

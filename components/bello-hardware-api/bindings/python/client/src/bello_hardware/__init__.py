@@ -1,11 +1,17 @@
 """Blocking Python interface to the Bello hardware daemon."""
 
 from bello_hardware_api.hardware_pb2 import (
+    CommandPolicyTelemetry,
     CommandResult,
     DeviceState,
     GroupCause,
     GroupState,
+    GroupTelemetry,
     HandMode,
+    HealthTelemetry,
+    ImuTelemetry,
+    MotorTelemetry,
+    PowerBoardTelemetry,
 )
 
 from ._inventory import Inventory, MotorGroup
@@ -44,6 +50,14 @@ from .power import (
     VoltageCurrent,
 )
 from .robot import Robot
+from .streams import (
+    FrameMode,
+    FrameStream,
+    TelemetryEvent,
+    TelemetryKind,
+    TelemetryReconnected,
+    TelemetryStream,
+)
 from .tls import TlsCredentials
 from .types import (
     Bus,
@@ -71,6 +85,7 @@ __all__ = [
     "BelloError",
     "Bus",
     "CleanupError",
+    "CommandPolicyTelemetry",
     "CommandQueueFullError",
     "CommandReceipt",
     "CommandRejectedError",
@@ -83,14 +98,19 @@ __all__ = [
     "CoordinateTarget",
     "DeviceState",
     "DeviceStatus",
+    "FrameMode",
+    "FrameStream",
     "GroupCause",
     "GroupState",
+    "GroupTelemetry",
     "HandInfo",
     "HandMode",
     "HandSample",
     "HandState",
     "HardwareStateFrame",
+    "HealthTelemetry",
     "Imu",
+    "ImuTelemetry",
     "InvalidSessionStateError",
     "InvalidTargetError",
     "Inventory",
@@ -99,10 +119,12 @@ __all__ = [
     "Motor",
     "MotorGroup",
     "MotorLimits",
+    "MotorTelemetry",
     "PowerBattery",
     "PowerBoard",
     "PowerBoardReader",
     "PowerBoardSnapshot",
+    "PowerBoardTelemetry",
     "PowerEncoder",
     "PowerEnvironment",
     "PowerFlags",
@@ -122,6 +144,10 @@ __all__ = [
     "StateFrameGroup",
     "StateFrameImu",
     "StateFrameMotor",
+    "TelemetryEvent",
+    "TelemetryKind",
+    "TelemetryReconnected",
+    "TelemetryStream",
     "TlsCredentials",
     "Vector3",
     "VoltageCurrent",
