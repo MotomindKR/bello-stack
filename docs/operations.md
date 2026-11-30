@@ -92,8 +92,8 @@ RUST_LOG=info cargo run -p bello-state-estimatord -- \
 
 The process binds gRPC before opening hardware, so address conflicts fail
 without partially starting devices. Wait for the `Bello hardware daemon ready`
-log, then use `ListHardware` and health telemetry to inspect the buses, serial
-devices, and IMUs. A motor may remain `CONNECTING` until `EnableGroup`
+log, then inspect the SDK inventory and health telemetry for the buses, serial
+devices, and IMUs. A motor may remain `CONNECTING` until enabling its group
 turns on active feedback, so motor readiness is established by the enable
 operation rather than being a prerequisite for acquiring a lease. The API
 workflow is in [`api.md`](api.md#normal-control-workflow).
@@ -152,7 +152,7 @@ process after restoring the link and restart it when necessary. Hardwared can
 restore the bus while its group remains fault-latched; feedback and explicit
 group recovery are still required.
 
-The [Linux SocketCAN tests](development.md#host-vcan-integration-test) capture frames on vCAN to check command expiry and measure latency.
+The [Linux SocketCAN tests](development.md#testing) capture frames on vCAN to check command expiry and measure latency.
 
 ## Bello and Bello Mini emulation
 
@@ -186,19 +186,7 @@ calibration is complete. On the physical Mini Torso, verify motor addresses,
 directions, zeros, travel stops, and load sharing before enabling the hips.
 Both motors drive one joint and must be commanded together through `torso_pitch`.
 
-Inspect the estimator's `PoseService` on port 50053:
-
-```sh
-grpcurl -plaintext \
-  -import-path components/bello-pose-api/proto \
-  -proto bello/pose/v1/pose.proto \
-  -d '{"referenceFrame":"odom","trackedFrame":"pelvis_link"}' \
-  127.0.0.1:50053 bello.pose.v1.PoseService/WatchPose
-```
-
-Use the same request on port 50052 for MuJoCo ground truth.
-See the [pose estimator README](../components/bello-state-estimatord/README.md)
-for the estimator's configuration and frames.
+The estimator publishes odometry on port 50053. MuJoCo publishes ground truth on port 50052. Both use `odom` as the reference frame and `pelvis_link` as the tracked frame in the supplied profiles. [Estimator configuration](../components/bello-state-estimatord/README.md)
 
 ## Shutdown behavior
 
@@ -227,20 +215,16 @@ emergency-stop design remain necessary. See
 
 ## Diagnostics and troubleshooting
 
-Use the protobuf file explicitly because the server does not enable gRPC
-reflection:
+Connect with the [Python SDK](../components/bello-hardware-api/bindings/python/client/README.md) to inspect inventory and follow motor and health events. To narrow motor events to a group, pass its inventory name in the optional `groups` tuple.
 
-```sh
-PROTO_ROOT=components/bello-hardware-api/proto
-PROTO=bello/hardware/v1/hardware.proto
+```python
+from bello_hardware import Robot
 
-grpcurl -plaintext -import-path "$PROTO_ROOT" -proto "$PROTO" \
-  -d '{}' 127.0.0.1:50051 \
-  bello.hardware.v1.HardwareService/ListHardware
-
-grpcurl -plaintext -import-path "$PROTO_ROOT" -proto "$PROTO" \
-  -d '{"groups":["emulated_group"],"includeMotors":true,"includeHealth":true}' \
-  127.0.0.1:50051 bello.hardware.v1.HardwareService/WatchTelemetry
+with Robot.connect() as robot:
+    print(robot.inventory.buses, robot.inventory.serial_devices, robot.inventory.imus)
+    with robot.watch_telemetry(kinds=("motor", "health")) as events:
+        for event in events:
+            print(event)
 ```
 
 Useful CAN observations:
@@ -299,18 +283,7 @@ a production control path until its timing impact has been evaluated.
 
 Support the mechanism at its intended motor-zero pose before disabling torque. Disable and release every group sharing the target CAN bus. Stop other CAN tools and hand drivers on that bus. Hardwared confirms every configured motor on that bus reports stopped and fault-free before suspending feedback. Daemons using the same state directory claim each transport exclusively. A group spanning two buses stays unavailable for motion while either bus is reserved.
 
-Use `MotorConfigurationService` on a loopback TCP, Unix socket, or mutually authenticated TLS listener. For example, from the repository root with the Milly simulator running on localhost:
-
-```sh
-motor_config() {
-  grpcurl -plaintext -import-path components/bello-hardware-api/proto \
-    -proto bello/hardware/v1/hardware.proto -d "$2" 127.0.0.1:50051 \
-    "bello.hardware.v1.MotorConfigurationService/$1"
-}
-motor_config PrepareMotorConfiguration '{"motor":"joint_1","kind":"MOTOR_CONFIGURATION_KIND_ZERO"}'
-```
-
-The managed clients expose the same four operations on the robot connection.
+Open a managed client on a loopback TCP, Unix socket, or mutually authenticated TLS listener. Use the motor name from the inventory and save the operation ID returned by `prepare`.
 
 | Action | Rust | Python |
 | --- | --- | --- |
@@ -321,23 +294,18 @@ The managed clients expose the same four operations on the robot connection.
 
 For a firmware operation use `MotorConfigurationKind::Firmware` or `kind="firmware"`. After a disconnect, use the saved ID with `status` on a new connection. Poll until the phase is terminal, including after requesting cancellation.
 
-To read installed firmware without preparing an operation, call `HardwareService/ListHardware`. At startup and after a reconnect, hardwared queries each motor and checks the reported firmware family against its configured model. Each motor reports `firmwareVersion` when it answers. A missing or mismatched identity keeps its group idle and appears in the motor status detail. Other verified groups can enable normally. The field is absent when the version is unknown, feedback is stale, or the bus is reserved for maintenance.
+To read installed firmware, refresh the SDK inventory. At startup and after a reconnect, hardwared queries each motor and checks the reported firmware family against its configured model. Each motor reports `firmware_version` when it answers. A missing or mismatched identity keeps its group idle and appears in the motor status detail. Other verified groups can enable normally. The field is absent when the version is unknown, feedback is stale, or the bus is reserved for maintenance.
 
-```sh
-grpcurl -plaintext -import-path components/bello-hardware-api/proto \
-  -proto bello/hardware/v1/hardware.proto 127.0.0.1:50051 \
-  bello.hardware.v1.HardwareService/ListHardware |
-  jq '.motors[] | {name, firmwareVersion}'
+```python
+from bello_hardware import Robot
+
+with Robot.connect() as robot:
+    for motor in robot.refresh_inventory().motors:
+        print(motor.name, motor.firmware_version)
 ```
 
-Use the returned ID in `GetMotorConfiguration`. At `READY`, review the motor UUID and shaft angle. Commit sets the motor's current position to zero. For firmware, prepare with `MOTOR_CONFIGURATION_KIND_FIRMWARE` and review the installed and target versions. Hardwared embeds the RobStride images listed in the [setup tool catalog](https://github.com/MotomindKR/motor-setup-tool/blob/3437f89e0969b394fc729ec5945d29065eef6985/src/firmware_catalog.json). The build verifies their SHA-256 hashes. A weekly CI job checks the vendor release for changes. Firmware updates work offline. RobStride bootloader frames use host ID 0xFD. Normal control and post-update readback use the configured bus host ID. The simulated CAN transport uses a small fixture image and the emulator keeps its calibration and firmware version in memory.
+Check the prepared operation with `status`. At `READY`, review the motor UUID and shaft angle. Commit sets the motor's current position to zero. For firmware, review the installed and target versions before committing. Hardwared embeds the RobStride images listed in the [setup tool catalog](https://github.com/MotomindKR/motor-setup-tool/blob/3437f89e0969b394fc729ec5945d29065eef6985/src/firmware_catalog.json). The build verifies their SHA-256 hashes. A weekly CI job checks the vendor release for changes. Firmware updates work offline. RobStride bootloader frames use host ID 0xFD. Normal control and post-update readback use the configured bus host ID. The simulated CAN transport uses a small fixture image and the emulator keeps its calibration and firmware version in memory.
 
-```sh
-motor_config GetMotorConfiguration '{"id":"<operation ID>"}'
-motor_config CommitMotorConfiguration '{"id":"<operation ID>"}'
-motor_config GetMotorConfiguration '{"id":"<operation ID>"}'
-```
+A prepared operation expires after two minutes. Use `cancel` to release it earlier. After committing, poll the same ID until the result is terminal. Disconnecting the client leaves the write running. A verified write reports `SUCCEEDED`. If a group cannot resume healthy, stopped feedback afterward, it enters `FAULT` and the operation detail identifies the motor and reason. Check the group state before acquiring a new motion lease.
 
-A prepared operation expires after two minutes. Use `CancelMotorConfiguration` to release it earlier. After committing, poll the same ID until the result is terminal. Disconnecting the client leaves the write running. A verified write reports `SUCCEEDED`. If a group cannot resume healthy, stopped feedback afterward, it enters `FAULT` and the operation detail identifies the motor and reason. Check the group state before acquiring a new motion lease.
-
-An `UNVERIFIED` result means hardwared started the write and could not confirm its outcome. The affected groups enter `FAULT` and the CAN bus resumes monitoring. Check the motor's firmware or mechanical zero, then acquire a lease and call `RecoverGroup` for each faulted group. Recovery requires healthy, stopped feedback and returns the group to `IDLE`. The operation retains its `UNVERIFIED` result. Restarting hardwared clears the in-memory operation and fault.
+An `UNVERIFIED` result means hardwared started the write and could not confirm its outcome. The affected groups enter `FAULT` and the CAN bus resumes monitoring. Check the motor's firmware or mechanical zero, then open a control session and call `recover` for each faulted group. Recovery requires healthy, stopped feedback and returns the group to `IDLE`. The operation retains its `UNVERIFIED` result. Restarting hardwared clears the in-memory operation and fault.

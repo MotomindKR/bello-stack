@@ -42,7 +42,7 @@ The [seven-axis Milly](../descriptions/milly-7dof/) and [dual stereo fixture](..
 
 ### Linker O6 hands
 
-On the dual Milly O6 profiles, `ListHardware` returns the two hands from the
+On the dual Milly O6 profiles, the SDK inventory lists the two hands from the
 `hands` section of `hardware.yaml` separately from the 14 arm motors. The deployment's top-level
 `hand_mode` selects how hardwared uses the existing arm buses.
 
@@ -52,7 +52,7 @@ On the dual Milly O6 profiles, `ListHardware` returns the two hands from the
 | `monitor` | Read six positions and six fault bytes per hand | SocketCAN, GS-USB, UDP simulation |
 | `control` | Monitor and accept one-shot position targets under the arm group lease | UDP simulation |
 
-`HardwareService.GetHandState` returns positions and faults in the axis order from
+`robot.hand_state` returns positions and faults in the axis order from
 inventory. Each register has its own monotonic receipt time and stale flag. An
 absent sample means the daemon has yet to accept a reply. A poll accepts a
 matching reply within 150 ms. Samples go stale after 440 ms, a bus reconnect,
@@ -62,8 +62,8 @@ In control mode the group requires fresh positions and clear faults from both ha
 Hand loss or a hand fault during control triggers the arm group's fault policy.
 After recovery, start the group and send a new target.
 
-`HardwareService.SetHandPositions` takes the hand name, group lease token, six raw
-position bytes and `valid_for_ms` (1–250). Success acknowledges transmission.
+On a running arm session, `control.set_hand_positions` takes the hand name, six raw
+position bytes and a validity of 1–250 ms (seconds in Python, a duration in Rust). Success acknowledges transmission.
 Read measured positions to observe motion. Each active hand reserves up to 50
 outgoing frames and 50 replies per second, or 1.5% of a 1 Mbit/s bus under the
 daemon's 150-bit frame budget. Hardwared polls positions and faults only.
@@ -107,7 +107,7 @@ coefficient from each receive interval keeps the physical cutoff stable when
 feedback timing varies. The first sample, and the first sample after a
 non-increasing timestamp or a gap longer than the motor group's feedback
 timeout, passes through unchanged. Filtering affects motor values published by
-`WatchTelemetry` and `GetStateFrame`; raw protocol feedback remains
+`watch_telemetry` and `state_frame`; raw protocol feedback remains
 authoritative for internal motor health and safety checks.
 
 `imu_filter` applies independent timestamp-aware first-order low-pass filters
@@ -198,7 +198,7 @@ access must be restricted.
 
 See [`api/grpc/spec.rs`](../components/bello-hardwared/src/api/grpc/spec.rs)
 for validation and the
-[protobuf API](../components/bello-hardware-api/proto/bello/hardware/v1/hardware.proto)
+[control workflow](api.md#normal-control-workflow)
 for lease semantics.
 
 ### Description `serial_devices` and `imus`

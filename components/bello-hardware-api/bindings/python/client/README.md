@@ -68,7 +68,7 @@ with Robot.connect() as robot:
 
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md)
 
-[Record state frames](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Direct RPCs](../../../../../docs/api.md#direct-clients) · [Development](../../../../../docs/development.md)
+[Record state frames](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Hardware client guide](../../../../../docs/api.md) · [Development](../../../../../docs/development.md)
 
 ## Motor maintenance
 

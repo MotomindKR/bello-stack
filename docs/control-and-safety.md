@@ -171,7 +171,7 @@ reserves the same wire budget against the original target validity deadline,
 without a new one-period assembly/handoff deadline on every repeat. A moderate
 average bus load does not guarantee Linux scheduling deadlines.
 
-`StartControl` installs the first command directly; stream commands are accepted
+Starting the control session installs the first command directly; stream commands are accepted
 only in `Running`. Expired commands are rejected at admission. When a retained
 target expires, TX stops repeating it and the group moves to `Damped` with the
 command-timeout response. Repetition never extends validity in either mode.
@@ -188,7 +188,7 @@ and [`control/group.rs`](../components/bello-hardwared/src/control/group.rs).
 Command admission on the group thread verifies, in order:
 
 1. the lease generation is still current and nonzero;
-2. the group is `Damped` for the initial `StartControl` command or `Running`
+2. the group is `Damped` for the initial control command or `Running`
    for a stream command;
 3. the command deadline is still in the future;
 4. the sequence is newer than the previous retained sequence for the current

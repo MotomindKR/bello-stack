@@ -63,9 +63,9 @@ Measure the mounting transforms and intrinsics before using the images for calib
 The robot’s `hardware.yaml` supplies the mount, layout, FPS, and calibration file for each stream.
 The configured width and height apply to each eye. The simulator applies each lens’s optional
 fisheye calibration, packs stereo left-to-right, then uses GStreamer to encode one JPEG.
-`GetCameras` reports the encoded dimensions, layout and host-local GStreamer socket.
-`WatchFrames` delivers the same JPEG with its capture timestamp and sequence number.
-Hardwared serves both RPCs. For a physical Milly, bind the same camera name to its Linux video device in the deployment. [Camera configuration](../../docs/configuration.md#cameras)
+`robot.cameras()` reports the encoded dimensions, layout and host-local GStreamer socket.
+`robot.watch_frames` delivers the same JPEG with its capture timestamp and sequence number.
+For a physical Milly, bind the same camera name to its Linux video device in the deployment. [Camera configuration](../../docs/configuration.md#cameras)
 
 A camera failure interrupts the stream while physics continues.
 
@@ -130,14 +130,18 @@ cargo run -p bello-hardwared -- --config components/bello-hardwared/config/milly
 
 The hardware daemon at `127.0.0.1:50051` publishes one `stereo` stream. Each 3200 × 1200 JPEG contains the left and right 1600 × 1200 exposures from one simulation snapshot.
 
-For high-resolution streams, allow 32 MiB per gRPC response (`MAX_FRAME_MESSAGE_BYTES` in Rust or `grpc.max_receive_message_length` in Python). Detailed scenes can exceed the common 4 MiB client default. GStreamer and gRPC carry the original encoded JPEG at the same quality.
+Both SDKs support camera frames up to 32 MiB. GStreamer and the SDKs receive the same encoded JPEG.
 
-To discover the local socket, run the following command from the repository root. Pass the returned `localSources.stereo.unixfdSocket` to `unixfdsrc` on the same host. Discover it again when the publisher restarts.
+With the [Python SDK installed](../bello-hardware-api/bindings/python/client/README.md), discover the stereo socket on the camera host and pass it to GStreamer. Run this again after the publisher restarts.
 
 ```sh
-grpcurl -plaintext -import-path components/bello-hardware-api/proto \
-  -proto bello/hardware/v1/hardware.proto 127.0.0.1:50051 \
-  bello.hardware.v1.HardwareService/GetCameras
+CAMERA_SOCKET=$(python - <<'PYTHON'
+from bello_hardware import Robot
+
+with Robot.connect() as robot:
+    print(robot.cameras().local_sources["stereo"].unixfd_socket)
+PYTHON
+)
 gst-launch-1.0 unixfdsrc socket-path="$CAMERA_SOCKET" ! jpegdec ! videoconvert ! autovideosink
 ```
 

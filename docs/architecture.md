@@ -200,7 +200,7 @@ and [`hardware/imu/ebimu.rs`](../components/bello-hardwared/src/hardware/imu/ebi
 Transports, motors, sensors, command policy, and groups publish timestamped
 domain events to one broadcaster. gRPC applies per-subscriber filters and
 reports subscriber-local lag as a health event. External diagnostic consumers
-use `WatchTelemetry`. Control-loop consumers use client-paced `GetStateFrame`
+use `watch_telemetry`. Control-loop consumers use client-paced `state_frame`
 requests, which sample the latest motor, IMU, and group caches into one complete
 response with per-sample timing without draining the event broadcaster. The
 daemon does not own visualization or durable storage. Telemetry capacity is the

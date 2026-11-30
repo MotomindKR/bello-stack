@@ -86,7 +86,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `disable().await?` | Disable the motors directly and keep the lease. |
 | `shutdown().await?` / `release().await?` | Shut down to disable and release. Use release alone to leave a running group damped. |
 
-A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Direct RPCs](../../../../../docs/api.md#direct-clients)
+A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
 
 ## Motor maintenance
 
