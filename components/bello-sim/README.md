@@ -69,7 +69,7 @@ For a physical Milly, bind the same camera name to its Linux video device in the
 
 A camera failure interrupts the stream while physics continues.
 
-Preview Milly’s deployment-selected streams with `camera_preview preview --config components/bello-sim/config/emulator_milly_7dof_gimbal.yaml`. For a standalone preview, select a model and an independent camera profile as shown below. Both modes run without CAN devices. Native installations need GStreamer 1.28 or later with the base, good, and bad plugins.
+Preview Milly’s deployment-selected streams with `camera_preview preview --config components/bello-sim/config/emulator_milly_7dof_gimbal.yaml`. For a standalone preview, select a model and an independent camera profile as shown below. Both modes run without CAN devices. Native installations need GStreamer 1.28.9 or later with the base, good, and bad plugins.
 
 ```sh
 cargo run -p bello-sim --example camera_preview -- preview \

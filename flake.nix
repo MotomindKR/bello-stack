@@ -2,9 +2,11 @@
   description = "Development environment for the Bello hardware stack";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # GStreamer 1.28.9 fixes unixfdsink shutdown during camera reconnect.
+  inputs.nixpkgs-gstreamer.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
   inputs.nixpkgs-mujoco.url = "github:NixOS/nixpkgs/06a21ded0b150acacc0d132ff61e6693d4c771de";
 
-  outputs = { self, nixpkgs, nixpkgs-mujoco }:
+  outputs = { self, nixpkgs, nixpkgs-gstreamer, nixpkgs-mujoco }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "aarch64-darwin" ];
       forAllSystems = nixpkgs.lib.genAttrs systems;
@@ -14,7 +16,7 @@
           pkgs = import nixpkgs { inherit system; };
           mujoco = nixpkgs-mujoco.legacyPackages.${system}.mujoco;
           inherit (pkgs.stdenv.hostPlatform) isLinux;
-          mediaPlugins = with pkgs.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad ];
+          mediaPlugins = with nixpkgs-gstreamer.legacyPackages.${system}.gst_all_1; [ gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad ];
           runtimeLibraries = [
             pkgs.stdenv.cc.cc.lib
             pkgs.libglvnd

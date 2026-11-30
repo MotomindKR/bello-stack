@@ -422,7 +422,7 @@ YAML merge keys (`<<`) are unsupported.
 
 ## Cameras
 
-Hardwared captures cameras in-process on dedicated threads. The default Unix build links GStreamer. Capture requires GStreamer 1.28+ with the unixfd plugin. Camera clients connect to the configured hardware gRPC listeners and use their TLS settings.
+Hardwared captures cameras in-process on dedicated threads. The default Unix build links GStreamer. Capture requires GStreamer 1.28.9 or later with the unixfd plugin. Camera clients connect to the configured hardware gRPC listeners and use their TLS settings.
 
 Declare each logical stream in the robot's `hardware.yaml`. The mount is a URDF link. The per-eye calibration file resolves relative to the hardware description and supplies the image dimensions, optical transforms, intrinsics, and optional fisheye coefficients.
 
