@@ -310,6 +310,17 @@ motor_config() {
 motor_config PrepareMotorConfiguration '{"motor":"joint_1","kind":"MOTOR_CONFIGURATION_KIND_ZERO"}'
 ```
 
+The managed clients expose the same four operations on the robot connection.
+
+| Action | Rust | Python |
+| --- | --- | --- |
+| Prepare and save the operation ID | `robot.maintenance().prepare(motor, MotorConfigurationKind::Zero).await?` | `robot.maintenance.prepare(motor, kind="zero")` |
+| Inspect the phase and review details | `robot.maintenance().status(&id).await?` | `robot.maintenance.status(operation_id)` |
+| Start the reviewed operation | `robot.maintenance().commit(&id).await?` | `robot.maintenance.commit(operation_id)` |
+| Cancel a prepared operation | `robot.maintenance().cancel(&id).await?` | `robot.maintenance.cancel(operation_id)` |
+
+For a firmware operation use `MotorConfigurationKind::Firmware` or `kind="firmware"`. After a disconnect, use the saved ID with `status` on a new connection. Poll until the phase is terminal, including after requesting cancellation.
+
 To read installed firmware without preparing an operation, call `HardwareService/ListHardware`. At startup and after a reconnect, hardwared queries each motor and checks the reported firmware family against its configured model. Each motor reports `firmwareVersion` when it answers. A missing or mismatched identity keeps its group idle and appears in the motor status detail. Other verified groups can enable normally. The field is absent when the version is unknown, feedback is stale, or the bus is reserved for maintenance.
 
 ```sh
