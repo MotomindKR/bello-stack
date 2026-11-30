@@ -7,7 +7,8 @@ mod jpeg;
 mod projection;
 use crate::{Simulation, model};
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::camera::{self as proto, monotonic_ns, sim_pipe};
+use bello_hardware_api as proto;
+use bello_hardware_api::camera::{monotonic_ns, sim_pipe};
 use mujoco_rs::prelude::*;
 use nalgebra::{Isometry3, Quaternion, Translation3, UnitQuaternion, Vector3};
 use std::{
@@ -225,7 +226,7 @@ impl Eye {
     fn new(
         model: &MjModel,
         link: &str,
-        lens: &proto::config::Lens,
+        lens: &proto::camera::config::Lens,
         width: u32,
         height: u32,
     ) -> Result<Self> {
@@ -474,7 +475,7 @@ pub fn render(model_path: &Path, config_path: &Path) -> Result<()> {
                 None => first,
             };
             let jpeg = encoder.encode(image, c.fps)?;
-            publisher.publish(proto::Frame {
+            publisher.publish(proto::CameraFrame {
                 name: c.name.clone(),
                 sequence,
                 capture_ns,

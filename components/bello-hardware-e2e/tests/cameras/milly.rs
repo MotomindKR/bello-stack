@@ -1,6 +1,6 @@
 use crate::support::{process::ManagedProcess, sim};
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::camera::CameraLayout;
+use bello_hardware_api::CameraLayout;
 use bello_hardware_client::{Error, FrameMode, Robot};
 use serde_yaml::Value;
 use std::{

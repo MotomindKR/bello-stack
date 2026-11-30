@@ -7,7 +7,6 @@ from typing import Any
 
 import grpc  # type: ignore[import-untyped]
 import pytest
-from bello_hardware_api import camera_pb2 as camera
 from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc as rpc
 
@@ -23,7 +22,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         self.disconnect_before_event = False
         self.idle_reconnect = False
         self.release_idle_stream = threading.Event()
-        self.frame_requests: list[camera.WatchFramesRequest] = []
+        self.frame_requests: list[proto.WatchFramesRequest] = []
         self.read_started = threading.Event()
         self.read_cancelled = threading.Event()
         self.jpeg = b"\xff\xd8" + bytes(4 * 1024 * 1024) + b"\xff\xd9"
@@ -55,23 +54,21 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         )
 
     def GetCameras(
-        self, request: camera.GetCamerasRequest, context: Any
-    ) -> camera.GetCamerasResponse:
-        return camera.GetCamerasResponse(
-            cameras=[
-                camera.Camera(name="stereo", width=3200, height=1200, fps=30, source="mujoco")
-            ],
-            local_sources={"stereo": camera.LocalCameraSource(unixfd_socket="/tmp/source")},
+        self, request: proto.GetCamerasRequest, context: Any
+    ) -> proto.GetCamerasResponse:
+        return proto.GetCamerasResponse(
+            cameras=[proto.Camera(name="stereo", width=3200, height=1200, fps=30, source="mujoco")],
+            local_sources={"stereo": proto.LocalCameraSource(unixfd_socket="/tmp/source")},
         )
 
     def WatchFrames(
-        self, request: camera.WatchFramesRequest, context: Any
-    ) -> Iterator[camera.WatchFramesResponse]:
+        self, request: proto.WatchFramesRequest, context: Any
+    ) -> Iterator[proto.WatchFramesResponse]:
         self.frame_requests.append(request)
         if request.name != "stereo":
             context.abort(grpc.StatusCode.NOT_FOUND, "unknown camera")
-        yield camera.WatchFramesResponse(
-            frame=camera.Frame(
+        yield proto.WatchFramesResponse(
+            frame=proto.CameraFrame(
                 name="stereo",
                 jpeg=self.jpeg,
                 sequence=7,

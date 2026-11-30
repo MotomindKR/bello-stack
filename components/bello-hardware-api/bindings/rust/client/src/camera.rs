@@ -1,9 +1,9 @@
-use bello_hardware_api::camera::{GetCamerasRequest, MAX_FRAME_MESSAGE_BYTES, WatchFramesRequest};
+use bello_hardware_api::{GetCamerasRequest, WatchFramesRequest, camera::MAX_FRAME_MESSAGE_BYTES};
 use tokio_stream::{Stream, StreamExt};
 
 use crate::{Error, Robot};
 
-pub use bello_hardware_api::camera::{Frame as CameraFrame, GetCamerasResponse as CameraCatalog};
+pub use bello_hardware_api::{CameraFrame, GetCamerasResponse as CameraCatalog};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FrameMode {

@@ -1,5 +1,4 @@
 # mypy: ignore-errors
-from . import camera_pb2 as _camera_pb2
 from google.protobuf.internal import containers as _containers
 from google.protobuf.internal import enum_type_wrapper as _enum_type_wrapper
 from google.protobuf import descriptor as _descriptor
@@ -104,6 +103,12 @@ class CommandResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     COMMAND_RESULT_CONTROLLER_STOPPED: _ClassVar[CommandResult]
     COMMAND_RESULT_EXPIRED: _ClassVar[CommandResult]
 
+class CameraLayout(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
+    __slots__ = ()
+    CAMERA_LAYOUT_UNSPECIFIED: _ClassVar[CameraLayout]
+    CAMERA_LAYOUT_MONO: _ClassVar[CameraLayout]
+    CAMERA_LAYOUT_STEREO_SIDE_BY_SIDE: _ClassVar[CameraLayout]
+
 class HandMode(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     HAND_MODE_UNSPECIFIED: _ClassVar[HandMode]
@@ -178,6 +183,9 @@ COMMAND_RESULT_UNSAFE: CommandResult
 COMMAND_RESULT_SUPERSEDED: CommandResult
 COMMAND_RESULT_CONTROLLER_STOPPED: CommandResult
 COMMAND_RESULT_EXPIRED: CommandResult
+CAMERA_LAYOUT_UNSPECIFIED: CameraLayout
+CAMERA_LAYOUT_MONO: CameraLayout
+CAMERA_LAYOUT_STEREO_SIDE_BY_SIDE: CameraLayout
 HAND_MODE_UNSPECIFIED: HandMode
 HAND_MODE_DISABLED: HandMode
 HAND_MODE_MONITOR: HandMode
@@ -364,6 +372,81 @@ class GroupInfo(_message.Message):
 class ListHardwareRequest(_message.Message):
     __slots__ = ()
     def __init__(self) -> None: ...
+
+class GetCamerasRequest(_message.Message):
+    __slots__ = ()
+    def __init__(self) -> None: ...
+
+class Camera(_message.Message):
+    __slots__ = ("name", "width", "height", "fps", "source", "metadata_json")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    WIDTH_FIELD_NUMBER: _ClassVar[int]
+    HEIGHT_FIELD_NUMBER: _ClassVar[int]
+    FPS_FIELD_NUMBER: _ClassVar[int]
+    SOURCE_FIELD_NUMBER: _ClassVar[int]
+    METADATA_JSON_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    width: int
+    height: int
+    fps: int
+    source: str
+    metadata_json: str
+    def __init__(self, name: _Optional[str] = ..., width: _Optional[int] = ..., height: _Optional[int] = ..., fps: _Optional[int] = ..., source: _Optional[str] = ..., metadata_json: _Optional[str] = ...) -> None: ...
+
+class LocalCameraSource(_message.Message):
+    __slots__ = ("layout", "unixfd_socket")
+    LAYOUT_FIELD_NUMBER: _ClassVar[int]
+    UNIXFD_SOCKET_FIELD_NUMBER: _ClassVar[int]
+    layout: CameraLayout
+    unixfd_socket: str
+    def __init__(self, layout: _Optional[_Union[CameraLayout, str]] = ..., unixfd_socket: _Optional[str] = ...) -> None: ...
+
+class GetCamerasResponse(_message.Message):
+    __slots__ = ("cameras", "local_sources")
+    class LocalSourcesEntry(_message.Message):
+        __slots__ = ("key", "value")
+        KEY_FIELD_NUMBER: _ClassVar[int]
+        VALUE_FIELD_NUMBER: _ClassVar[int]
+        key: str
+        value: LocalCameraSource
+        def __init__(self, key: _Optional[str] = ..., value: _Optional[_Union[LocalCameraSource, _Mapping]] = ...) -> None: ...
+    CAMERAS_FIELD_NUMBER: _ClassVar[int]
+    LOCAL_SOURCES_FIELD_NUMBER: _ClassVar[int]
+    cameras: _containers.RepeatedCompositeFieldContainer[Camera]
+    local_sources: _containers.MessageMap[str, LocalCameraSource]
+    def __init__(self, cameras: _Optional[_Iterable[_Union[Camera, _Mapping]]] = ..., local_sources: _Optional[_Mapping[str, LocalCameraSource]] = ...) -> None: ...
+
+class WatchFramesRequest(_message.Message):
+    __slots__ = ("name", "latest_only")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    LATEST_ONLY_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    latest_only: bool
+    def __init__(self, name: _Optional[str] = ..., latest_only: _Optional[bool] = ...) -> None: ...
+
+class CameraFrame(_message.Message):
+    __slots__ = ("name", "sequence", "capture_ns", "received_ns", "jpeg", "flags", "simulation_time_ns")
+    NAME_FIELD_NUMBER: _ClassVar[int]
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    CAPTURE_NS_FIELD_NUMBER: _ClassVar[int]
+    RECEIVED_NS_FIELD_NUMBER: _ClassVar[int]
+    JPEG_FIELD_NUMBER: _ClassVar[int]
+    FLAGS_FIELD_NUMBER: _ClassVar[int]
+    SIMULATION_TIME_NS_FIELD_NUMBER: _ClassVar[int]
+    name: str
+    sequence: int
+    capture_ns: int
+    received_ns: int
+    jpeg: bytes
+    flags: int
+    simulation_time_ns: int
+    def __init__(self, name: _Optional[str] = ..., sequence: _Optional[int] = ..., capture_ns: _Optional[int] = ..., received_ns: _Optional[int] = ..., jpeg: _Optional[bytes] = ..., flags: _Optional[int] = ..., simulation_time_ns: _Optional[int] = ...) -> None: ...
+
+class WatchFramesResponse(_message.Message):
+    __slots__ = ("frame",)
+    FRAME_FIELD_NUMBER: _ClassVar[int]
+    frame: CameraFrame
+    def __init__(self, frame: _Optional[_Union[CameraFrame, _Mapping]] = ...) -> None: ...
 
 class HandInfo(_message.Message):
     __slots__ = ("name", "model", "group", "bus", "can_id", "palm_frame", "axes", "mode")

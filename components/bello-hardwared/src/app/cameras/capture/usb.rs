@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::camera::{self as proto, config::Camera as LogicalCamera, monotonic_ns};
+use bello_hardware_api as proto;
+use bello_hardware_api::camera::{config::Camera as LogicalCamera, monotonic_ns};
 use std::time::Duration;
 use v4l::{
     Device as Camera, Format, FourCC,
@@ -53,7 +54,7 @@ pub fn capture(
     source: &LogicalCamera,
     device: &std::path::Path,
     shutdown: &tokio::sync::watch::Receiver<bool>,
-    mut publish: impl FnMut(proto::Frame) -> Result<()>,
+    mut publish: impl FnMut(proto::CameraFrame) -> Result<()>,
 ) -> Result<()> {
     let camera = configure(source, device)?;
     let mut buffers = MmapStream::with_buffers(&camera, Type::VideoCapture, 4)?;
@@ -69,7 +70,7 @@ pub fn capture(
         let image = buffer
             .get(..meta.bytesused as usize)
             .context("truncated capture buffer")?;
-        publish(proto::Frame {
+        publish(proto::CameraFrame {
             capture_ns: capture_time(meta)?,
             received_ns,
             name: source.name.clone(),

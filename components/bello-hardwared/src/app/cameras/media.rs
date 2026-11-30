@@ -1,7 +1,7 @@
 //! Publish one encoded exposure to WatchFrames and local GStreamer consumers.
 use super::frames::Frames;
 use anyhow::{Context, Result, ensure};
-use bello_hardware_api::camera as proto;
+use bello_hardware_api as proto;
 use gst::prelude::*;
 use std::{collections::HashMap, os::unix::fs::PermissionsExt, sync::Arc};
 
@@ -22,7 +22,7 @@ impl Drop for Stream {
     }
 }
 
-struct Jpeg(Arc<proto::Frame>);
+struct Jpeg(Arc<proto::CameraFrame>);
 
 impl AsRef<[u8]> for Jpeg {
     fn as_ref(&self) -> &[u8] {
@@ -98,7 +98,7 @@ impl Publisher {
         &self.frames
     }
 
-    pub fn publish(&self, frame: proto::Frame) -> Result<()> {
+    pub fn publish(&self, frame: proto::CameraFrame) -> Result<()> {
         let stream = self.streams.get(&frame.name).context("unknown camera")?;
         if let Some(message) = stream
             .pipeline
@@ -111,7 +111,7 @@ impl Publisher {
         }
         let frame = Arc::new(frame);
         self.frames.publish_shared(frame.clone())?;
-        let capture_age = proto::monotonic_ns().saturating_sub(frame.capture_ns);
+        let capture_age = proto::camera::monotonic_ns().saturating_sub(frame.capture_ns);
         let pts = stream
             .pipeline
             .current_running_time()

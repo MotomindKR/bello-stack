@@ -1,1 +1,1 @@
-"""Generated Python bindings for Bello hardware and camera services."""
+"""Generated Python bindings for Bello hardware services."""

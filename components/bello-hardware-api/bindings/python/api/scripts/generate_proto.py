@@ -13,9 +13,7 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parents[1]
 SCHEMAS = PACKAGE.parents[2] / "proto"
 OUTPUT = PACKAGE / "src" / "bello_hardware_api"
-PROTOS = tuple(
-    Path("bello", name, "v1", f"{name}.proto") for name in ("hardware", "camera")
-)
+PROTO = Path("bello/hardware/v1/hardware.proto")
 
 
 def generate(generated: Path, output: Path) -> None:
@@ -30,7 +28,7 @@ def generate(generated: Path, output: Path) -> None:
             f"--python_out={generated}",
             f"--pyi_out={generated}",
             f"--grpc_python_out={generated}",
-            *(str(proto) for proto in PROTOS),
+            str(PROTO),
         ],
         cwd=SCHEMAS,
         check=True,
@@ -39,12 +37,9 @@ def generate(generated: Path, output: Path) -> None:
     # Keep the public modules flat even though protoc generates a package tree.
     for source in generated.rglob("*_pb2*"):
         contents = source.read_text()
-        for proto in PROTOS:
-            package = ".".join(proto.parent.parts)
-            contents = contents.replace(
-                f"from {package} import {proto.stem}_pb2",
-                f"from . import {proto.stem}_pb2",
-            )
+        contents = contents.replace(
+            "from bello.hardware.v1 import hardware_pb2", "from . import hardware_pb2"
+        )
         if source.name.endswith("_pb2.py"):
             module = ".".join(source.relative_to(generated).with_suffix("").parts)
             contents = contents.replace(f"'{module}', _globals", "__name__, _globals")

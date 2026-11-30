@@ -1,4 +1,3 @@
-tonic::include_proto!("bello.camera.v1");
 pub mod config;
 #[cfg(unix)]
 pub mod socket;
@@ -19,21 +18,4 @@ pub fn monotonic_ns() -> u64 {
         0
     );
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
-}
-
-#[cfg(unix)]
-pub async fn connect(
-    path: &std::path::Path,
-) -> Result<tonic::transport::Channel, tonic::transport::Error> {
-    let path = path.to_owned();
-    tonic::transport::Endpoint::from_static("http://[::]:50000")
-        .connect_with_connector(tower::service_fn(move |_| {
-            let path = path.clone();
-            async move {
-                tokio::net::UnixStream::connect(path)
-                    .await
-                    .map(hyper_util::rt::TokioIo::new)
-            }
-        }))
-        .await
 }

@@ -235,7 +235,6 @@ dependencies = [
  "bello-sim-can",
  "gstreamer",
  "gstreamer-app",
- "hyper-util",
  "libc",
  "prost",
  "serde",
@@ -246,7 +245,6 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
- "tower",
 ]
 
 [[package]]
