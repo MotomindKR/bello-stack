@@ -87,3 +87,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `shutdown().await?` / `release().await?` | Shut down to disable and release. Use release alone to leave a running group damped. |
 
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Direct RPCs](../../../../../docs/api.md#direct-clients)
+
+## Motor maintenance
+
+Use `robot.maintenance()` to prepare, inspect, commit, or cancel a motor configuration operation. Keep its ID to check the outcome after reconnecting. [Motor maintenance](../../../../../docs/operations.md#re-zero-a-motor-or-update-its-firmware)

@@ -10,6 +10,7 @@ mod error;
 mod frame;
 mod inventory;
 mod lease;
+mod maintenance;
 mod power;
 mod robot;
 mod state;
@@ -37,6 +38,9 @@ pub use state::{
 };
 
 pub use camera::{CameraCatalog, CameraFrame, FrameMode};
+pub use maintenance::{
+    Maintenance, MotorConfigurationKind, MotorConfigurationPhase, MotorConfigurationStatus,
+};
 pub use state::TelemetryEvent;
 pub use state_frame::{
     HardwareStateFrame, StateFrameGroup, StateFrameImu, StateFrameMotor, StateFrameOptions,

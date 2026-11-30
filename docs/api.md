@@ -14,6 +14,7 @@ The [hardware bindings](../components/bello-hardware-api/bindings) are grouped b
 | JPEG frames | `robot.watch_frames(name, FrameMode::Ordered).await?` | `robot.watch_frames(name, mode="ordered")` |
 | Hand feedback | `robot.hand_state(name).await?` | `robot.hand_state(name)` |
 | Hand position target | `control.set_hand_positions(name, positions, validity).await?` | `control.set_hand_positions(name, positions, valid_for=...)` |
+| Motor maintenance | `robot.maintenance()` | `robot.maintenance` |
 
 A state frame holds the latest cached sample from each selected source. Use its sample ages and span to judge freshness. Telemetry delivers individual motor, group, IMU, health, command-policy, and power-board events. Use a running parent arm control session for hand writes. The SDK reuses its group lease.
 

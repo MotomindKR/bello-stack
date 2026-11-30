@@ -16,7 +16,7 @@ from bello_hardware import RequestError, Robot, TelemetryEvent, TelemetryReconne
 from .conftest import FakeHardware
 
 
-class ManagedHardware(FakeHardware):
+class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
     def __init__(self) -> None:
         super().__init__()
         self.telemetry_requests: list[proto.WatchTelemetryRequest] = []
@@ -27,6 +27,8 @@ class ManagedHardware(FakeHardware):
         self.read_started = threading.Event()
         self.read_cancelled = threading.Event()
         self.jpeg = b"\xff\xd8" + bytes(4 * 1024 * 1024) + b"\xff\xd9"
+        self.phase = proto.MOTOR_CONFIGURATION_PHASE_UNSPECIFIED
+        self.commit_count = 0
 
     def WatchTelemetry(
         self, request: proto.WatchTelemetryRequest, context: Any
@@ -85,6 +87,36 @@ class ManagedHardware(FakeHardware):
         self.read_started.set()
         self.read_cancelled.wait(timeout=5)
 
+    def PrepareMotorConfiguration(
+        self, request: proto.PrepareMotorConfigurationRequest, context: Any
+    ) -> proto.PrepareMotorConfigurationResponse:
+        assert request.kind == proto.MOTOR_CONFIGURATION_KIND_ZERO and request.motor == "hip_motor"
+        self.phase = proto.MOTOR_CONFIGURATION_PHASE_READY
+        return proto.PrepareMotorConfigurationResponse(id="operation-id")
+
+    def CommitMotorConfiguration(
+        self, request: proto.CommitMotorConfigurationRequest, context: Any
+    ) -> proto.CommitMotorConfigurationResponse:
+        assert request.id == "operation-id"
+        self.commit_count += 1
+        self.phase = proto.MOTOR_CONFIGURATION_PHASE_UNVERIFIED
+        context.abort(grpc.StatusCode.UNAVAILABLE, "lost write reply")
+        raise AssertionError("abort returned")
+
+    def GetMotorConfiguration(
+        self, request: proto.GetMotorConfigurationRequest, context: Any
+    ) -> proto.GetMotorConfigurationResponse:
+        return proto.GetMotorConfigurationResponse(
+            id=request.id, motor="hip_motor", phase=self.phase
+        )
+
+    def CancelMotorConfiguration(
+        self, request: proto.CancelMotorConfigurationRequest, context: Any
+    ) -> proto.CancelMotorConfigurationResponse:
+        assert request.id == "operation-id"
+        self.phase = proto.MOTOR_CONFIGURATION_PHASE_CANCELLED
+        return proto.CancelMotorConfigurationResponse()
+
 
 @pytest.fixture
 def managed_server() -> Iterator[tuple[str, ManagedHardware]]:
@@ -92,6 +124,7 @@ def managed_server() -> Iterator[tuple[str, ManagedHardware]]:
         server = grpc.server(executor)
         service = ManagedHardware()
         rpc.add_HardwareServiceServicer_to_server(service, server)  # type: ignore[no-untyped-call]
+        rpc.add_MotorConfigurationServiceServicer_to_server(service, server)  # type: ignore[no-untyped-call]
         port = server.add_insecure_port("127.0.0.1:0")
         server.start()
         try:
@@ -221,3 +254,23 @@ def test_robot_close_cancels_blocked_camera_read(
             robot.close()
             assert blocked.result(timeout=2) is None
         assert service.read_cancelled.wait(timeout=2)
+
+
+def test_maintenance_status_survives_lost_commit_reply(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    with Robot.connect(endpoint) as first:
+        operation = first.maintenance.prepare("hip_motor", "zero")
+        assert first.maintenance.status(operation).phase == proto.MOTOR_CONFIGURATION_PHASE_READY
+        with pytest.raises(RequestError) as failure:
+            first.maintenance.commit(operation)
+        assert failure.value.code == "UNAVAILABLE"
+    with Robot.connect(endpoint) as second:
+        assert (
+            second.maintenance.status(operation).phase == proto.MOTOR_CONFIGURATION_PHASE_UNVERIFIED
+        )
+        assert service.commit_count == 1
+        another = second.maintenance.prepare("hip_motor", "zero")
+        second.maintenance.cancel(another)
+        assert second.maintenance.status(another).phase == proto.MOTOR_CONFIGURATION_PHASE_CANCELLED

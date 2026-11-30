@@ -1,25 +1,18 @@
 use super::*;
 use bello_hardware_api::GetStateFrameResponse;
-use bello_hardware_api::motor_configuration_service_client::MotorConfigurationServiceClient;
-use bello_hardware_api::{
-    CancelMotorConfigurationRequest, CommitMotorConfigurationRequest, GetMotorConfigurationRequest,
-    GetMotorConfigurationResponse, MotorConfigurationKind as Kind,
-    MotorConfigurationPhase as Phase, PrepareMotorConfigurationRequest,
+use bello_hardware_client::{
+    Error, Maintenance, MotorConfigurationKind as Kind, MotorConfigurationPhase as Phase,
+    MotorConfigurationStatus, Robot,
 };
-use bello_hardware_client::Robot;
-use tonic::transport::Channel;
 
 async fn wait_phase(
-    api: &mut MotorConfigurationServiceClient<Channel>,
+    api: &Maintenance,
     id: &str,
     wanted: Phase,
-) -> Result<GetMotorConfigurationResponse> {
+) -> Result<MotorConfigurationStatus> {
     timeout(Duration::from_secs(15), async {
         loop {
-            let job = api
-                .get_motor_configuration(GetMotorConfigurationRequest { id: id.into() })
-                .await?
-                .into_inner();
+            let job = api.status(id).await?;
             if job.phase() == wanted {
                 return Ok(job);
             }
@@ -102,11 +95,7 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
     support::scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator)
         .await?;
-    let mut api = MotorConfigurationServiceClient::connect(endpoint.clone()).await?;
-    let request = |kind: Kind| PrepareMotorConfigurationRequest {
-        motor: "e2e_motor_1".into(),
-        kind: kind as i32,
-    };
+    let mut api = Robot::connect(&endpoint).await?.maintenance();
     let position_is = |frame: &GetStateFrameResponse, position: f64| {
         frame
             .motors
@@ -118,13 +107,10 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
     let robot = Robot::connect(&endpoint).await?;
     let peer = robot.group("peer")?;
     let peer_lease = peer.control("operator").await?;
-    assert_eq!(
-        api.prepare_motor_configuration(request(Kind::Zero))
-            .await
-            .unwrap_err()
-            .code(),
-        tonic::Code::FailedPrecondition
-    );
+    assert!(matches!(
+        api.prepare("e2e_motor_1", Kind::Zero).await,
+        Err(Error::PreconditionFailed(_))
+    ));
     peer_lease.release().await?;
     let mut uuid = Vec::new();
     for (kind, cancel) in [
@@ -133,12 +119,8 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
         (Kind::Firmware, false),
         (Kind::Zero, true),
     ] {
-        let id = api
-            .prepare_motor_configuration(request(kind))
-            .await?
-            .into_inner()
-            .id;
-        let reviewed = wait_phase(&mut api, &id, Phase::Ready).await?;
+        let id = api.prepare("e2e_motor_1", kind).await?;
+        let reviewed = wait_phase(&api, &id, Phase::Ready).await?;
         assert!(
             inventory(&client)
                 .await?
@@ -152,22 +134,19 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
         }
         assert_eq!(reviewed.motor_uuid, uuid);
         if cancel {
-            api.cancel_motor_configuration(CancelMotorConfigurationRequest { id: id.clone() })
-                .await?;
-            wait_phase(&mut api, &id, Phase::Cancelled).await?;
+            api.cancel(&id).await?;
+            wait_phase(&api, &id, Phase::Cancelled).await?;
             if reviewed.current_version == "0.3.0.1" {
                 wait_for_frame(&client, |f| position_is(f, 0.4)).await?;
             } else {
                 assert_eq!(reviewed.current_version, "0.3.0.2");
             }
         } else {
-            api.commit_motor_configuration(CommitMotorConfigurationRequest { id: id.clone() })
-                .await?;
+            api.commit(&id).await?;
             drop(api);
-            api = MotorConfigurationServiceClient::connect(endpoint.clone()).await?;
-            api.commit_motor_configuration(CommitMotorConfigurationRequest { id: id.clone() })
-                .await?;
-            let job = wait_phase(&mut api, &id, Phase::Succeeded).await?;
+            api = Robot::connect(&endpoint).await?.maintenance();
+            let job = wait_phase(&api, &id, Phase::Succeeded).await?;
+            api.commit(&id).await?;
             if kind == Kind::Firmware {
                 wait_for_versions(&client, "0.3.0.2").await?;
                 assert_eq!(job.current_version, "0.3.0.1");
@@ -217,19 +196,11 @@ async fn lost_readback_faults_the_group_until_the_operator_recovers_it() -> Resu
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
     support::scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator)
         .await?;
-    let mut api = MotorConfigurationServiceClient::connect(endpoint).await?;
-    let id = api
-        .prepare_motor_configuration(PrepareMotorConfigurationRequest {
-            motor: "e2e_motor_1".into(),
-            kind: Kind::Zero as i32,
-        })
-        .await?
-        .into_inner()
-        .id;
-    wait_phase(&mut api, &id, Phase::Ready).await?;
-    api.commit_motor_configuration(CommitMotorConfigurationRequest { id: id.clone() })
-        .await?;
-    wait_phase(&mut api, &id, Phase::Unverified).await?;
+    let api = Robot::connect(endpoint).await?.maintenance();
+    let id = api.prepare("e2e_motor_1", Kind::Zero).await?;
+    wait_phase(&api, &id, Phase::Ready).await?;
+    api.commit(&id).await?;
+    wait_phase(&api, &id, Phase::Unverified).await?;
     assert_eq!(
         inventory(&client).await?.groups[0].state,
         GroupState::Fault as i32
@@ -242,13 +213,7 @@ async fn lost_readback_faults_the_group_until_the_operator_recovers_it() -> Resu
     support::scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator)
         .await?;
     assert_eq!(recover(&client, &lease).await?, GroupState::Idle);
-    assert_eq!(
-        api.get_motor_configuration(GetMotorConfigurationRequest { id })
-            .await?
-            .into_inner()
-            .phase(),
-        Phase::Unverified
-    );
+    assert_eq!(api.status(&id).await?.phase(), Phase::Unverified);
     bridge.abort();
     Ok(())
 }
@@ -314,24 +279,16 @@ async fn verified_flash_preserves_its_result_when_a_milly_peer_stops_reporting()
         &mut emulator,
     )
     .await?;
-    let mut api = MotorConfigurationServiceClient::connect(endpoint).await?;
+    let api = Robot::connect(endpoint).await?.maintenance();
 
     for (motor, version, expected_state) in [
         ("joint_1", "0.6.0.2", GroupState::Idle),
         ("joint_2", "0.3.0.2", GroupState::Fault),
     ] {
-        let id = api
-            .prepare_motor_configuration(PrepareMotorConfigurationRequest {
-                motor: motor.into(),
-                kind: Kind::Firmware as i32,
-            })
-            .await?
-            .into_inner()
-            .id;
-        wait_phase(&mut api, &id, Phase::Ready).await?;
-        api.commit_motor_configuration(CommitMotorConfigurationRequest { id: id.clone() })
-            .await?;
-        let result = wait_phase(&mut api, &id, Phase::Succeeded).await?;
+        let id = api.prepare(motor, Kind::Firmware).await?;
+        wait_phase(&api, &id, Phase::Ready).await?;
+        api.commit(&id).await?;
+        let result = wait_phase(&api, &id, Phase::Succeeded).await?;
         let inventory = inventory(&client).await?;
         assert_eq!(
             inventory.groups[0].state, expected_state as i32,

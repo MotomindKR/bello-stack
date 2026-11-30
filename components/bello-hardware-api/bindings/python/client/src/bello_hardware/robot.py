@@ -14,6 +14,7 @@ from ._channel import create_channel
 from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import RobotStateReader
+from .maintenance import MotorMaintenance
 from .power import PowerBoardReader
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
@@ -36,6 +37,7 @@ class Robot:
             channel
         )
         self._hand_stub = hardware_pb2_grpc.HandServiceStub(channel)  # type: ignore[no-untyped-call]
+        self._maintenance = MotorMaintenance(self)
         self._rpc_timeout = rpc_timeout
         self._children: set[_Closeable] = set()
         self._lifecycle = threading.Condition()
@@ -139,6 +141,10 @@ class Robot:
     def watch_frames(self, name: str, *, mode: FrameMode = "latest") -> FrameStream:
         """Stream original JPEG frames. Ordered subscribers receive an error if they lag."""
         return FrameStream(self, name, mode)
+
+    @property
+    def maintenance(self) -> MotorMaintenance:
+        return self._maintenance
 
     def hand_state(self, name: str) -> HandState:
         """Read the latest position and fault samples, each absent until first received."""

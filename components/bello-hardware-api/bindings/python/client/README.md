@@ -69,3 +69,7 @@ with Robot.connect() as robot:
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md)
 
 [Record state frames](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Direct RPCs](../../../../../docs/api.md#direct-clients) · [Development](../../../../../docs/development.md)
+
+## Motor maintenance
+
+Use `robot.maintenance` to prepare, inspect, commit, or cancel a motor configuration operation. Keep its ID to check the outcome after reconnecting. [Motor maintenance](../../../../../docs/operations.md#re-zero-a-motor-or-update-its-firmware)

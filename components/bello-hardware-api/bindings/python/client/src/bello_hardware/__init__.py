@@ -10,6 +10,7 @@ from bello_hardware_api.hardware_pb2 import (
     HandMode,
     HealthTelemetry,
     ImuTelemetry,
+    MotorConfigurationPhase,
     MotorTelemetry,
     PowerBoardTelemetry,
 )
@@ -34,6 +35,7 @@ from .errors import (
     RobotCleanupError,
 )
 from .frames import RobotStateReader
+from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
     PowerBattery,
     PowerBoardReader,
@@ -116,9 +118,12 @@ __all__ = [
     "Inventory",
     "InventoryError",
     "LeaseLostError",
+    "MaintenanceKind",
     "Motor",
+    "MotorConfigurationPhase",
     "MotorGroup",
     "MotorLimits",
+    "MotorMaintenance",
     "MotorTelemetry",
     "PowerBattery",
     "PowerBoard",
