@@ -57,11 +57,6 @@ def servo(model, data, kp, kd):
     data.ctrl[:] = data.actuator_length
 
 
-def check_rollout(data):
-    if any(w.number for w in data.warning) or not np.isfinite(data.qpos).all():
-        raise RuntimeError(f"Invalid native rollout at {data.time:g} s")
-
-
 class Replay:
     """Record the native servo targets, external wrench and reference state for GPU replay."""
 
@@ -77,6 +72,12 @@ class Replay:
         self.wrenches.append(data.xfrc_applied[self.body].copy())
         mj.mj_step(model, data)
         mj.mj_forward(model, data)
+        if (
+            any(w.number for w in data.warning)
+            or not np.isfinite(data.qpos).all()
+            or not np.isfinite(data.qvel).all()
+        ):
+            raise RuntimeError(f"Invalid native rollout at {data.time:g} s")
         self.positions.append(data.qpos.copy())
 
     def save(self, model):
@@ -113,6 +114,7 @@ def guided_stance(path):
     ]
     motors = [model.actuator(f"{s}_ankle_motor_{i}").id for s in sides for i in (1, 2)]
     support = set()
+    other_support = set()
     flight = landed = False
     traces = []
     dt = model.opt.timestep
@@ -140,10 +142,15 @@ def guided_stance(path):
         for i, contact in enumerate(data.contact):
             a, b = contact.geom
             other = b if a == floor else a if b == floor else -1
+            if other < 0:
+                continue
+            mj.mj_contactForce(model, data, i, wrench)
+            if wrench[0] <= 0.1:
+                continue
             if other in soles:
-                mj.mj_contactForce(model, data, i, wrench)
-                if wrench[0] > 0.1:
-                    feet.add(soles[other])
+                feet.add(soles[other])
+            else:
+                other_support.add(model.geom(other).name)
         if 0.2 < t < 0.95:
             support.add(tuple(sorted(feet)))
         if t > 1.0 and not feet:
@@ -158,11 +165,13 @@ def guided_stance(path):
                 max(abs(equality), default=0.0),
             ]
         )
-    check_rollout(data)
     replay.save(model)
-    if not ({("left", "right"), ("left",)} <= support and flight and landed):
+    if other_support or not (
+        {("left", "right"), ("left",)} <= support and flight and landed
+    ):
         raise RuntimeError(
-            f"Missing contact transition: {support=}, {flight=}, {landed=}"
+            f"Unexpected floor support or missing contact transition: "
+            f"{other_support=}, {support=}, {flight=}, {landed=}"
         )
     return np.asarray(traces)
 
@@ -259,7 +268,6 @@ def grasp(path):
                 other_support,
             ]
         )
-    check_rollout(data)
     replay.save(model)
     a = np.asarray(traces)
     held = a[(a[:, 0] >= 0.85) & (a[:, 0] < 1.8)]
