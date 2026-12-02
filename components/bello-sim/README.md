@@ -66,6 +66,28 @@ profiles.
 cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_ankles_comparison.yaml
 ```
 
+### Full-robot qualification
+
+Run the full-robot comparison from the repository root in the development shell:
+
+```sh
+cargo build --locked -p bello-sim
+uv run components/bello-sim/tests/linkages/qualify.py \
+  --sim "${CARGO_TARGET_DIR:-target}/debug/bello-sim" \
+  --output-dir outputs/linkages
+```
+
+The comparison uses 0.02 kg·m² on each ankle crank and the gripper drive. The floating-base Mini carries its full mass. A pelvis guide assists single support, takeoff and landing. The Milly closes around a 30 mm, 20 g block, holds it under gravity while rotating its wrist, and releases it. The block contact parameters are provisional. The command prints angle and torque differences, closure residuals, gripper slip, and per-jaw forces. To include an existing Mini differential export in the workload set, pass its XML with `--baseline-mini`.
+
+The output directory also contains MuJoCo 3.12.0 binary models and their corresponding control, wrench and native pose traces. Copy the pairs to the target CUDA host. Run at the intended training batch size, for example:
+
+```sh
+uv run components/bello-sim/tests/linkages/warp_replay.py \
+  --batch 1024 outputs/linkages/*.npz
+```
+
+The Warp replay times repeated synchronized runs after compilation, checks contact and constraint capacity, and reports deviation from the native replay. Compare the same robot, batch, device and settings across modes before selecting a training profile.
+
 ## Milly physics
 
 The [Milly emulator](config/emulator_milly.yaml) runs without serial devices.

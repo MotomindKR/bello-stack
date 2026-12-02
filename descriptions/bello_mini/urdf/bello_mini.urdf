@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
-<robot name="bello_mini">
+<robot name="bello_mini" xmlns:bello="https://motomind.kr/bello/urdf">
   <!--Head placement, head inertia and hand inertias are approximate.-->
   <!--Astra sensor frames use nominal mechanical offsets.-->
   <!--Publish camera sensor TFs from this URDF or from the Orbbec driver, never from both sources simultaneously.-->
@@ -1060,34 +1060,32 @@
     <child link="right_end_effector_sphere_link" />
     <origin xyz="0 0 -0.037497803653348316" rpy="0 0 0" />
   </joint>
-  <transmission name="left_ankle_differential">
-    <type>transmission_interface/DifferentialTransmission</type>
-    <actuator name="left_ankle_motor_1" role="actuator1">
-      <mechanicalReduction>1</mechanicalReduction>
-    </actuator>
-    <actuator name="left_ankle_motor_2" role="actuator2">
-      <mechanicalReduction>1</mechanicalReduction>
-    </actuator>
-    <joint name="left_ankle_roll_joint" role="joint1">
-      <mechanicalReduction>1</mechanicalReduction>
-    </joint>
-    <joint name="left_ankle_pitch_joint" role="joint2">
-      <mechanicalReduction>-1</mechanicalReduction>
-    </joint>
-  </transmission>
-  <transmission name="right_ankle_differential">
-    <type>transmission_interface/DifferentialTransmission</type>
-    <actuator name="right_ankle_motor_1" role="actuator1">
-      <mechanicalReduction>1</mechanicalReduction>
-    </actuator>
-    <actuator name="right_ankle_motor_2" role="actuator2">
-      <mechanicalReduction>1</mechanicalReduction>
-    </actuator>
-    <joint name="right_ankle_roll_joint" role="joint1">
-      <mechanicalReduction>1</mechanicalReduction>
-    </joint>
-    <joint name="right_ankle_pitch_joint" role="joint2">
-      <mechanicalReduction>-1</mechanicalReduction>
-    </joint>
-  </transmission>
+  <bello:ankle name="left_ankle" pitch="left_ankle_pitch_joint" roll="left_ankle_roll_joint" source="Bello_Mini_260904_Non PCB.STEP" sha256="67cda4f6f21abaaec855ab9f4b5f93688a2c90eb7a3f7977fcb798c12630b291" placement="Observed left assembly" encoder_zero="CAD assembly neutral. Physical encoder zero requires calibration." inertia_source="STEP volumes and component inertias. Assumed 6 mm steel stems extend 10 mm into each housing.">
+    <bello:rod coordinate="left_ankle_motor_1" shaft_origin="9.559996e-05 -0.021 0.182000125197" shaft_axis="0 -1 0" crank_pin="-0.034904400035 -0.0435 0.181999579788" foot_pin="-0.034999999995 -0.0435 0" length="0.181999604896" branch="minus" direction="1" neutral="0" lower="-2" upper="2" velocity="44" effort="17">
+      <bello:crank_inertia mass="0.042499315550006" com="-0.01174098828824 -0.010622313569652 -1.8238730283957e-07" tensor="3.836573527468e-06 1.508306187794e-05 1.3778103194969e-05 -1.8201441187581e-06 -1.543424039219e-10 -2.8089006748928e-11" />
+      <bello:rod_inertia mass="0.076357671065513" com="-4.7799980000009e-05 -5.9733206736423e-11 -0.090999789894" tensor="0.00034759747622491 0.00034823789830597 1.3138249211281e-06 3.0239698529279e-19 -1.8190438849544e-07 9.2277184254843e-20" />
+      <bello:foot_housing_inertia mass="0.022420179390733" com="-0.034994285025161 -0.04350000010185 0.01088441399385" tensor="3.380314294131e-06 3.7004783288693e-06 5.8595150213295e-07 1.4473563730229e-14 -1.4685666028258e-09 -4.581094306554e-14" />
+      <bello:shin_inertia mass="0.064919494940739" com="0.0053194017671018 -0.035724315026319 -0.11376008971386" tensor="1.1026493140652e-05 2.8466528491106e-05 2.437876539992e-05 -5.875936380275e-06 -3.71837314578e-06 -1.8975957576668e-06" />
+    </bello:rod>
+    <bello:rod coordinate="left_ankle_motor_2" shaft_origin="-0 0.021 0.095" shaft_axis="0 1 0" crank_pin="-0.034999999995 0.0435 0.095" foot_pin="-0.034999999995 0.0435 0" length="0.095" branch="plus" direction="1" neutral="0" lower="-2" upper="2" velocity="44" effort="17">
+      <bello:crank_inertia mass="0.042499315550006" com="-0.011740988289443 0.010622315199903 5.7438709720345e-10" tensor="3.8365751709328e-06 1.5083061877493e-05 1.3778104842802e-05 1.820145737506e-06 5.7837152367826e-13 -3.0503761947351e-13" />
+      <bello:rod_inertia mass="0.057047802435153" com="-9.0755662136167e-18 -7.9952040891371e-11 -0.0475" tensor="6.9982905112619e-05 7.0623231638497e-05 1.2268349571095e-06 3.0234800423379e-19 -5.3652725088012e-12 1.3838413705513e-21" />
+      <bello:foot_housing_inertia mass="0.022420179390733" com="-0.035000002343522 0.04349999989815 0.010884415494483" tensor="3.3803150659301e-06 3.7004783288693e-06 5.8595073033385e-07 1.4497625106126e-14 -7.55274505221e-13 -4.5803333394292e-14" />
+      <bello:shin_inertia mass="0.064919494940739" com="0.0052257763027461 0.03572431602277 -0.20075990729495" tensor="1.1026379589514e-05 2.8462509135509e-05 2.4374861608545e-05 5.8749406308828e-06 -3.7157138005403e-06 1.8975042376556e-06" />
+    </bello:rod>
+  </bello:ankle>
+  <bello:ankle name="right_ankle" pitch="right_ankle_pitch_joint" roll="right_ankle_roll_joint" source="Bello_Mini_260904_Non PCB.STEP" sha256="67cda4f6f21abaaec855ab9f4b5f93688a2c90eb7a3f7977fcb798c12630b291" placement="Left geometry translated by -259 mm CAD X. Direct observations agree for the right motors and foot attachment. STEP omits the right cranks and ball eyes." encoder_zero="CAD assembly neutral. Physical encoder zero requires calibration." inertia_source="STEP volumes and component inertias. Assumed 6 mm steel stems extend 10 mm into each housing.">
+    <bello:rod coordinate="right_ankle_motor_1" shaft_origin="9.559996e-05 -0.021 0.182000125197" shaft_axis="0 -1 0" crank_pin="-0.034904400035 -0.0435 0.181999579788" foot_pin="-0.034999999995 -0.0435 0" length="0.181999604896" branch="minus" direction="1" neutral="0" lower="-2" upper="2" velocity="44" effort="17">
+      <bello:crank_inertia mass="0.042499315550006" com="-0.01174098828824 -0.010622313569652 -1.8238730283957e-07" tensor="3.836573527468e-06 1.508306187794e-05 1.3778103194969e-05 -1.8201441187581e-06 -1.543424039219e-10 -2.8089006748928e-11" />
+      <bello:rod_inertia mass="0.076357671065513" com="-4.7799980000009e-05 -5.9733206736423e-11 -0.090999789894" tensor="0.00034759747622491 0.00034823789830597 1.3138249211281e-06 3.0239698529279e-19 -1.8190438849544e-07 9.2277184254843e-20" />
+      <bello:foot_housing_inertia mass="0.022420179390733" com="-0.034994285025161 -0.04350000010185 0.01088441399385" tensor="3.380314294131e-06 3.7004783288693e-06 5.8595150213295e-07 1.4473563730229e-14 -1.4685666028258e-09 -4.581094306554e-14" />
+      <bello:shin_inertia mass="0.064919494940739" com="0.0053194017671018 -0.035724315026319 -0.11376008971386" tensor="1.1026493140652e-05 2.8466528491106e-05 2.437876539992e-05 -5.875936380275e-06 -3.71837314578e-06 -1.8975957576668e-06" />
+    </bello:rod>
+    <bello:rod coordinate="right_ankle_motor_2" shaft_origin="-0 0.021 0.095" shaft_axis="0 1 0" crank_pin="-0.034999999995 0.0435 0.095" foot_pin="-0.034999999995 0.0435 0" length="0.095" branch="plus" direction="1" neutral="0" lower="-2" upper="2" velocity="44" effort="17">
+      <bello:crank_inertia mass="0.042499315550006" com="-0.011740988289443 0.010622315199903 5.7438709720345e-10" tensor="3.8365751709328e-06 1.5083061877493e-05 1.3778104842802e-05 1.820145737506e-06 5.7837152367826e-13 -3.0503761947351e-13" />
+      <bello:rod_inertia mass="0.057047802435153" com="-9.0755662136167e-18 -7.9952040891371e-11 -0.0475" tensor="6.9982905112619e-05 7.0623231638497e-05 1.2268349571095e-06 3.0234800423379e-19 -5.3652725088012e-12 1.3838413705513e-21" />
+      <bello:foot_housing_inertia mass="0.022420179390733" com="-0.035000002343522 0.04349999989815 0.010884415494483" tensor="3.3803150659301e-06 3.7004783288693e-06 5.8595073033385e-07 1.4497625106126e-14 -7.55274505221e-13 -4.5803333394292e-14" />
+      <bello:shin_inertia mass="0.064919494940739" com="0.0052257763027461 0.03572431602277 -0.20075990729495" tensor="1.1026379589514e-05 2.8462509135509e-05 2.4374861608545e-05 5.8749406308828e-06 -3.7157138005403e-06 1.8975042376556e-06" />
+    </bello:rod>
+  </bello:ankle>
 </robot>
