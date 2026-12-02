@@ -564,7 +564,7 @@ motor_groups:
         let mut feedback = neutral_feedback(group);
         // CAD pitch limit and the motor observations for 0.3 and 2.0 mrad beyond it.
         for (positions, command_ok, feedback_ok) in [
-            ([-0.7853917203181, 0.7853981633974], true, true),
+            ([-0.7853917203181, std::f64::consts::FRAC_PI_4], true, true),
             ([-0.7856917137144, 0.7856981633974], false, true),
             ([-0.7873916761806, 0.7873981633974], false, false),
         ] {
