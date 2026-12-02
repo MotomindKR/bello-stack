@@ -43,6 +43,29 @@ The process integration test uses UDP and pseudo-terminals. On Linux it also che
 cargo test -p bello-sim --test simulation
 ```
 
+## Linkage models
+
+Set `physics.linkages.ankles` and `physics.linkages.grippers` independently to
+`explicit_rods` or `pin_to_pin`. Both default to `explicit_rods`. The ankle
+setting applies to robot descriptions that declare `bello:ankle`. The gripper
+setting applies to descriptions that declare `bello:slider_crank`.
+
+The pin-to-pin model replaces each articulated rod with a distance constraint.
+It retains ankle rod inertia on the shin at CAD neutral and gripper rod inertia
+on the crank at the assembled neutral pose. This preserves robot mass and
+neutral center of mass. Rigid attachment changes the effective inertia during
+motion, so use explicit rods as the dynamics reference.
+
+The [Mini ankle comparison profile](config/bello_mini_ankles_comparison.yaml)
+runs the fixed-shin fixture at the configured Mini ankle home. It sets
+`physics.joint_dynamics` armature to a provisional 0.02 kg·m² per drive in
+shaft-output coordinates. Set armatures by drive name in other comparison
+profiles.
+
+```sh
+cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_ankles_comparison.yaml
+```
+
 ## Milly physics
 
 The [Milly emulator](config/emulator_milly.yaml) runs without serial devices.

@@ -1,0 +1,9 @@
+robot_description: ../../../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf
+logical_buses:
+  - {name: can0, host_id: 253}
+  - {name: can1, host_id: 253}
+motors:
+  - {name: left_ankle_motor_1, coordinate: left_ankle_motor_1, bus: can0, id: 65, model: RS_02, direction: -1}
+  - {name: left_ankle_motor_2, coordinate: left_ankle_motor_2, bus: can0, id: 66, model: RS_02, direction: -1}
+  - {name: right_ankle_motor_1, coordinate: right_ankle_motor_1, bus: can1, id: 75, model: RS_02, direction: -1}
+  - {name: right_ankle_motor_2, coordinate: right_ankle_motor_2, bus: can1, id: 76, model: RS_02, direction: -1}
