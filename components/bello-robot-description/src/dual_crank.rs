@@ -1,3 +1,4 @@
+//! Two independent rotary cranks drive a common output link through two fixed-length rods.
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::fmt;
@@ -6,7 +7,7 @@ use anyhow::{Context, bail};
 use nalgebra::{Isometry3, Matrix2, Matrix3, Unit, UnitQuaternion, Vector2, Vector3};
 use roxmltree::Node;
 
-use super::slider_crank::XML_NAMESPACE;
+use super::XML_NAMESPACE;
 use super::{
     Joint, JointKind, JointLimits, finite_attribute, parse_joint_limits, parse_vector,
     positive_attribute, required_attribute,
@@ -23,18 +24,18 @@ const LINE_SEARCH_ITERATIONS: usize = 8;
 const FEEDBACK_MARGIN: f64 = 0.005;
 
 #[derive(Clone, Copy, Debug, Default)]
-pub struct AnklePose {
+pub struct DualCrankPose {
     pub pitch: f64,
     pub roll: f64,
 }
 
-impl AnklePose {
+impl DualCrankPose {
     fn vector(self) -> Vector2<f64> {
         Vector2::new(self.pitch, self.roll)
     }
 }
 
-impl From<Vector2<f64>> for AnklePose {
+impl From<Vector2<f64>> for DualCrankPose {
     fn from(angles: Vector2<f64>) -> Self {
         Self {
             pitch: angles.x,
@@ -44,36 +45,38 @@ impl From<Vector2<f64>> for AnklePose {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AnkleError {
+pub enum DualCrankError {
     NonFinite,
     Unreachable,
     Singular,
     Ambiguous,
 }
 
-impl fmt::Display for AnkleError {
+impl fmt::Display for DualCrankError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::NonFinite => "non-finite ankle input",
-            Self::Unreachable => "no ankle closure on the configured branch within the pose limits",
-            Self::Singular => "singular ankle closure",
-            Self::Ambiguous => "multiple ankle closures on the configured branch",
+            Self::NonFinite => "non-finite dual-crank input",
+            Self::Unreachable => {
+                "no dual-crank closure on the configured branch within the pose limits"
+            }
+            Self::Singular => "singular dual-crank closure",
+            Self::Ambiguous => "multiple dual-crank closures on the configured branch",
         })
     }
 }
 
-impl std::error::Error for AnkleError {}
+impl std::error::Error for DualCrankError {}
 
 #[derive(Clone, Copy, Debug)]
-pub struct AnkleSolution {
-    pub pose: AnklePose,
+pub struct DualCrankSolution {
+    pub pose: DualCrankPose,
     pub motors: [f64; 2],
     /// Motor velocities = Jacobian times [pitch velocity, roll velocity].
     pub jacobian: Matrix2<f64>,
     inverse: Matrix2<f64>,
 }
 
-impl AnkleSolution {
+impl DualCrankSolution {
     pub fn joint_velocity(&self, motor_velocity: [f64; 2]) -> [f64; 2] {
         (self.inverse * Vector2::from(motor_velocity)).into()
     }
@@ -90,7 +93,7 @@ impl AnkleSolution {
 }
 
 #[derive(Clone, Debug)]
-pub struct AnkleInertia {
+pub struct DualCrankInertia {
     pub mass: f64,
     pub com: Vector3<f64>,
     /// Inertia about the center of mass, in kg·m².
@@ -113,34 +116,34 @@ impl AssemblyRoot {
 }
 
 #[derive(Clone, Debug)]
-pub struct AnkleRod {
+pub struct DualCrankRod {
     pub coordinate: String,
     /// Shaft point, shaft direction and neutral crank pin use the fixed pitch-zero frame.
     pub shaft_origin: Vector3<f64>,
     pub shaft_axis: Unit<Vector3<f64>>,
     pub crank_pin: Vector3<f64>,
     /// Pin position in the roll joint's child frame.
-    pub foot_pin: Vector3<f64>,
+    pub output_pin: Vector3<f64>,
     pub length: f64,
     /// Motor coordinate = neutral + direction × shaft angle.
     pub direction: f64,
     pub neutral: f64,
     pub limits: JointLimits,
     /// Center of mass relative to shaft origin, with axes parallel to the CAD frame.
-    pub crank_inertia: AnkleInertia,
+    pub crank_inertia: DualCrankInertia,
     /// Center of mass relative to the neutral crank pin, with axes parallel to the CAD frame.
-    pub rod_inertia: AnkleInertia,
+    pub rod_inertia: DualCrankInertia,
     /// Housing contribution to the original roll child inertia, in that frame.
-    pub foot_housing_inertia: AnkleInertia,
-    /// Crank and proximal housing contribution to the original shin inertia, in the shin frame.
-    pub shin_inertia: AnkleInertia,
+    pub output_housing_inertia: DualCrankInertia,
+    /// Crank and proximal housing contribution to the original base inertia, in the base frame.
+    pub base_inertia: DualCrankInertia,
     root: AssemblyRoot,
     axial_center: Vector3<f64>,
     radial: Vector3<f64>,
     tangent: Vector3<f64>,
 }
 
-impl AnkleRod {
+impl DualCrankRod {
     pub fn shaft_angle(&self, motor: f64) -> f64 {
         self.direction * (motor - self.neutral)
     }
@@ -151,9 +154,9 @@ impl AnkleRod {
         self.axial_center + cos * self.radial + sin * self.tangent
     }
 
-    fn motor_at(&self, foot: Vector3<f64>) -> Result<f64, AnkleError> {
-        // Intersect the crank circle with a sphere centered on the foot pin.
-        let delta = foot - self.axial_center;
+    fn motor_at(&self, output: Vector3<f64>) -> Result<f64, DualCrankError> {
+        // Intersect the crank circle with a sphere centered on the output pin.
+        let delta = output - self.axial_center;
         let a = delta.dot(&self.radial);
         let b = delta.dot(&self.tangent);
         let amplitude = a.hypot(b);
@@ -161,10 +164,10 @@ impl AnkleRod {
             (delta.norm_squared() + self.radial.norm_squared() - self.length.powi(2)) / 2.0;
         let epsilon = 1e-13 * self.length * self.radial.norm();
         if target.abs() > amplitude + epsilon {
-            return Err(AnkleError::Unreachable);
+            return Err(DualCrankError::Unreachable);
         }
         if amplitude - target.abs() <= epsilon {
-            return Err(AnkleError::Singular);
+            return Err(DualCrankError::Singular);
         }
         let angle = b.atan2(a) + self.root.sign() * (target / amplitude).acos();
         let angle = (angle + PI).rem_euclid(TAU) - PI;
@@ -173,11 +176,11 @@ impl AnkleRod {
 }
 
 #[derive(Clone, Debug)]
-pub struct Ankle {
+pub struct DualCrank {
     pub name: String,
     /// Joint and pose order is pitch, then roll.
     pub joints: [String; 2],
-    pub rods: [AnkleRod; 2],
+    pub rods: [DualCrankRod; 2],
     pub source: String,
     pub sha256: String,
     pub placement: String,
@@ -191,8 +194,8 @@ pub struct Ankle {
     neutral_orientation: f64,
 }
 
-impl Ankle {
-    pub fn contains_pose(&self, pose: AnklePose) -> bool {
+impl DualCrank {
+    pub fn contains_pose(&self, pose: DualCrankPose) -> bool {
         self.within_limits(pose.vector(), LIMIT_TOLERANCE)
     }
 
@@ -201,42 +204,42 @@ impl Ankle {
     }
 
     /// Motor coordinates on the configured branch and the local velocity Jacobian.
-    pub fn motors(&self, pose: AnklePose) -> Result<AnkleSolution, AnkleError> {
+    pub fn motors(&self, pose: DualCrankPose) -> Result<DualCrankSolution, DualCrankError> {
         let angles = pose.vector();
         if !angles.iter().all(|q| q.is_finite()) {
-            return Err(AnkleError::NonFinite);
+            return Err(DualCrankError::NonFinite);
         }
         if !self.contains_pose(pose) {
-            return Err(AnkleError::Unreachable);
+            return Err(DualCrankError::Unreachable);
         }
-        let (feet, derivatives) = self.foot_pins(pose);
+        let (pins, derivatives) = self.output_pins(pose);
         let motors = [
-            self.rods[0].motor_at(feet[0])?,
-            self.rods[1].motor_at(feet[1])?,
+            self.rods[0].motor_at(pins[0])?,
+            self.rods[1].motor_at(pins[1])?,
         ];
         let cranks = std::array::from_fn(|i| self.rods[i].crank_at(motors[i]));
-        self.neutral_branch(self.solution(pose, motors, cranks, feet, derivatives)?)
+        self.neutral_branch(self.solution(pose, motors, cranks, pins, derivatives)?)
     }
 
     fn solution(
         &self,
-        pose: AnklePose,
+        pose: DualCrankPose,
         motors: [f64; 2],
         cranks: [Vector3<f64>; 2],
-        feet: [Vector3<f64>; 2],
+        pins: [Vector3<f64>; 2],
         derivatives: [[Vector3<f64>; 2]; 2],
-    ) -> Result<AnkleSolution, AnkleError> {
+    ) -> Result<DualCrankSolution, DualCrankError> {
         let mut jacobian = Matrix2::zeros();
         let mut toggle = false;
         for (i, rod) in self.rods.iter().enumerate() {
             let crank = cranks[i];
-            let rod_vector = feet[i] - crank;
+            let rod_vector = pins[i] - crank;
             let crank_velocity = rod.shaft_axis.cross(&(crank - rod.shaft_origin));
             let projection = rod_vector.dot(&crank_velocity);
             let epsilon = SINGULAR_TOLERANCE * rod.length * rod.radial.norm();
             // At phase ± gap, dcrank/dshaft projected onto the rod has the opposite sign.
             if projection * rod.root.sign() > epsilon {
-                return Err(AnkleError::Unreachable);
+                return Err(DualCrankError::Unreachable);
             }
             if projection.abs() <= epsilon {
                 toggle = true;
@@ -248,10 +251,10 @@ impl Ankle {
             }
         }
         if toggle {
-            return Err(AnkleError::Singular);
+            return Err(DualCrankError::Singular);
         }
-        let inverse = checked_inverse(jacobian).ok_or(AnkleError::Singular)?;
-        Ok(AnkleSolution {
+        let inverse = checked_inverse(jacobian).ok_or(DualCrankError::Singular)?;
+        Ok(DualCrankSolution {
             pose,
             motors,
             jacobian,
@@ -259,9 +262,12 @@ impl Ankle {
         })
     }
 
-    fn neutral_branch(&self, solution: AnkleSolution) -> Result<AnkleSolution, AnkleError> {
+    fn neutral_branch(
+        &self,
+        solution: DualCrankSolution,
+    ) -> Result<DualCrankSolution, DualCrankError> {
         if solution.jacobian.determinant() * self.neutral_orientation < 0.0 {
-            return Err(AnkleError::Unreachable);
+            return Err(DualCrankError::Unreachable);
         }
         Ok(solution)
     }
@@ -271,10 +277,10 @@ impl Ankle {
     pub fn solve(
         &self,
         motors: [f64; 2],
-        previous: Option<AnklePose>,
-    ) -> Result<AnkleSolution, AnkleError> {
+        previous: Option<DualCrankPose>,
+    ) -> Result<DualCrankSolution, DualCrankError> {
         if !motors.iter().all(|m| m.is_finite()) {
-            return Err(AnkleError::NonFinite);
+            return Err(DualCrankError::NonFinite);
         }
         if self
             .rods
@@ -282,13 +288,13 @@ impl Ankle {
             .zip(motors)
             .any(|(rod, motor)| !(-PI..PI).contains(&rod.shaft_angle(motor)))
         {
-            return Err(AnkleError::Unreachable);
+            return Err(DualCrankError::Unreachable);
         }
         let cranks = std::array::from_fn(|i| self.rods[i].crank_at(motors[i]));
         let lower = self.lower.add_scalar(-FEEDBACK_MARGIN);
         let upper = self.upper.add_scalar(FEEDBACK_MARGIN);
         let clamp = |pose: Vector2<f64>| pose.sup(&lower).inf(&upper);
-        let mut solution: Option<AnkleSolution> = None;
+        let mut solution: Option<DualCrankSolution> = None;
         let mut singular = false;
         let center = (lower + upper) * 0.5;
         let boundary = [lower.x, center.x, upper.x].into_iter().flat_map(|pitch| {
@@ -299,7 +305,7 @@ impl Ankle {
         });
         let seeds = previous
             .filter(|pose| self.within_limits(pose.vector(), FEEDBACK_MARGIN))
-            .map(AnklePose::vector)
+            .map(DualCrankPose::vector)
             .into_iter()
             .chain([Vector2::zeros()])
             .chain(boundary);
@@ -312,24 +318,24 @@ impl Ankle {
             if solution.is_some_and(|other| (other.pose.vector() - pose).amax() <= ROOT_TOLERANCE) {
                 continue;
             }
-            let (feet, derivatives) = self.foot_pins(pose.into());
-            let candidate = match self.solution(pose.into(), motors, cranks, feet, derivatives) {
+            let (pins, derivatives) = self.output_pins(pose.into());
+            let candidate = match self.solution(pose.into(), motors, cranks, pins, derivatives) {
                 Ok(candidate) => candidate,
-                Err(AnkleError::Singular) => {
+                Err(DualCrankError::Singular) => {
                     singular = true;
                     continue;
                 }
                 Err(_) => continue,
             };
             if solution.is_some() {
-                return Err(AnkleError::Ambiguous);
+                return Err(DualCrankError::Ambiguous);
             }
             solution = Some(candidate);
         }
         if singular {
-            return Err(AnkleError::Singular);
+            return Err(DualCrankError::Singular);
         }
-        self.neutral_branch(solution.ok_or(AnkleError::Unreachable)?)
+        self.neutral_branch(solution.ok_or(DualCrankError::Unreachable)?)
     }
 
     fn solve_closure(
@@ -365,12 +371,16 @@ impl Ankle {
         (residual.amax() <= CLOSURE_TOLERANCE).then_some(pose)
     }
 
-    fn closure(&self, cranks: [Vector3<f64>; 2], pose: AnklePose) -> (Vector2<f64>, Matrix2<f64>) {
-        let (feet, derivatives) = self.foot_pins(pose);
+    fn closure(
+        &self,
+        cranks: [Vector3<f64>; 2],
+        pose: DualCrankPose,
+    ) -> (Vector2<f64>, Matrix2<f64>) {
+        let (pins, derivatives) = self.output_pins(pose);
         let mut residual = Vector2::zeros();
         let mut derivative = Matrix2::zeros();
         for (i, rod) in self.rods.iter().enumerate() {
-            let delta = feet[i] - cranks[i];
+            let delta = pins[i] - cranks[i];
             residual[i] = (delta.norm_squared() - rod.length.powi(2)) / (2.0 * rod.length);
             for j in 0..2 {
                 derivative[(i, j)] = delta.dot(&derivatives[i][j]) / rod.length;
@@ -379,17 +389,17 @@ impl Ankle {
         (residual, derivative)
     }
 
-    fn foot_pins(&self, pose: AnklePose) -> ([Vector3<f64>; 2], [[Vector3<f64>; 2]; 2]) {
+    fn output_pins(&self, pose: DualCrankPose) -> ([Vector3<f64>; 2], [[Vector3<f64>; 2]; 2]) {
         let pitch = UnitQuaternion::from_axis_angle(&self.pitch_axis, pose.pitch);
         let roll = UnitQuaternion::from_axis_angle(&self.roll_axis, pose.roll);
         let roll_pivot = pitch * self.roll_origin.translation.vector;
         let roll_axis = pitch * self.roll_origin.rotation * self.roll_axis.as_ref();
         let rotation = pitch * self.roll_origin.rotation * roll;
-        let arms = self.rods.each_ref().map(|rod| rotation * rod.foot_pin);
-        let feet = arms.map(|arm| roll_pivot + arm);
+        let arms = self.rods.each_ref().map(|rod| rotation * rod.output_pin);
+        let pins = arms.map(|arm| roll_pivot + arm);
         let derivatives =
-            std::array::from_fn(|i| [self.pitch_axis.cross(&feet[i]), roll_axis.cross(&arms[i])]);
-        (feet, derivatives)
+            std::array::from_fn(|i| [self.pitch_axis.cross(&pins[i]), roll_axis.cross(&arms[i])]);
+        (pins, derivatives)
     }
 }
 
@@ -407,44 +417,45 @@ pub(super) fn parse<'a>(
     joints: &BTreeMap<String, Joint>,
     mut driven: BTreeSet<&'a str>,
     mut coordinates: BTreeSet<&'a str>,
-) -> anyhow::Result<Vec<Ankle>> {
+) -> anyhow::Result<Vec<DualCrank>> {
     let mut result = Vec::new();
     let mut names = BTreeSet::new();
-    for node in robot
-        .children()
-        .filter(|node| node.has_tag_name((XML_NAMESPACE, "ankle")))
-    {
+    for node in robot.children().filter(|node| {
+        node.has_tag_name((XML_NAMESPACE, "dual_crank"))
+            || node.has_tag_name((XML_NAMESPACE, "ankle"))
+    }) {
+        let legacy = node.has_tag_name((XML_NAMESPACE, "ankle"));
         let name = required_attribute(node, "name")?;
         let joint_names = [
             required_attribute(node, "pitch")?,
             required_attribute(node, "roll")?,
         ];
         if !names.insert(name) {
-            bail!("duplicate ankle {name:?}");
+            bail!("duplicate dual-crank {name:?}");
         }
         for joint in joint_names {
             if !driven.insert(joint) {
-                bail!("ankle joint {joint:?} already belongs to a mechanism");
+                bail!("dual-crank joint {joint:?} already belongs to a mechanism");
             }
         }
         let pitch = joints
             .get(joint_names[0])
-            .with_context(|| format!("unknown ankle pitch joint {:?}", joint_names[0]))?;
+            .with_context(|| format!("unknown dual-crank pitch joint {:?}", joint_names[0]))?;
         let roll = joints
             .get(joint_names[1])
-            .with_context(|| format!("unknown ankle roll joint {:?}", joint_names[1]))?;
+            .with_context(|| format!("unknown dual-crank roll joint {:?}", joint_names[1]))?;
         if pitch.kind != JointKind::Revolute
             || roll.kind != JointKind::Revolute
             || pitch.child != roll.parent
         {
-            bail!("ankle {name:?} needs consecutive revolute pitch and roll joints");
+            bail!("dual-crank {name:?} needs consecutive revolute pitch and roll joints");
         }
         let limits = [pitch, roll].map(|joint| joint.limits.as_ref().unwrap());
         if limits
             .iter()
             .any(|l| l.lower >= 0.0 || l.upper <= 0.0 || l.upper - l.lower >= TAU)
         {
-            bail!("ankle {name:?} needs single-turn joint limits around CAD neutral");
+            bail!("dual-crank {name:?} needs single-turn joint limits around CAD neutral");
         }
         let rods = node
             .children()
@@ -452,14 +463,14 @@ pub(super) fn parse<'a>(
             .map(|node| {
                 let coordinate = required_attribute(node, "coordinate")?;
                 if joints.contains_key(coordinate) || !coordinates.insert(coordinate) {
-                    bail!("ankle motor coordinate {coordinate:?} is already owned");
+                    bail!("dual-crank motor coordinate {coordinate:?} is already owned");
                 }
-                parse_rod(node, coordinate)
+                parse_rod(node, coordinate, legacy)
             })
             .collect::<anyhow::Result<Vec<_>>>()?
             .try_into()
-            .map_err(|_| anyhow::anyhow!("ankle {name:?} needs exactly two rods"))?;
-        let mut ankle = Ankle {
+            .map_err(|_| anyhow::anyhow!("dual-crank {name:?} needs exactly two rods"))?;
+        let mut linkage = DualCrank {
             name: name.to_owned(),
             joints: joint_names.map(str::to_owned),
             rods,
@@ -475,55 +486,55 @@ pub(super) fn parse<'a>(
             upper: Vector2::new(limits[0].upper, limits[1].upper),
             neutral_orientation: 0.0,
         };
-        let neutral = ankle
-            .motors(AnklePose::default())
-            .with_context(|| format!("ankle {name:?} has no nonsingular CAD neutral pose"))?;
-        if ankle
+        let neutral = linkage
+            .motors(DualCrankPose::default())
+            .with_context(|| format!("dual-crank {name:?} has no nonsingular CAD neutral pose"))?;
+        if linkage
             .rods
             .iter()
             .zip(neutral.motors)
             .any(|(rod, motor)| (rod.neutral - motor).abs() > MOTOR_TOLERANCE)
         {
-            bail!("ankle {name:?} assembly branch does not pass through CAD neutral");
+            bail!("dual-crank {name:?} assembly branch does not pass through CAD neutral");
         }
-        ankle.neutral_orientation = neutral.jacobian.determinant().signum();
-        result.push(ankle);
+        linkage.neutral_orientation = neutral.jacobian.determinant().signum();
+        result.push(linkage);
     }
     Ok(result)
 }
 
-fn parse_rod(node: Node<'_, '_>, coordinate: &str) -> anyhow::Result<AnkleRod> {
+fn parse_rod(node: Node<'_, '_>, coordinate: &str, legacy: bool) -> anyhow::Result<DualCrankRod> {
     let vector = |name| parse_vector(required_attribute(node, name)?);
     let shaft_origin = vector("shaft_origin")?;
     let shaft_axis = Unit::try_new(vector("shaft_axis")?, 1e-12)
-        .with_context(|| format!("ankle motor {coordinate:?} has a zero shaft axis"))?;
+        .with_context(|| format!("dual-crank motor {coordinate:?} has a zero shaft axis"))?;
     let crank_pin = vector("crank_pin")?;
     let arm = crank_pin - shaft_origin;
     let axial = shaft_axis.as_ref() * shaft_axis.dot(&arm);
     let radial = arm - axial;
     if radial.norm() <= 1e-12 {
-        bail!("ankle motor {coordinate:?} has zero crank radius");
+        bail!("dual-crank motor {coordinate:?} has zero crank radius");
     }
     let direction = finite_attribute(node, "direction")?;
     if direction != 1.0 && direction != -1.0 {
-        bail!("ankle motor {coordinate:?} direction must be 1 or -1");
+        bail!("dual-crank motor {coordinate:?} direction must be 1 or -1");
     }
     let neutral = finite_attribute(node, "neutral")?;
     let limits = parse_joint_limits(node, coordinate)?;
     if neutral <= limits.lower || neutral >= limits.upper {
-        bail!("ankle motor {coordinate:?} limits must contain CAD neutral");
+        bail!("dual-crank motor {coordinate:?} limits must contain CAD neutral");
     }
     let root = match required_attribute(node, "branch")? {
         "minus" => AssemblyRoot::Minus,
         "plus" => AssemblyRoot::Plus,
-        branch => bail!("unknown ankle assembly branch {branch:?}"),
+        branch => bail!("unknown dual-crank assembly branch {branch:?}"),
     };
-    Ok(AnkleRod {
+    Ok(DualCrankRod {
         coordinate: coordinate.to_owned(),
         shaft_origin,
         shaft_axis,
         crank_pin,
-        foot_pin: vector("foot_pin")?,
+        output_pin: vector(if legacy { "foot_pin" } else { "output_pin" })?,
         length: positive_attribute(node, "length")?,
         direction,
         neutral,
@@ -531,23 +542,37 @@ fn parse_rod(node: Node<'_, '_>, coordinate: &str) -> anyhow::Result<AnkleRod> {
         root,
         crank_inertia: parse_inertia(node, "crank_inertia")?,
         rod_inertia: parse_inertia(node, "rod_inertia")?,
-        foot_housing_inertia: parse_inertia(node, "foot_housing_inertia")?,
-        shin_inertia: parse_inertia(node, "shin_inertia")?,
+        output_housing_inertia: parse_inertia(
+            node,
+            if legacy {
+                "foot_housing_inertia"
+            } else {
+                "output_housing_inertia"
+            },
+        )?,
+        base_inertia: parse_inertia(
+            node,
+            if legacy {
+                "shin_inertia"
+            } else {
+                "base_inertia"
+            },
+        )?,
         axial_center: shaft_origin + axial,
         radial,
         tangent: shaft_axis.cross(&radial),
     })
 }
 
-fn parse_inertia(rod: Node<'_, '_>, name: &str) -> anyhow::Result<AnkleInertia> {
+fn parse_inertia(rod: Node<'_, '_>, name: &str) -> anyhow::Result<DualCrankInertia> {
     let mut children = rod
         .children()
         .filter(|n| n.has_tag_name((XML_NAMESPACE, name)));
     let node = children
         .next()
-        .with_context(|| format!("ankle rod needs {name}"))?;
+        .with_context(|| format!("dual-crank rod needs {name}"))?;
     if children.next().is_some() {
-        bail!("ankle rod has duplicate {name}");
+        bail!("dual-crank rod has duplicate {name}");
     }
     let values = required_attribute(node, "tensor")?
         .split_whitespace()
@@ -560,7 +585,7 @@ fn parse_inertia(rod: Node<'_, '_>, name: &str) -> anyhow::Result<AnkleInertia> 
     if !tensor.iter().all(|x| x.is_finite()) || tensor.cholesky().is_none() {
         bail!("{name} tensor must be finite and positive definite");
     }
-    Ok(AnkleInertia {
+    Ok(DualCrankInertia {
         mass: positive_attribute(node, "mass")?,
         com: parse_vector(required_attribute(node, "com")?)?,
         tensor,

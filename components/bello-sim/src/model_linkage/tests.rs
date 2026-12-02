@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use bello_robot_description::AnklePose;
+use bello_robot_description::DualCrankPose;
 use robstride_protocol::ControlCommand;
 
 use super::*;
@@ -54,7 +54,7 @@ fn mini_ankle_modes_preserve_home_and_neutral_leg_mass_and_com() {
     let mut config = config("bello_mini_ankles_comparison.yaml");
     let mut neutral_reference = None;
     for mode in [RodModel::ExplicitRods, RodModel::PinToPin] {
-        config.physics.linkages.ankles = mode;
+        config.physics.linkages.dual_cranks = mode;
         let path = directory.path().join(format!("{mode:?}.xml"));
         let mut model = build(&config, Some(&path)).unwrap();
         let description = description(&config, &model.hardware);
@@ -80,8 +80,8 @@ fn mini_ankle_modes_preserve_home_and_neutral_leg_mass_and_com() {
                 .all(|(a, b)| (a - b).abs() < 1e-14)
         );
         let mut neutral = BTreeMap::new();
-        for ankle in description.ankles() {
-            let pose = AnklePose {
+        for ankle in description.dual_cranks() {
+            let pose = DualCrankPose {
                 pitch: -0.3,
                 roll: 0.,
             };
@@ -217,7 +217,7 @@ fn mini_ankle_fixed_shin_tracks_mixed_targets_at_three_timesteps() {
         config.timestep_seconds = dt;
         let mut runs = Vec::new();
         for mode in [RodModel::ExplicitRods, RodModel::PinToPin] {
-            config.physics.linkages.ankles = mode;
+            config.physics.linkages.dual_cranks = mode;
             let mut model = build(&config, None).unwrap();
             let description = description(&config, &model.hardware);
             let mut trace = Vec::new();
@@ -226,11 +226,11 @@ fn mini_ankle_fixed_shin_tracks_mixed_targets_at_three_timesteps() {
             let steps = (1. / dt).round() as i32;
             for step in 0..steps {
                 let phase = std::f64::consts::TAU * f64::from(step) * dt;
-                let pose = AnklePose {
+                let pose = DualCrankPose {
                     pitch: -0.3 + 0.15 * phase.sin(),
                     roll: 0.10 * (1. - phase.cos()),
                 };
-                for ankle in description.ankles() {
+                for ankle in description.dual_cranks() {
                     let desired = ankle.motors(pose).unwrap().motors;
                     for (side, rod) in ankle.rods.iter().enumerate() {
                         let drive = model.coordinates[&rod.coordinate].actuator;
@@ -254,7 +254,7 @@ fn mini_ankle_fixed_shin_tracks_mixed_targets_at_three_timesteps() {
                 model.simulation.step();
                 model.simulation.forward();
                 let mut sample = Vec::new();
-                for ankle in description.ankles() {
+                for ankle in description.dual_cranks() {
                     for (axis, expected) in [pose.pitch, pose.roll].into_iter().enumerate() {
                         let position = joint_position(&model.simulation, &ankle.joints[axis]);
                         max_angle_error = max_angle_error.max((position - expected).abs());

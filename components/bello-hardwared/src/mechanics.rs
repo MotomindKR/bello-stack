@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use bello_robot_description::{
-    Ankle, AnkleSolution, CoordinateState, DifferentialTransmission, JointKind, JointLimits,
-    RobotDescription, SimpleTransmission,
+    CoordinateState, DifferentialTransmission, DualCrank, DualCrankSolution, JointKind,
+    JointLimits, RobotDescription, SimpleTransmission,
 };
 
 use crate::domain::{ImpedanceCommand, MotorName, SafetyViolation};
@@ -57,14 +57,14 @@ struct DifferentialEnvelope {
 }
 
 #[derive(Clone, Debug)]
-struct AnkleEnvelope {
-    ankle: Ankle,
+struct DualCrankEnvelope {
+    linkage: DualCrank,
     motors: [MotorName; 2],
     joints: [JointEnvelope; 2],
     motor_position_tolerance: [f64; 2],
 }
 
-impl AnkleEnvelope {
+impl DualCrankEnvelope {
     fn violation(
         &self,
         violation: SafetyViolation,
@@ -74,7 +74,7 @@ impl AnkleEnvelope {
             motor: self.motors[0].clone(),
             affected_motors: self.motors.to_vec(),
             violation,
-            detail: format!("ankle {:?}: {detail}", self.ankle.name),
+            detail: format!("dual-crank {:?}: {detail}", self.linkage.name),
         }
     }
 }
@@ -108,16 +108,16 @@ pub(crate) struct MechanicalViolation {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FeedbackViolation {
-    #[error("ankle {ankle:?} has no fresh feedback for motor {motor}")]
-    MissingAnkleMotor { ankle: String, motor: MotorName },
+    #[error("dual-crank {linkage:?} has no fresh feedback for motor {motor}")]
+    MissingDualCrankMotor { linkage: String, motor: MotorName },
     #[error("{0}")]
     UnsafePosition(String),
 }
 
 #[derive(Default)]
-pub(crate) struct AnkleFeedbackState(Vec<Option<AnkleSolution>>);
+pub(crate) struct DualCrankFeedbackState(Vec<Option<DualCrankSolution>>);
 
-impl AnkleFeedbackState {
+impl DualCrankFeedbackState {
     pub(crate) fn reset(&mut self) {
         self.0.fill(None);
     }
@@ -127,7 +127,7 @@ impl AnkleFeedbackState {
 pub(crate) struct MechanicalEnvelope {
     direct: Vec<DirectEnvelope>,
     differentials: Vec<DifferentialEnvelope>,
-    ankles: Vec<AnkleEnvelope>,
+    dual_cranks: Vec<DualCrankEnvelope>,
     parallel: Vec<ParallelEnvelope>,
     motor_damping_kd: HashMap<MotorName, f64>,
 }
@@ -146,10 +146,10 @@ impl MechanicalEnvelope {
             .collect::<HashMap<_, _>>();
         let mut direct = Vec::new();
         let mut differentials = Vec::new();
-        let mut ankles = Vec::new();
+        let mut dual_cranks = Vec::new();
         let mut parallel = Vec::new();
         let mut used_transmissions = HashSet::new();
-        let mut used_ankles = HashSet::new();
+        let mut used_dual_cranks = HashSet::new();
         let mut used_simple_joints = HashSet::new();
 
         for motor_name in group_motors {
@@ -242,34 +242,34 @@ impl MechanicalEnvelope {
                         summed_coordinate_tolerance / (2.0 * transmission.joint_reduction[1].abs()),
                     ],
                 });
-            } else if let Some(ankle) = description.ankle_for_coordinate(&motor.coordinate) {
-                if !used_ankles.insert(ankle.name.as_str()) {
+            } else if let Some(linkage) = description.dual_crank_for_coordinate(&motor.coordinate) {
+                if !used_dual_cranks.insert(linkage.name.as_str()) {
                     continue;
                 }
-                let names = [&ankle.rods[0].coordinate, &ankle.rods[1].coordinate]
+                let names = [&linkage.rods[0].coordinate, &linkage.rods[1].coordinate]
                     .map(|coordinate| coordinate_motors.get(coordinate.as_str()).cloned());
                 let [Some(first), Some(second)] = names else {
                     bail!(
-                        "ankle {:?} must have motors for both coordinates",
-                        ankle.name
+                        "dual-crank {:?} must have motors for both coordinates",
+                        linkage.name
                     );
                 };
                 if !group_set.contains(&first) || !group_set.contains(&second) {
                     bail!(
-                        "ankle {:?} coordinates must belong to one motor group",
-                        ankle.name
+                        "dual-crank {:?} coordinates must belong to one motor group",
+                        linkage.name
                     );
                 }
                 let motor_position_tolerance = [
                     motors[&first].feedback_position_tolerance,
                     motors[&second].feedback_position_tolerance,
                 ];
-                ankles.push(AnkleEnvelope {
-                    ankle: ankle.clone(),
+                dual_cranks.push(DualCrankEnvelope {
+                    linkage: linkage.clone(),
                     motors: [first, second],
                     joints: [
-                        JointEnvelope::from_description(description, &ankle.joints[0])?,
-                        JointEnvelope::from_description(description, &ankle.joints[1])?,
+                        JointEnvelope::from_description(description, &linkage.joints[0])?,
+                        JointEnvelope::from_description(description, &linkage.joints[1])?,
                     ],
                     motor_position_tolerance,
                 });
@@ -283,7 +283,7 @@ impl MechanicalEnvelope {
         Ok(Self {
             direct,
             differentials,
-            ankles,
+            dual_cranks,
             parallel,
             motor_damping_kd: group_motors
                 .iter()
@@ -384,13 +384,13 @@ impl MechanicalEnvelope {
                 )?;
             }
         }
-        for envelope in &self.ankles {
+        for envelope in &self.dual_cranks {
             let pair = envelope.motors.each_ref().map(|motor| commands[motor]);
             let solved = envelope
-                .ankle
+                .linkage
                 .solve(pair.map(|command| command.position), None)
                 .map_err(|error| envelope.violation(SafetyViolation::PositionLimit, error))?;
-            if !envelope.ankle.contains_pose(solved.pose) {
+            if !envelope.linkage.contains_pose(solved.pose) {
                 return Err(envelope.violation(
                     SafetyViolation::PositionLimit,
                     format_args!(
@@ -429,17 +429,17 @@ impl MechanicalEnvelope {
         &self,
         feedback: &HashMap<MotorName, Feedback>,
     ) -> Result<(), FeedbackViolation> {
-        self.track_feedback_positions(feedback, &mut AnkleFeedbackState::default())
+        self.track_feedback_positions(feedback, &mut DualCrankFeedbackState::default())
     }
 
-    pub(crate) fn has_ankles(&self) -> bool {
-        !self.ankles.is_empty()
+    pub(crate) fn has_dual_cranks(&self) -> bool {
+        !self.dual_cranks.is_empty()
     }
 
     pub(crate) fn track_feedback_positions(
         &self,
         feedback: &HashMap<MotorName, Feedback>,
-        ankle_state: &mut AnkleFeedbackState,
+        dual_crank_state: &mut DualCrankFeedbackState,
     ) -> Result<(), FeedbackViolation> {
         for parallel in &self.parallel {
             let Some(states) = parallel
@@ -528,14 +528,14 @@ impl MechanicalEnvelope {
                 }
             }
         }
-        ankle_state.0.resize(self.ankles.len(), None);
-        for (envelope, previous) in self.ankles.iter().zip(&mut ankle_state.0) {
+        dual_crank_state.0.resize(self.dual_cranks.len(), None);
+        for (envelope, previous) in self.dual_cranks.iter().zip(&mut dual_crank_state.0) {
             let mut position = [0.0; 2];
             for (value, motor) in position.iter_mut().zip(&envelope.motors) {
                 *value = feedback
                     .get(motor)
-                    .ok_or_else(|| FeedbackViolation::MissingAnkleMotor {
-                        ankle: envelope.ankle.name.clone(),
+                    .ok_or_else(|| FeedbackViolation::MissingDualCrankMotor {
+                        linkage: envelope.linkage.name.clone(),
                         motor: motor.clone(),
                     })?
                     .position;
@@ -544,12 +544,12 @@ impl MechanicalEnvelope {
                 continue;
             }
             let solved = envelope
-                .ankle
+                .linkage
                 .solve(position, previous.map(|solved| solved.pose))
                 .map_err(|error| {
                     FeedbackViolation::UnsafePosition(format!(
-                        "ankle {:?} feedback: {error}",
-                        envelope.ankle.name
+                        "dual-crank {:?} feedback: {error}",
+                        envelope.linkage.name
                     ))
                 })?;
             let tolerance = solved.joint_position_tolerance(envelope.motor_position_tolerance);
@@ -561,8 +561,8 @@ impl MechanicalEnvelope {
             {
                 if !((joint.lower - tolerance)..=(joint.upper + tolerance)).contains(&position) {
                     return Err(FeedbackViolation::UnsafePosition(format!(
-                        "ankle {:?} feedback resolves joint {:?} position {position:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {tolerance:.6})",
-                        envelope.ankle.name, joint.name, joint.lower, joint.upper,
+                        "dual-crank {:?} feedback resolves joint {:?} position {position:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {tolerance:.6})",
+                        envelope.linkage.name, joint.name, joint.lower, joint.upper,
                     )));
                 }
             }

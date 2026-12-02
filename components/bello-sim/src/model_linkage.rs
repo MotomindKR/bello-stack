@@ -7,13 +7,14 @@ use mujoco_rs::wrappers::mj_model::traits::ModelType;
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
 use serde::Deserialize;
 
-mod ankle;
-pub(crate) use ankle::add_ankles;
+mod dual_crank;
+pub(crate) use dual_crank::add_dual_cranks;
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LinkageConfig {
-    pub ankles: RodModel,
+    #[serde(alias = "ankles")]
+    pub dual_cranks: RodModel,
     pub grippers: RodModel,
 }
 
