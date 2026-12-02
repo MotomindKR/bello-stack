@@ -6,10 +6,14 @@ use anyhow::{Context, bail};
 use nalgebra::{Isometry3, Translation3, Unit, UnitQuaternion, Vector3};
 use roxmltree::{Document, Node};
 
-mod ankle;
-pub use ankle::{Ankle, AnkleError, AnkleInertia, AnklePose, AnkleRod, AnkleSolution};
+mod dual_crank;
+pub use dual_crank::{
+    DualCrank, DualCrankError, DualCrankInertia, DualCrankPose, DualCrankRod, DualCrankSolution,
+};
 mod simple_transmission;
 pub use simple_transmission::{CoordinateMapping, SimpleTransmission};
+const XML_NAMESPACE: &str = "https://motomind.kr/bello/urdf";
+
 mod slider_crank;
 pub use slider_crank::SliderCrank;
 
@@ -168,7 +172,7 @@ pub struct RobotDescription {
     transmissions: Vec<DifferentialTransmission>,
     simple_transmissions: Vec<SimpleTransmission>,
     slider_cranks: Vec<SliderCrank>,
-    ankles: Vec<Ankle>,
+    dual_cranks: Vec<DualCrank>,
 }
 
 impl RobotDescription {
@@ -207,7 +211,7 @@ impl RobotDescription {
             .flat_map(|t| t.coordinates.iter().map(String::as_str))
             .chain(simple_transmissions.iter().map(|t| t.coordinate.as_str()))
             .collect();
-        let ankles = ankle::parse(robot, &joints, driven_joints, used_coordinates)?;
+        let dual_cranks = dual_crank::parse(robot, &joints, driven_joints, used_coordinates)?;
 
         let child_links = joints
             .values()
@@ -229,7 +233,7 @@ impl RobotDescription {
             transmissions,
             simple_transmissions,
             slider_cranks,
-            ankles,
+            dual_cranks,
         })
     }
 
@@ -261,18 +265,18 @@ impl RobotDescription {
         &self.slider_cranks
     }
 
-    pub fn ankles(&self) -> &[Ankle] {
-        &self.ankles
+    pub fn dual_cranks(&self) -> &[DualCrank] {
+        &self.dual_cranks
     }
 
-    pub fn ankle_for_coordinate(&self, coordinate: &str) -> Option<&Ankle> {
-        self.ankles
+    pub fn dual_crank_for_coordinate(&self, coordinate: &str) -> Option<&DualCrank> {
+        self.dual_cranks
             .iter()
-            .find(|ankle| ankle.rods.iter().any(|rod| rod.coordinate == coordinate))
+            .find(|linkage| linkage.rods.iter().any(|rod| rod.coordinate == coordinate))
     }
 
-    fn ankle_rod_for_coordinate(&self, coordinate: &str) -> Option<&AnkleRod> {
-        self.ankle_for_coordinate(coordinate)?
+    fn dual_crank_rod_for_coordinate(&self, coordinate: &str) -> Option<&DualCrankRod> {
+        self.dual_crank_for_coordinate(coordinate)?
             .rods
             .iter()
             .find(|rod| rod.coordinate == coordinate)
@@ -283,9 +287,9 @@ impl RobotDescription {
             .iter()
             .any(|linkage| linkage.passive_joints().any(|joint| joint == name))
             || self
-                .ankles
+                .dual_cranks
                 .iter()
-                .any(|ankle| ankle.joints.iter().any(|joint| joint == name))
+                .any(|linkage| linkage.joints.iter().any(|joint| joint == name))
     }
 
     /// Expand measured model-joint positions with the closed linkage's passive
@@ -445,9 +449,9 @@ impl RobotDescription {
                 .map(|t| t.coordinate.as_str()),
         );
         coordinates.extend(
-            self.ankles
+            self.dual_cranks
                 .iter()
-                .flat_map(|ankle| ankle.rods.iter().map(|rod| rod.coordinate.as_str())),
+                .flat_map(|linkage| linkage.rods.iter().map(|rod| rod.coordinate.as_str())),
         );
         coordinates
     }
@@ -483,7 +487,7 @@ impl RobotDescription {
     }
 
     pub fn coordinate_position_limits(&self, coordinate: &str) -> Option<(f64, f64)> {
-        if let Some(rod) = self.ankle_rod_for_coordinate(coordinate) {
+        if let Some(rod) = self.dual_crank_rod_for_coordinate(coordinate) {
             return Some((rod.limits.lower, rod.limits.upper));
         }
         if let Some(t) = self.simple_transmission_for_coordinate(coordinate) {
@@ -525,7 +529,7 @@ impl RobotDescription {
     }
 
     pub fn coordinate_velocity_limit(&self, coordinate: &str) -> Option<f64> {
-        if let Some(rod) = self.ankle_rod_for_coordinate(coordinate) {
+        if let Some(rod) = self.dual_crank_rod_for_coordinate(coordinate) {
             return Some(rod.limits.velocity);
         }
         if let Some(t) = self.simple_transmission_for_coordinate(coordinate) {
@@ -555,7 +559,7 @@ impl RobotDescription {
     }
 
     pub fn coordinate_effort_limit(&self, coordinate: &str) -> Option<f64> {
-        if let Some(rod) = self.ankle_rod_for_coordinate(coordinate) {
+        if let Some(rod) = self.dual_crank_rod_for_coordinate(coordinate) {
             return Some(rod.limits.effort);
         }
         if let Some(t) = self.simple_transmission_for_coordinate(coordinate) {

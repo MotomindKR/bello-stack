@@ -12,7 +12,7 @@ initial_joint_positions:
 neighbor_exclusion_depth: 2
 physics:
   linkages:
-    ankles: explicit_rods
+    dual_cranks: explicit_rods
   # Provisional armature in shaft-output coordinates for the comparison.
   joint_dynamics:
     left_ankle_motor_1: {damping: 0.0, armature: 0.02}

@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::Simulation;
 pub use crate::model_linkage::{LinkageConfig, RodModel};
-use crate::model_linkage::{RodClosure, add_ankles, add_grippers};
+use crate::model_linkage::{RodClosure, add_dual_cranks, add_grippers};
 pub use crate::model_physics::PhysicsConfig;
 use crate::model_physics::apply_physics;
 
@@ -223,17 +223,17 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         .join(&hardware.robot_description)
         .canonicalize()?;
     let description = RobotDescription::load(&urdf)?;
-    let ankle_joints: BTreeSet<_> = description
-        .ankles()
+    let dual_crank_joints: BTreeSet<_> = description
+        .dual_cranks()
         .iter()
-        .flat_map(|ankle| ankle.joints.iter().map(String::as_str))
+        .flat_map(|linkage| linkage.joints.iter().map(String::as_str))
         .collect();
     let moving: BTreeSet<_> = description
         .joints()
         .filter(|j| {
             j.kind != JointKind::Fixed
                 && (!description.is_passive_joint(&j.name)
-                    || ankle_joints.contains(j.name.as_str()))
+                    || dual_crank_joints.contains(j.name.as_str()))
         })
         .map(|j| j.name.as_str())
         .collect();
@@ -244,7 +244,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
                 .keys()
                 .map(String::as_str)
                 .collect(),
-        "initial_joint_positions must cover every independent movable URDF joint and ankle pose joint exactly"
+        "initial_joint_positions must cover every independent movable URDF joint and linkage pose joint exactly"
     );
     for (name, position) in &config.initial_joint_positions {
         let limits = description
@@ -382,10 +382,10 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         }
     }
     let payload_mass = add_payloads(&mut spec, &config.payloads)?;
-    let mut closures = add_ankles(
+    let mut closures = add_dual_cranks(
         &mut spec,
         &description,
-        config.physics.linkages.ankles,
+        config.physics.linkages.dual_cranks,
         &mut initial_positions,
     )?;
     let extra_mass = apply_physics(&mut spec, &config.physics)?;
@@ -451,7 +451,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             .with_rgba(b.rgba);
     }
     let mut offsets = BTreeMap::new();
-    let mut covered: BTreeSet<_> = ankle_joints.into_iter().map(str::to_owned).collect();
+    let mut covered: BTreeSet<_> = dual_crank_joints.into_iter().map(str::to_owned).collect();
     for motor in &hardware.motors {
         let (target, kind, offset) = if description
             .transmission_for_coordinate(&motor.coordinate)
@@ -476,7 +476,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             )
         } else {
             if description
-                .ankle_for_coordinate(&motor.coordinate)
+                .dual_crank_for_coordinate(&motor.coordinate)
                 .is_none()
             {
                 covered.insert(motor.coordinate.clone());

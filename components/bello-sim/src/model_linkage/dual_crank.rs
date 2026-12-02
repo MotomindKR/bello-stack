@@ -1,41 +1,41 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
-use bello_robot_description::{AnkleInertia, AnklePose, RobotDescription};
+use bello_robot_description::{DualCrankInertia, DualCrankPose, RobotDescription};
 use mujoco_rs::prelude::*;
 use mujoco_rs::wrappers::mj_editing::{MjsBody, MjtLimited};
 use nalgebra::{Isometry3, Matrix3, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 
 use super::{ExplicitRod, RodClosure, RodModel, add_pin, wxyz};
 
-pub(crate) fn add_ankles(
+pub(crate) fn add_dual_cranks(
     spec: &mut MjSpec,
     description: &RobotDescription,
     mode: RodModel,
     initial: &mut BTreeMap<String, f64>,
 ) -> Result<Vec<RodClosure>> {
     let mut closures = Vec::new();
-    for ankle in description.ankles() {
-        let pitch = description.joint(&ankle.joints[0]).unwrap();
-        let roll = description.joint(&ankle.joints[1]).unwrap();
-        let pose = AnklePose {
+    for linkage in description.dual_cranks() {
+        let pitch = description.joint(&linkage.joints[0]).unwrap();
+        let roll = description.joint(&linkage.joints[1]).unwrap();
+        let pose = DualCrankPose {
             pitch: initial[&pitch.name],
             roll: initial[&roll.name],
         };
-        let solution = ankle
+        let solution = linkage
             .motors(pose)
-            .with_context(|| format!("ankle {} cannot assemble at home", ankle.name))?;
-        let shin_name = &pitch.parent;
-        let foot_name = &roll.child;
-        let mut shin =
-            SpatialInertia::from_body(spec.body(shin_name).context("missing shin body")?);
-        let mut foot =
-            SpatialInertia::from_body(spec.body(foot_name).context("missing foot body")?);
-        for (side, rod) in ankle.rods.iter().enumerate() {
-            let crank_name = format!("{}_crank_{side}_body", ankle.name);
-            let rod_name = format!("{}_rod_{side}_body", ankle.name);
-            let crank_pin = format!("{}_crank_{side}", ankle.name);
-            let foot_pin = format!("{}_foot_{side}", ankle.name);
+            .with_context(|| format!("linkage {} cannot assemble at home", linkage.name))?;
+        let base_name = &pitch.parent;
+        let output_name = &roll.child;
+        let mut base =
+            SpatialInertia::from_body(spec.body(base_name).context("missing base body")?);
+        let mut output =
+            SpatialInertia::from_body(spec.body(output_name).context("missing output body")?);
+        for (side, rod) in linkage.rods.iter().enumerate() {
+            let crank_name = format!("{}_crank_{side}_body", linkage.name);
+            let rod_name = format!("{}_rod_{side}_body", linkage.name);
+            let crank_pin = format!("{}_crank_{side}", linkage.name);
+            let output_pin = format!("{}_foot_{side}", linkage.name);
             let rod_offset = rod.crank_pin - rod.shaft_origin;
             let crank_frame = pitch.origin
                 * Isometry3::translation(
@@ -45,41 +45,41 @@ pub(crate) fn add_ankles(
                 );
             let rod_frame =
                 Isometry3::from_parts(Translation3::from(rod_offset), UnitQuaternion::identity());
-            let distal = roll.origin * Point3::from(rod.foot_pin);
+            let distal = roll.origin * Point3::from(rod.output_pin);
             let rod_end = rod.length * (distal.coords - rod.crank_pin).normalize();
 
             let crank_inertia =
                 SpatialInertia::from_part(&rod.crank_inertia, &Isometry3::identity());
             let rod_inertia = SpatialInertia::from_part(&rod.rod_inertia, &Isometry3::identity());
             let housing =
-                SpatialInertia::from_part(&rod.foot_housing_inertia, &Isometry3::identity());
+                SpatialInertia::from_part(&rod.output_housing_inertia, &Isometry3::identity());
             let shin_hardware =
-                SpatialInertia::from_part(&rod.shin_inertia, &Isometry3::identity());
+                SpatialInertia::from_part(&rod.base_inertia, &Isometry3::identity());
             let shin_from_foot = pitch.origin * roll.origin;
 
             // The released partition has no separate stem estimate. Charge the
-            // remaining moving mass, moment, and tensor at neutral to the shin.
+            // remaining moving mass, moment, and tensor at neutral to the base.
             let rod_on_shin =
                 SpatialInertia::from_part(&rod.rod_inertia, &(crank_frame * rod_frame));
             let mut stem = SpatialInertia::from_part(&rod.crank_inertia, &crank_frame);
             stem.combine(&rod_on_shin, 1.);
             stem.combine(
-                &SpatialInertia::from_part(&rod.foot_housing_inertia, &shin_from_foot),
+                &SpatialInertia::from_part(&rod.output_housing_inertia, &shin_from_foot),
                 -1.,
             );
             stem.combine(&shin_hardware, -1.);
-            shin.combine(&shin_hardware, -1.);
-            shin.combine(&stem, -1.);
-            foot.combine(&housing, -1.);
+            base.combine(&shin_hardware, -1.);
+            base.combine(&stem, -1.);
+            output.combine(&housing, -1.);
 
-            let crank = spec.body_mut(shin_name).unwrap().add_body();
+            let crank = spec.body_mut(base_name).unwrap().add_body();
             crank.set_name(&crank_name)?;
             crank
                 .with_pos(crank_frame.translation.vector.into())
                 .with_quat(wxyz(&crank_frame.rotation));
             let (lower, upper) = description
                 .coordinate_position_limits(&rod.coordinate)
-                .context("ankle motor needs position limits")?;
+                .context("linkage motor needs position limits")?;
             let joint = crank.add_joint();
             joint.set_name(&rod.coordinate)?;
             joint
@@ -98,10 +98,10 @@ pub(crate) fn add_ankles(
                     body.with_pos(rod_offset.into());
                     rod_inertia.apply(body)?;
                     let joint = body.add_joint();
-                    let ball_joint = format!("{}_rod_{side}_ball", ankle.name);
+                    let ball_joint = format!("{}_rod_{side}_ball", linkage.name);
                     joint.set_name(&ball_joint)?;
                     joint.set_type(MjtJoint::mjJNT_BALL);
-                    let tip = format!("{}_rod_{side}", ankle.name);
+                    let tip = format!("{}_rod_{side}", linkage.name);
                     add_pin(spec, &rod_name, &tip, rod_end)?;
                     Some(ExplicitRod {
                         tip,
@@ -109,23 +109,23 @@ pub(crate) fn add_ankles(
                     })
                 }
                 RodModel::PinToPin => {
-                    shin.combine(&rod_on_shin, 1.);
+                    base.combine(&rod_on_shin, 1.);
                     None
                 }
             };
             add_pin(spec, &crank_name, &crank_pin, rod_offset)?;
-            add_pin(spec, foot_name, &foot_pin, rod.foot_pin)?;
+            add_pin(spec, output_name, &output_pin, rod.output_pin)?;
             closures.push(RodClosure::add(
                 spec,
-                format!("{}_closure_{side}", ankle.name),
+                format!("{}_closure_{side}", linkage.name),
                 crank_pin,
-                foot_pin,
+                output_pin,
                 rod.length,
                 explicit_rod,
             )?);
         }
-        shin.apply(spec.body_mut(shin_name).unwrap())?;
-        foot.apply(spec.body_mut(foot_name).unwrap())?;
+        base.apply(spec.body_mut(base_name).unwrap())?;
+        output.apply(spec.body_mut(output_name).unwrap())?;
     }
     Ok(closures)
 }
@@ -145,7 +145,7 @@ impl SpatialInertia {
         }
     }
 
-    fn from_part(part: &AnkleInertia, frame: &Isometry3<f64>) -> Self {
+    fn from_part(part: &DualCrankInertia, frame: &Isometry3<f64>) -> Self {
         let com = *frame * Point3::from(part.com);
         let rotation = frame.rotation.to_rotation_matrix();
         let tensor = rotation.matrix() * part.tensor * rotation.matrix().transpose();
