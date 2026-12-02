@@ -45,9 +45,9 @@ cargo test -p bello-sim --test simulation
 
 ## Linkage models
 
-Set `physics.linkages.ankles` and `physics.linkages.grippers` independently to
+Set `physics.linkages.dual_cranks` and `physics.linkages.grippers` independently to
 `explicit_rods` or `pin_to_pin`. Both default to `explicit_rods`. The ankle
-setting applies to robot descriptions that declare `bello:ankle`. The gripper
+setting applies to robot descriptions that declare `bello:dual_crank`. The gripper
 setting applies to descriptions that declare `bello:slider_crank`.
 
 The pin-to-pin model replaces each articulated rod with a distance constraint.

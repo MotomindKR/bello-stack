@@ -23,7 +23,7 @@ def export(sim, robot, mode, directory):
     profile = yaml.safe_load((CONFIG / f"{robot}.yaml").read_text())
     profile["deployment"] = str((CONFIG / profile["deployment"]).resolve())
     physics = profile.setdefault("physics", {})
-    physics["linkages"] = {"ankles": mode, "grippers": mode}
+    physics["linkages"] = {"dual_cranks": mode, "grippers": mode}
     dynamics = physics.setdefault("joint_dynamics", {})
     if robot == "bello_mini":
         motors = [f"{s}_ankle_motor_{i}" for s in ("left", "right") for i in (1, 2)]

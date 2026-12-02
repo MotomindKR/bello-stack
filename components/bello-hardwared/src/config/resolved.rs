@@ -587,7 +587,7 @@ motor_groups:
         feedback.remove(&motors[1]);
         assert!(matches!(
             group.mechanical.validate_feedback_positions(&feedback),
-            Err(crate::mechanics::FeedbackViolation::MissingAnkleMotor { .. }),
+            Err(crate::mechanics::FeedbackViolation::MissingDualCrankMotor { .. }),
         ));
         for (_, motor) in topology.motors() {
             assert_eq!(

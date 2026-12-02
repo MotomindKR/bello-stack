@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use bello_robot_description::{AnkleError, AnklePose, RobotDescription};
+use bello_robot_description::{DualCrankError, DualCrankPose, RobotDescription};
 use nalgebra::{Point3, Vector2};
 
 const URDF: &str = include_str!("fixtures/bello_mini_ankles.urdf");
@@ -20,8 +20,31 @@ fn parse(xml: &str) -> anyhow::Result<RobotDescription> {
     RobotDescription::load(file.path())
 }
 
-fn pose(pitch_deg: f64, roll_deg: f64) -> AnklePose {
-    AnklePose {
+#[test]
+fn dual_crank_names_are_independent_of_the_robot_part() {
+    let wrist = URDF
+        .replace("left_ankle", "left_wrist")
+        .replace("right_ankle", "right_wrist");
+    let legacy = wrist
+        .replace("bello:dual_crank", "bello:ankle")
+        .replace("output_pin=", "foot_pin=")
+        .replace("output_housing_inertia", "foot_housing_inertia")
+        .replace("base_inertia", "shin_inertia");
+    for xml in [wrist, legacy] {
+        let robot = parse(&xml).unwrap();
+        let crank = robot
+            .dual_crank_for_coordinate("left_wrist_motor_1")
+            .unwrap();
+        let pose = pose(12.0, -5.0);
+        let motors = crank.motors(pose).unwrap().motors;
+        let solved = crank.solve(motors, None).unwrap().pose;
+        assert!((solved.pitch - pose.pitch).abs() < 1e-7);
+        assert!((solved.roll - pose.roll).abs() < 1e-7);
+    }
+}
+
+fn pose(pitch_deg: f64, roll_deg: f64) -> DualCrankPose {
+    DualCrankPose {
         pitch: pitch_deg.to_radians(),
         roll: roll_deg.to_radians(),
     }
@@ -30,8 +53,8 @@ fn pose(pitch_deg: f64, roll_deg: f64) -> AnklePose {
 #[test]
 fn cad_sweep_matches_both_directions_and_urdf_pin_positions() {
     let robot = fixture();
-    assert_eq!(robot.ankles().len(), 2);
-    for ankle in robot.ankles() {
+    assert_eq!(robot.dual_cranks().len(), 2);
+    for ankle in robot.dual_cranks() {
         let pitch = robot.joint(&ankle.joints[0]).unwrap();
         let roll = robot.joint(&ankle.joints[1]).unwrap();
         let mut previous = None;
@@ -40,7 +63,7 @@ fn cad_sweep_matches_both_directions_and_urdf_pin_positions() {
             let q = pose(row[0].parse().unwrap(), row[1].parse().unwrap());
             let actual = ankle.motors(q);
             if row[2].is_empty() {
-                assert_eq!(actual.unwrap_err(), AnkleError::Unreachable, "{line}");
+                assert_eq!(actual.unwrap_err(), DualCrankError::Unreachable, "{line}");
                 previous = None;
                 continue;
             }
@@ -69,7 +92,7 @@ fn cad_sweep_matches_both_directions_and_urdf_pin_positions() {
                     (rod.limits.lower..=rod.limits.upper).contains(&motor),
                     "{line}"
                 );
-                let foot = shin_from_foot * Point3::from(rod.foot_pin);
+                let foot = shin_from_foot * Point3::from(rod.output_pin);
                 let pin = pitch.origin * Point3::from(rod.crank_at(motor));
                 assert!(((foot - pin).norm() - rod.length).abs() < 2e-12, "{line}");
             }
@@ -80,13 +103,13 @@ fn cad_sweep_matches_both_directions_and_urdf_pin_positions() {
 #[test]
 fn velocity_and_virtual_work_agree_with_the_motor_motion() {
     let robot = fixture();
-    for ankle in robot.ankles() {
+    for ankle in robot.dual_cranks() {
         for q in [pose(0., 20.), pose(20., 15.), pose(-18., -12.)] {
             let q_dot = Vector2::new(0.7, -0.4);
             let motor_torque = Vector2::new(2.9, -1.3);
             let eps = 1e-6;
             let step = |h| {
-                let q = AnklePose {
+                let q = DualCrankPose {
                     pitch: q.pitch + h * q_dot.x,
                     roll: q.roll + h * q_dot.y,
                 };
@@ -108,15 +131,18 @@ fn velocity_and_virtual_work_agree_with_the_motor_motion() {
 #[test]
 fn crank_toggle_returns_a_singular_error_in_both_directions() {
     let robot = fixture();
-    let ankle = &robot.ankles()[0];
+    let ankle = &robot.dual_cranks()[0];
     // At +30° pitch the lower crank circle is tangent to the rod-length sphere.
-    let toggle = AnklePose {
+    let toggle = DualCrankPose {
         pitch: 30_f64.to_radians(),
         roll: 0.5806553497051826,
     };
     let motors = [0.09903740758730706, 1.8835690584202416];
-    assert_eq!(ankle.motors(toggle).unwrap_err(), AnkleError::Singular);
-    assert_eq!(ankle.solve(motors, None).unwrap_err(), AnkleError::Singular);
+    assert_eq!(ankle.motors(toggle).unwrap_err(), DualCrankError::Singular);
+    assert_eq!(
+        ankle.solve(motors, None).unwrap_err(),
+        DualCrankError::Singular
+    );
 }
 
 #[test]
@@ -134,13 +160,13 @@ fn previous_pose_cannot_select_between_competing_closures() {
             ),
     )
     .unwrap();
-    let ankle = &robot.ankles()[0];
+    let ankle = &robot.dual_cranks()[0];
     let near = pose(-175., 0.);
     let motors = ankle.motors(near).unwrap().motors;
     for seed in [None, Some(near)] {
         assert_eq!(
             ankle.solve(motors, seed).unwrap_err(),
-            AnkleError::Ambiguous
+            DualCrankError::Ambiguous
         );
     }
 }
@@ -148,18 +174,21 @@ fn previous_pose_cannot_select_between_competing_closures() {
 #[test]
 fn feedback_can_reconstruct_just_beyond_the_command_workspace() {
     let robot = fixture();
-    let ankle = &robot.ankles()[0];
+    let ankle = &robot.dual_cranks()[0];
     let boundary = pose(45., 0.);
     let expected = ankle.motors(boundary).unwrap().motors;
     assert!(ankle.contains_pose(ankle.solve(expected, None).unwrap().pose));
 
     let extended = parse(&URDF.replace("upper=\"0.78539816339744828\"", "upper=\"0.79\"")).unwrap();
     let beyond = pose(45.1, 0.);
-    let motors = extended.ankles()[0].motors(beyond).unwrap().motors;
+    let motors = extended.dual_cranks()[0].motors(beyond).unwrap().motors;
     let reconstructed = ankle.solve(motors, None).unwrap();
     assert!((reconstructed.pose.pitch - beyond.pitch).abs() < 1e-8);
     assert!(!ankle.contains_pose(reconstructed.pose));
-    assert_eq!(ankle.motors(beyond).unwrap_err(), AnkleError::Unreachable);
+    assert_eq!(
+        ankle.motors(beyond).unwrap_err(),
+        DualCrankError::Unreachable
+    );
 }
 
 #[test]
@@ -174,10 +203,13 @@ fn ankle_motor_ownership_and_invalid_measurements() {
             "right_ankle_motor_2",
         ])
     );
-    for ankle in robot.ankles() {
+    for ankle in robot.dual_cranks() {
         for rod in &ankle.rods {
             let coord = &rod.coordinate;
-            assert_eq!(robot.ankle_for_coordinate(coord).unwrap().name, ankle.name);
+            assert_eq!(
+                robot.dual_crank_for_coordinate(coord).unwrap().name,
+                ankle.name
+            );
             assert_eq!(robot.coordinate_velocity_limit(coord), Some(44.));
             assert_eq!(robot.coordinate_effort_limit(coord), Some(17.));
             assert_eq!(
@@ -192,11 +224,11 @@ fn ankle_motor_ownership_and_invalid_measurements() {
         }
         assert_eq!(
             ankle.motors(pose(f64::NAN, 0.)).unwrap_err(),
-            AnkleError::NonFinite
+            DualCrankError::NonFinite
         );
         assert_eq!(
             ankle.solve([0., f64::INFINITY], None).unwrap_err(),
-            AnkleError::NonFinite
+            DualCrankError::NonFinite
         );
         for q in [
             pose(-45., -35.),
@@ -205,15 +237,15 @@ fn ankle_motor_ownership_and_invalid_measurements() {
             pose(45., 35.),
         ] {
             assert!(ankle.contains_pose(q));
-            assert_eq!(ankle.motors(q).unwrap_err(), AnkleError::Unreachable);
+            assert_eq!(ankle.motors(q).unwrap_err(), DualCrankError::Unreachable);
         }
         assert_eq!(
             ankle.solve([1.5, 1.5], None).unwrap_err(),
-            AnkleError::Unreachable
+            DualCrankError::Unreachable
         );
         assert_eq!(
             ankle.solve([0., std::f64::consts::TAU], None).unwrap_err(),
-            AnkleError::Unreachable
+            DualCrankError::Unreachable
         );
         let after_drop = ankle
             .solve([0., 0.], Some(pose(f64::NAN, f64::NAN)))
@@ -251,11 +283,13 @@ fn xml_rejects_invalid_geometry_and_accepts_signed_encoder_offsets() {
     .unwrap();
     let nominal = fixture();
     let q = pose(20., 15.);
-    let motor = nominal.ankles()[0].motors(q).unwrap().motors;
-    let solution = reversed.ankles()[0].motors(q).unwrap();
+    let motor = nominal.dual_cranks()[0].motors(q).unwrap().motors;
+    let solution = reversed.dual_cranks()[0].motors(q).unwrap();
     assert!((solution.motors[0] - (0.1 - motor[0])).abs() < 1e-12);
     assert!((solution.motors[1] - motor[1]).abs() < 1e-12);
-    let reconstructed = reversed.ankles()[0].solve(solution.motors, None).unwrap();
+    let reconstructed = reversed.dual_cranks()[0]
+        .solve(solution.motors, None)
+        .unwrap();
     assert!((reconstructed.pose.pitch - q.pitch).abs() < 1e-8);
     assert!((reconstructed.pose.roll - q.roll).abs() < 1e-8);
 }
@@ -267,7 +301,7 @@ fn ankle_solve_timing() {
     use std::time::Instant;
 
     let robot = fixture();
-    let ankle = &robot.ankles()[0];
+    let ankle = &robot.dual_cranks()[0];
     let samples: Vec<_> = (0..3000)
         .map(|tick| {
             let t = f64::from(tick) / 300.0;
@@ -279,7 +313,7 @@ fn ankle_solve_timing() {
     for motors in invalid {
         assert_eq!(
             ankle.solve(motors, None).unwrap_err(),
-            AnkleError::Unreachable
+            DualCrankError::Unreachable
         );
     }
     for trial in 1..=5 {
@@ -296,7 +330,7 @@ fn ankle_solve_timing() {
                 let result = black_box(ankle.solve(black_box(input), black_box(previous)));
                 elapsed.push(start.elapsed().as_nanos());
                 if mode == "failed" {
-                    assert_eq!(result.unwrap_err(), AnkleError::Unreachable);
+                    assert_eq!(result.unwrap_err(), DualCrankError::Unreachable);
                 } else {
                     let actual = result.unwrap().pose;
                     assert!((actual.pitch - expected.pitch).abs() < 2e-8);

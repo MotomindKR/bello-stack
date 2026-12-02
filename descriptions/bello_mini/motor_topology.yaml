@@ -258,7 +258,7 @@ motors:
   model: RS_02
   side: left
   station: ankle_crank_upper
-  coupling: parallel_ankle
+  coupling: dual_crank
   logical_joints:
   - left_ankle_pitch_joint
   - left_ankle_roll_joint
@@ -296,7 +296,7 @@ motors:
   model: RS_02
   side: left
   station: ankle_crank_lower
-  coupling: parallel_ankle
+  coupling: dual_crank
   logical_joints:
   - left_ankle_pitch_joint
   - left_ankle_roll_joint
@@ -466,7 +466,7 @@ motors:
   model: RS_02
   side: right
   station: ankle_crank_upper
-  coupling: parallel_ankle
+  coupling: dual_crank
   logical_joints:
   - right_ankle_pitch_joint
   - right_ankle_roll_joint
@@ -504,7 +504,7 @@ motors:
   model: RS_02
   side: right
   station: ankle_crank_lower
-  coupling: parallel_ankle
+  coupling: dual_crank
   logical_joints:
   - right_ankle_pitch_joint
   - right_ankle_roll_joint

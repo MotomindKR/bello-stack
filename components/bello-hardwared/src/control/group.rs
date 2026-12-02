@@ -15,7 +15,7 @@ use crate::domain::{
 };
 use crate::hardware::can::PeriodicControl;
 use crate::hardware::robstride::{MotorController, MotorFaultCause};
-use crate::mechanics::{AnkleFeedbackState, FeedbackViolation, MechanicalViolation};
+use crate::mechanics::{DualCrankFeedbackState, FeedbackViolation, MechanicalViolation};
 use crate::telemetry::Telemetry;
 
 use super::command_policy::{
@@ -101,7 +101,7 @@ pub(super) struct GroupController {
     pub(super) hand_epoch: Arc<AtomicU64>,
     pub(super) stop_revision: Arc<AtomicU64>,
     motors: Vec<GroupMotor>,
-    ankle_feedback: AnkleFeedbackState,
+    dual_crank_feedback: DualCrankFeedbackState,
     periodic_buses: Vec<(PeriodicControl, Vec<usize>)>,
     lifecycle_rx: Receiver<LifecycleRequest>,
     wake_rx: Receiver<()>,
@@ -156,7 +156,7 @@ impl GroupController {
             hand_epoch: Arc::default(),
             stop_revision: Arc::default(),
             motors,
-            ankle_feedback: AnkleFeedbackState::default(),
+            dual_crank_feedback: DualCrankFeedbackState::default(),
             periodic_buses: periodic_buses.into_values().collect(),
             lifecycle_rx: inputs.lifecycle_rx,
             wake_rx: inputs.wake_rx,
@@ -507,7 +507,7 @@ impl GroupController {
     }
 
     fn clear_command_state(&mut self) {
-        self.ankle_feedback.reset();
+        self.dual_crank_feedback.reset();
         super::group_handle::close_hand_session(&self.hand_epoch);
         self.revoke_periodic_targets();
         if let Some(pending) = self.command_mailbox.lock().take() {
@@ -790,7 +790,7 @@ impl GroupController {
             && let Err(violation) = self.validate_mechanical_feedback()
         {
             let cause = match violation {
-                FeedbackViolation::MissingAnkleMotor { .. } => FaultCause::StaleFeedback,
+                FeedbackViolation::MissingDualCrankMotor { .. } => FaultCause::StaleFeedback,
                 FeedbackViolation::UnsafePosition(_) => FaultCause::SafePosition,
             };
             self.enter_fault(cause, violation.to_string());
@@ -849,7 +849,7 @@ impl GroupController {
     }
 
     fn validate_mechanical_feedback(&mut self) -> Result<(), FeedbackViolation> {
-        let has_ankles = self.spec.mechanical.has_ankles();
+        let has_dual_cranks = self.spec.mechanical.has_dual_cranks();
         let feedback = self
             .motors
             .iter()
@@ -858,14 +858,14 @@ impl GroupController {
                     .controller
                     .feedback()
                     .filter(|sample| {
-                        !has_ankles || sample.received.elapsed() <= self.spec.feedback_timeout
+                        !has_dual_cranks || sample.received.elapsed() <= self.spec.feedback_timeout
                     })
                     .map(|sample| (motor.controller.spec.name.clone(), sample.value))
             })
             .collect();
         self.spec
             .mechanical
-            .track_feedback_positions(&feedback, &mut self.ankle_feedback)
+            .track_feedback_positions(&feedback, &mut self.dual_crank_feedback)
     }
 
     fn mechanical_violation_behavior(&self, violation: &MechanicalViolation) -> CommandBehavior {
