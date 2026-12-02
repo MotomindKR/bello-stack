@@ -265,8 +265,9 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         if False:
             yield proto.WatchTelemetryResponse()
 
-    def GetStateFrame(self, request: Any, context: Any) -> proto.GetStateFrameResponse:
-        del request
+    def GetStateFrame(
+        self, request: proto.GetStateFrameRequest, context: Any
+    ) -> proto.GetStateFrameResponse:
         with self.lock:
             self.state_frame_calls += 1
             incomplete = self.state_frame_incomplete_count > 0
@@ -282,11 +283,10 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 grpc.StatusCode.FAILED_PRECONDITION,
                 "complete hardware state is not yet available",
             )
-        return state_frame(
-            captured=captured,
-            state=state,
-            command_count=command_count,
-        )
+        frame = state_frame(captured=captured, state=state, command_count=command_count)
+        if request.exclude_imus:
+            frame.ClearField("imus")
+        return frame
 
 
 def state_frame(

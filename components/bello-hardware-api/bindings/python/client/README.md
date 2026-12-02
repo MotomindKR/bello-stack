@@ -22,14 +22,14 @@ with Robot.connect() as robot:
 | --- | --- |
 | `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
 | `robot.refresh_inventory()` | Fetch and cache new inventory. Existing groups and readers keep their snapshot. |
-| `robot.state_frame(groups=..., imus=..., timeout=...)` | One complete frame for the selection. Check sample ages, round-trip time, and sample span before using it for control. |
+| `robot.state_frame(groups=..., imus=..., timeout=...)` | One complete frame for the selection. Pass `exclude_imus=True` to read motor and group state without waiting for IMUs. Check sample ages, round-trip time, and sample span before using it for control. |
 | `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
 
 The default endpoint is `http://127.0.0.1:50051`. Pass an HTTPS URL or Unix socket path such as `unix:///run/bello/hardwared.sock` to `Robot.connect()`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
 
-Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.states(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
+Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.state_frame_reader(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
 
 ```python
 with Robot.connect() as robot:

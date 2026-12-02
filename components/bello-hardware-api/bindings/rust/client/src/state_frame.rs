@@ -6,11 +6,13 @@ use tonic::Code;
 
 use crate::{EnumValue, Error, GroupCause, GroupState, Quaternion, Robot, Vector3};
 
-/// Empty selectors include every configured group or IMU. The timeout covers all attempts.
+/// Empty selectors include all configured devices by default. The timeout covers all attempts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateFrameOptions {
     pub groups: Vec<String>,
     pub imus: Vec<String>,
+    /// Omit IMUs entirely, including any that have yet to produce a sample. Requires an empty `imus`.
+    pub exclude_imus: bool,
     pub timeout: Duration,
 }
 
@@ -19,6 +21,7 @@ impl Default for StateFrameOptions {
         Self {
             groups: vec![],
             imus: vec![],
+            exclude_imus: false,
             timeout: Duration::from_secs(5),
         }
     }
@@ -96,6 +99,7 @@ impl Robot {
         let selection = GetStateFrameRequest {
             groups: options.groups,
             imus: options.imus,
+            exclude_imus: options.exclude_imus,
         };
         let mut client = self.hardware.clone();
         let response = tokio::time::timeout_at(deadline.into(), async {
@@ -130,7 +134,7 @@ impl Robot {
         } else {
             selection.groups.iter().map(String::as_str).collect()
         };
-        let imus = if selection.imus.is_empty() {
+        let imus = if selection.imus.is_empty() && !selection.exclude_imus {
             self.imus().map(|imu| imu.name.as_str()).collect()
         } else {
             selection.imus.iter().map(String::as_str).collect()

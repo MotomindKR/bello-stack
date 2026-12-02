@@ -19,6 +19,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
     def __init__(self) -> None:
         super().__init__()
         self.telemetry_requests: list[proto.WatchTelemetryRequest] = []
+        self.telemetry_replies: list[proto.WatchTelemetryResponse] | None = None
         self.disconnect_before_event = False
         self.idle_reconnect = False
         self.release_idle_stream = threading.Event()
@@ -33,6 +34,9 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         self, request: proto.WatchTelemetryRequest, context: Any
     ) -> Iterator[proto.WatchTelemetryResponse]:
         self.telemetry_requests.append(request)
+        if self.telemetry_replies is not None:
+            yield from self.telemetry_replies
+            return
         if self.disconnect_before_event and len(self.telemetry_requests) == 1:
             context.send_initial_metadata(())
             context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected before first event")
@@ -161,6 +165,56 @@ def test_filtered_stream_reports_gaps_and_resubscriptions(
             service.telemetry_requests
             == [proto.WatchTelemetryRequest(groups=["leg"], include_motors=True)] * 2
         )
+
+
+def test_command_policy_subscription_delivers_clamp_reject_and_fault(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    policies = [
+        proto.CommandPolicyTelemetry(
+            group="leg",
+            motor_name="hip_motor",
+            check=proto.COMMAND_POLICY_CHECK_LIMIT,
+            behavior=proto.COMMAND_BEHAVIOR_CLAMP,
+            detail="clamped position",
+            command_modified=True,
+        ),
+        proto.CommandPolicyTelemetry(
+            group="leg",
+            motor_name="knee_motor",
+            check=proto.COMMAND_POLICY_CHECK_POSITION_STEP,
+            behavior=proto.COMMAND_BEHAVIOR_REJECT,
+            detail="position step exceeds limit",
+            command_rejected=True,
+        ),
+        proto.CommandPolicyTelemetry(
+            group="leg",
+            motor_name="hip_motor",
+            check=proto.COMMAND_POLICY_CHECK_LIMIT,
+            behavior=proto.COMMAND_BEHAVIOR_FAULT,
+            detail="torque exceeds limit",
+            command_rejected=True,
+            fault_response=proto.FAULT_RESPONSE_DISABLE,
+        ),
+    ]
+    service.telemetry_replies = [
+        proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group="leg")),
+        *(
+            proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
+            for i, policy in enumerate(policies, start=10)
+        ),
+    ]
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_telemetry(kinds=("command_policy",), groups=("leg",)) as events,
+    ):
+        assert list(events) == [
+            TelemetryEvent(i, policy) for i, policy in enumerate(policies, start=10)
+        ]
+    assert service.telemetry_requests == [
+        proto.WatchTelemetryRequest(groups=["leg"], include_command_policy_events=True)
+    ]
 
 
 def test_stream_reconnects_before_first_payload(

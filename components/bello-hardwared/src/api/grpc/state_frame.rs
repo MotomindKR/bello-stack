@@ -32,7 +32,11 @@ pub fn get(
     request: &GetStateFrameRequest,
 ) -> Option<GetStateFrameResponse> {
     let groups = selected_groups(daemon, &request.groups);
-    let imus = selected_imus(daemon, &request.imus);
+    let imus = if request.exclude_imus {
+        Vec::new()
+    } else {
+        selected_imus(daemon, &request.imus)
+    };
     collect(daemon, &groups, &imus)
 }
 

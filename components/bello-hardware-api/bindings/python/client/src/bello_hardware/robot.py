@@ -12,7 +12,7 @@ from bello_hardware_api import hardware_pb2_grpc
 from ._channel import create_channel
 from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
-from .frames import RobotStateReader
+from .frames import StateFrameReader
 from .maintenance import MotorMaintenance
 from .power import PowerBoardReader
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
@@ -88,18 +88,20 @@ class Robot:
             raise KeyError(f"unknown motor group {name!r}")
         return MotorGroup(self, definition)
 
-    def states(
+    def state_frame_reader(
         self,
         *,
         groups: tuple[str, ...] = (),
         imus: tuple[str, ...] = (),
-    ) -> RobotStateReader:
+        exclude_imus: bool = False,
+    ) -> StateFrameReader:
         """Create a synchronous complete-state reader for selected devices."""
         self._ensure_open()
-        return RobotStateReader(
+        return StateFrameReader(
             self,
             groups=groups,
             imus=imus,
+            exclude_imus=exclude_imus,
         )
 
     def state_frame(
@@ -107,10 +109,13 @@ class Robot:
         *,
         groups: tuple[str, ...] = (),
         imus: tuple[str, ...] = (),
+        exclude_imus: bool = False,
         timeout: float | None = None,
     ) -> HardwareStateFrame:
         """Read one complete frame, including the selected motors, groups, and IMUs."""
-        return self.states(groups=groups, imus=imus).read(timeout=timeout)
+        return self.state_frame_reader(groups=groups, imus=imus, exclude_imus=exclude_imus).read(
+            timeout=timeout
+        )
 
     def watch_telemetry(
         self,

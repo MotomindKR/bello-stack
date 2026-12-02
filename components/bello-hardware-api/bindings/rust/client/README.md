@@ -17,9 +17,10 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 ```
 
 - Use `error.rpc_code()` to inspect a server failure. A missing hand gives `Some(RpcCode::NotFound)`. A daemon without the hand method gives `Some(RpcCode::Unimplemented)`.
+- Set `ConnectOptions::connect_timeout` for connection setup including initial inventory. Set `ConnectOptions::read_timeout` for inventory, camera catalog, and hand-state reads. Both default to five seconds.
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
-- `StateFrameOptions` selects motor groups and IMUs and sets a deadline for a complete snapshot. Check sample ages and span when freshness matters.
+- `StateFrameOptions` selects motor groups and IMUs and sets a deadline for a complete snapshot. Set `exclude_imus: true` for a motor and group snapshot that can complete before an IMU reports. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
@@ -38,7 +39,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.states(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_state(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;

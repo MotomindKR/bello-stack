@@ -24,7 +24,7 @@ if TYPE_CHECKING:
 STATE_FRAME_RETRY_SECONDS = 0.01
 
 
-class RobotStateReader:
+class StateFrameReader:
     """Synchronously read complete latest motor, group, and IMU frames."""
 
     def __init__(
@@ -33,15 +33,20 @@ class RobotStateReader:
         *,
         groups: tuple[str, ...],
         imus: tuple[str, ...],
+        exclude_imus: bool = False,
     ) -> None:
         inventory = robot.inventory
         self._expected_groups = set(groups or inventory.group_names)
-        self._expected_imus = set(imus) if imus else {imu.name for imu in inventory.imus}
+        self._expected_imus = (
+            set(imus) if imus or exclude_imus else {imu.name for imu in inventory.imus}
+        )
         self._motors = {
             motor.name: motor for motor in inventory.motors if motor.group in self._expected_groups
         }
         self._robot = robot
-        self._request = proto.GetStateFrameRequest(groups=groups, imus=imus)
+        self._request = proto.GetStateFrameRequest(
+            groups=groups, imus=imus, exclude_imus=exclude_imus
+        )
 
     def read(self, timeout: float | None = None) -> HardwareStateFrame:
         """Wait for a complete snapshot and conservatively measure the full delay."""

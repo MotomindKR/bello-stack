@@ -34,7 +34,7 @@ from .errors import (
     RequestError,
     RobotCleanupError,
 )
-from .frames import RobotStateReader
+from .frames import StateFrameReader
 from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
     PowerBattery,
@@ -144,11 +144,11 @@ __all__ = [
     "RequestError",
     "Robot",
     "RobotCleanupError",
-    "RobotStateReader",
     "SerialDevice",
     "StateFrameGroup",
     "StateFrameImu",
     "StateFrameMotor",
+    "StateFrameReader",
     "TelemetryEvent",
     "TelemetryKind",
     "TelemetryReconnected",

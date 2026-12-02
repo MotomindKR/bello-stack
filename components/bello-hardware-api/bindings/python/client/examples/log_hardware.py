@@ -235,7 +235,7 @@ def run(args: argparse.Namespace) -> int:
         Robot.connect(args.endpoint, timeout=args.connect_timeout) as robot,
     ):
         write_record(output, inventory_record(robot, args.endpoint))
-        reader = robot.states()
+        reader = robot.state_frame_reader()
         started = time.monotonic()
         sample_period = 1.0 / args.rate
         next_sample = started

@@ -60,3 +60,69 @@ async fn control_fault_and_recovery() -> Result<()> {
         support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
     support::scenario::run(client, &endpoint, deadline, &mut daemon, &mut emulator).await
 }
+
+#[tokio::test]
+async fn state_frame_can_omit_an_offline_imu() -> Result<()> {
+    use bello_hardware_api::GetStateFrameRequest;
+    use bello_hardware_client::{Robot, StateFrameOptions};
+    use std::io::Write;
+
+    let bus = sim::bus(22401, 22402);
+    let (_directory, endpoint, mut daemon, mut emulator) =
+        spawn_pair_with_config(22400, bus, bus, |dir| {
+            let mut description = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("e2e-hardware.yaml"))?;
+            writeln!(
+                description,
+                "
+serial_devices:
+  - {{name: uart, baud_rate: 460800}}
+imus:
+  - {{name: body, serial_device: uart, source_frame: base, output_frame: base}}"
+            )?;
+            let mut deployment = fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("hardwared.yaml"))?;
+            writeln!(
+                deployment,
+                "serial_ports: {{uart: {}}}",
+                dir.join("absent_imu").display()
+            )?;
+            Ok(())
+        })?;
+    let deadline = Duration::from_secs(5);
+    let mut raw =
+        support::scenario::connect(&endpoint, deadline, &mut daemon, &mut emulator).await?;
+    let robot = Robot::connect(endpoint).await?;
+    let frame = robot
+        .state_frame(StateFrameOptions {
+            exclude_imus: true,
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(frame.motors.len(), 2);
+    assert_eq!(frame.groups[0].group, "e2e_group");
+    assert!(frame.imus.is_empty());
+
+    for imus in [vec![], vec!["body".into()]] {
+        let incomplete = raw
+            .get_state_frame(GetStateFrameRequest {
+                imus,
+                ..Default::default()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(incomplete.code(), tonic::Code::FailedPrecondition);
+    }
+    let conflict = raw
+        .get_state_frame(GetStateFrameRequest {
+            imus: vec!["body".into()],
+            exclude_imus: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(conflict.code(), tonic::Code::InvalidArgument);
+    Ok(())
+}

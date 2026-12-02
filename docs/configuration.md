@@ -70,8 +70,12 @@ daemon's 150-bit frame budget. Hardwared polls positions and faults only.
 
 The [dual Milly O6 simulator](../components/bello-sim/config/emulator_milly_7dof_o6_gimbal.yaml) answers hand queries on the configured arm buses. With `hand_mode: control`, a position write changes the six bytes reported by that hand. The URDF fingers stay fixed.
 
-Physical control requires bench measurements of the installed hands' hold/stop behavior, arm
-feedback age and stop latency. [Qualification checklist](https://github.com/MotomindKR/bello-stack/issues/73)
+Physical hand control still requires bench qualification. For each installed O6, record the
+firmware version, CAN ID, bus bitrate, and polling rates. Compare the worst observed arm
+feedback age with hand monitoring off and on under the same arm workload. On the bench,
+record both the stop request and the observed response, report the elapsed time, and describe
+what the hand holds or releases. Check the CAN trace for replay of the previous target after reconnecting and before issuing
+a fresh command. Attach the traces and measurements to [the qualification issue](https://github.com/MotomindKR/bello-stack/issues/73).
 
 ## Document structure
 
