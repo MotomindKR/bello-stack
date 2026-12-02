@@ -255,6 +255,19 @@ fn ankle_motor_ownership_and_invalid_measurements() {
 }
 
 #[test]
+fn pose_within_joint_limits_can_exceed_a_crank_stop() {
+    let xml = URDF.replacen(r#"lower="-2" upper="2""#, r#"lower="-0.1" upper="0.1""#, 1);
+    let robot = parse(&xml).unwrap();
+    let linkage = &robot.dual_cranks()[0];
+    let target = pose(0., 20.);
+    assert!(linkage.contains_pose(target));
+    assert_eq!(
+        linkage.motors(target).unwrap_err(),
+        DualCrankError::Unreachable
+    );
+}
+
+#[test]
 fn xml_rejects_invalid_geometry_and_accepts_signed_encoder_offsets() {
     for (from, to) in [
         ("shaft_axis=\"0 -1 0\"", "shaft_axis=\"0 0 0\""),

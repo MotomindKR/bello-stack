@@ -27,91 +27,61 @@ pub(crate) fn add_dual_cranks(
             .with_context(|| format!("linkage {} cannot assemble at home", linkage.name))?;
         let base_name = &pitch.parent;
         let output_name = &roll.child;
+        let base_from_output = pitch.origin * roll.origin;
         let mut base =
             SpatialInertia::from_body(spec.body(base_name).context("missing base body")?);
         let mut output =
             SpatialInertia::from_body(spec.body(output_name).context("missing output body")?);
         for (side, rod) in linkage.rods.iter().enumerate() {
             let crank_name = format!("{}_crank_{side}_body", linkage.name);
-            let rod_name = format!("{}_rod_{side}_body", linkage.name);
             let crank_pin = format!("{}_crank_{side}", linkage.name);
             let output_pin = format!("{}_foot_{side}", linkage.name);
             let rod_offset = rod.crank_pin - rod.shaft_origin;
-            let crank_frame = pitch.origin
-                * Isometry3::translation(
-                    rod.shaft_origin.x,
-                    rod.shaft_origin.y,
-                    rod.shaft_origin.z,
-                );
-            let rod_frame =
-                Isometry3::from_parts(Translation3::from(rod_offset), UnitQuaternion::identity());
-            let distal = roll.origin * Point3::from(rod.output_pin);
-            let rod_end = rod.length * (distal.coords - rod.crank_pin).normalize();
-
-            let crank_inertia =
-                SpatialInertia::from_part(&rod.crank_inertia, &Isometry3::identity());
-            let rod_inertia = SpatialInertia::from_part(&rod.rod_inertia, &Isometry3::identity());
-            let housing =
-                SpatialInertia::from_part(&rod.output_housing_inertia, &Isometry3::identity());
-            let shin_hardware =
-                SpatialInertia::from_part(&rod.base_inertia, &Isometry3::identity());
-            let shin_from_foot = pitch.origin * roll.origin;
-
-            // The released partition has no separate stem estimate. Charge the
-            // remaining moving mass, moment, and tensor at neutral to the base.
-            let rod_on_shin =
-                SpatialInertia::from_part(&rod.rod_inertia, &(crank_frame * rod_frame));
-            let mut stem = SpatialInertia::from_part(&rod.crank_inertia, &crank_frame);
-            stem.combine(&rod_on_shin, 1.);
-            stem.combine(
-                &SpatialInertia::from_part(&rod.output_housing_inertia, &shin_from_foot),
-                -1.,
-            );
-            stem.combine(&shin_hardware, -1.);
-            base.combine(&shin_hardware, -1.);
-            base.combine(&stem, -1.);
-            output.combine(&housing, -1.);
+            let base_from_crank = pitch.origin * Translation3::from(rod.shaft_origin);
+            // Transfer mass in the neutral pose so the compiled model preserves
+            // the mass, center of mass, and inertia of the released assembly.
+            output.transfer(&rod.output_housing_inertia, &Isometry3::identity(), -1.);
+            base.transfer(&rod.output_housing_inertia, &base_from_output, 1.);
+            base.transfer(&rod.crank_inertia, &base_from_crank, -1.);
 
             let crank = spec.body_mut(base_name).unwrap().add_body();
             crank.set_name(&crank_name)?;
             crank
-                .with_pos(crank_frame.translation.vector.into())
-                .with_quat(wxyz(&crank_frame.rotation));
-            let (lower, upper) = description
-                .coordinate_position_limits(&rod.coordinate)
-                .context("linkage motor needs position limits")?;
+                .with_pos(base_from_crank.translation.vector.into())
+                .with_quat(wxyz(&base_from_crank.rotation));
             let joint = crank.add_joint();
             joint.set_name(&rod.coordinate)?;
             joint
                 .with_type(MjtJoint::mjJNT_HINGE)
                 .with_ref(rod.neutral)
                 .with_axis((rod.direction * *rod.shaft_axis).into())
-                .with_range([lower, upper])
+                .with_range([rod.limits.lower, rod.limits.upper])
                 .with_limited(MjtLimited::mjLIMITED_TRUE);
             initial.insert(rod.coordinate.clone(), solution.motors[side]);
 
-            crank_inertia.apply(crank)?;
-            let explicit_rod = match mode {
-                RodModel::ExplicitRods => {
-                    let body = crank.add_body();
-                    body.set_name(&rod_name)?;
-                    body.with_pos(rod_offset.into());
-                    rod_inertia.apply(body)?;
-                    let joint = body.add_joint();
-                    let ball_joint = format!("{}_rod_{side}_ball", linkage.name);
-                    joint.set_name(&ball_joint)?;
-                    joint.set_type(MjtJoint::mjJNT_BALL);
-                    let tip = format!("{}_rod_{side}", linkage.name);
-                    add_pin(spec, &rod_name, &tip, rod_end)?;
-                    Some(ExplicitRod {
-                        tip,
-                        ball_joint: Some(ball_joint),
-                    })
-                }
-                RodModel::PinToPin => {
-                    base.combine(&rod_on_shin, 1.);
-                    None
-                }
+            SpatialInertia::from_part(&rod.crank_inertia, &Isometry3::identity()).apply(crank)?;
+            let explicit_rod = if mode == RodModel::ExplicitRods {
+                let base_from_rod = pitch.origin * Translation3::from(rod.crank_pin);
+                base.transfer(&rod.rod_inertia, &base_from_rod, -1.);
+                let rod_name = format!("{}_rod_{side}_body", linkage.name);
+                let body = crank.add_body();
+                body.set_name(&rod_name)?;
+                body.with_pos(rod_offset.into());
+                SpatialInertia::from_part(&rod.rod_inertia, &Isometry3::identity()).apply(body)?;
+                let joint = body.add_joint();
+                let ball_joint = format!("{}_rod_{side}_ball", linkage.name);
+                joint.set_name(&ball_joint)?;
+                joint.set_type(MjtJoint::mjJNT_BALL);
+                let distal = roll.origin * Point3::from(rod.output_pin);
+                let rod_end = rod.length * (distal.coords - rod.crank_pin).normalize();
+                let tip = format!("{}_rod_{side}", linkage.name);
+                add_pin(spec, &rod_name, &tip, rod_end)?;
+                Some(ExplicitRod {
+                    tip,
+                    ball_joint: Some(ball_joint),
+                })
+            } else {
+                None
             };
             add_pin(spec, &crank_name, &crank_pin, rod_offset)?;
             add_pin(spec, output_name, &output_pin, rod.output_pin)?;
@@ -167,10 +137,11 @@ impl SpatialInertia {
         Self::new(body.mass(), (*body.ipos()).into(), tensor)
     }
 
-    fn combine(&mut self, other: &Self, sign: f64) {
-        self.mass += sign * other.mass;
-        self.first_moment += sign * other.first_moment;
-        self.origin_tensor += sign * other.origin_tensor;
+    fn transfer(&mut self, part: &DualCrankInertia, frame: &Isometry3<f64>, sign: f64) {
+        let part = Self::from_part(part, frame);
+        self.mass += sign * part.mass;
+        self.first_moment += sign * part.first_moment;
+        self.origin_tensor += sign * part.origin_tensor;
     }
 
     fn apply(self, body: &mut MjsBody) -> Result<()> {
