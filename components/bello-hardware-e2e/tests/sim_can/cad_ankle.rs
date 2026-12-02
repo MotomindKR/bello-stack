@@ -6,12 +6,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bello_hardware_api::{
-    AcquireLeaseResponse, CommandResult, GetStateFrameRequest, GetStateFrameResponse, GroupCause,
-    GroupState, MotorCommand, StartControlRequest, StreamCommandsRequest,
+    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorCommand,
+    StreamCommandsRequest,
 };
 use bello_robot_description::{CoordinateState, KinematicModel};
 use bello_sim_can::SimBus;
-use robstride_emulator::config::Config;
 use robstride_emulator::emulator::{Emulator, MotorState};
 use robstride_protocol::feedback_motor_id;
 use tokio::sync::{mpsc, watch};
@@ -19,7 +18,11 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
 use tokio_stream::wrappers::ReceiverStream;
 
-use super::support::{self, process::ManagedProcess, scenario::HardwareClient};
+use super::support::{
+    config,
+    process::ManagedProcess,
+    scenario::{self, HardwareClient},
+};
 
 const GROUP: &str = "lower_body";
 const MOTORS: [(&str, u8); 4] = [
@@ -47,7 +50,7 @@ struct FixtureFeedback {
 async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback() -> Result<()> {
     let buses = [super::sim::bus(22441, 22442), super::sim::bus(22443, 22444)];
     let ports = buses.map(super::sim::ports);
-    let listen = support::config::loopback(22440);
+    let listen = config::loopback(22440);
     let endpoint = format!("http://{listen}");
     let directory = tempfile::tempdir()?;
     let deployment = directory.path().join("hardwared.yaml");
@@ -60,7 +63,7 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
         "left_ankle_roll_link",
         "right_ankle_roll_link",
     )?;
-    let [can0, can1] = ports;
+    let [can0, can1] = &ports;
     fs::write(
         &deployment,
         format!(
@@ -86,9 +89,11 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
     let (feedback, observed) = watch::channel(FixtureFeedback::default());
     let (applied, mut observed_commands) = mpsc::unbounded_channel();
     let mut peers = JoinSet::new();
-    for (index, bus) in buses.into_iter().enumerate() {
+    for (index, (bus, ports)) in buses.into_iter().zip(ports).enumerate() {
+        let emulator = config::group_emulator(&hardware, GROUP, &format!("can{index}"), &ports)?;
         peers.spawn(emulate_ankles(
             bus,
+            emulator,
             index * 2,
             observed.clone(),
             applied.clone(),
@@ -100,58 +105,46 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
         [&deployment],
     )?;
     let mut client = connect(&mut hardwared, &endpoint).await?;
-    let lease = start(&mut client, [0.0; 4]).await?;
+    let lease = start(&client, [0.0; 4]).await?;
     let (submit, commands) = mpsc::channel(1);
     let mut replies = client
         .stream_commands(ReceiverStream::new(commands))
         .await?
         .into_inner();
-    for (sequence, position) in [(2, MIXED), (3, UNREACHABLE)] {
-        submit
-            .send(StreamCommandsRequest {
-                group: GROUP.into(),
-                lease_token: lease.token.clone(),
-                sequence,
-                valid_for_ms: 500,
-                commands: targets(position),
-            })
-            .await?;
-        if sequence == 2 {
-            support::scenario::require_accepted(&mut replies, sequence).await?;
-            timeout(Duration::from_millis(250), async {
-                for _ in MOTORS {
-                    observed_commands
-                        .recv()
-                        .await
-                        .context("CAN command observation ended")?;
-                }
-                Ok::<_, anyhow::Error>(())
-            })
-            .await
-            .context("waiting for each ankle drive to receive its mixed target")??;
-        } else {
-            let response = timeout(Duration::from_secs(1), replies.message())
-                .await??
-                .context("command stream ended")?;
-            assert_eq!(response.sequence, sequence);
-            assert_eq!(
-                response.result(),
-                CommandResult::Unsafe,
-                "{}",
-                response.detail
-            );
+    let send = |sequence, position| {
+        submit.send(StreamCommandsRequest {
+            group: GROUP.into(),
+            lease_token: lease.token.clone(),
+            sequence,
+            valid_for_ms: 500,
+            commands: targets(position),
+        })
+    };
+    send(2, MIXED).await?;
+    scenario::require_accepted(&mut replies, 2).await?;
+    timeout(Duration::from_millis(250), async {
+        for _ in MOTORS {
+            observed_commands
+                .recv()
+                .await
+                .context("CAN command observation ended")?;
         }
-    }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for each ankle drive to receive its mixed target")??;
+    send(3, UNREACHABLE).await?;
+    scenario::require_command_result(&mut replies, 3, CommandResult::Unsafe).await?;
     feedback.send(FixtureFeedback {
         position: MIXED,
         missing: None,
     })?;
-    verify_feet(&mut client, &kinematics).await?;
+    verify_feet(&client, &kinematics).await?;
     feedback.send(FixtureFeedback {
         position: MIXED,
         missing: Some(66),
     })?;
-    wait_for_fault(&mut client, GroupCause::StaleFeedback).await?;
+    wait_for_fault(&client, GroupCause::StaleFeedback).await?;
     drop(replies);
     drop(submit);
     drop(client);
@@ -161,33 +154,26 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
         missing: None,
     })?;
     hardwared.restart()?;
-    let mut client = connect(&mut hardwared, &endpoint).await?;
-    start(&mut client, MIXED).await?;
-    verify_feet(&mut client, &kinematics).await?;
+    let client = connect(&mut hardwared, &endpoint).await?;
+    start(&client, MIXED).await?;
+    verify_feet(&client, &kinematics).await?;
     feedback.send(FixtureFeedback {
         position: UNREACHABLE,
         missing: None,
     })?;
-    wait_for_fault(&mut client, GroupCause::SafePosition).await?;
+    wait_for_fault(&client, GroupCause::SafePosition).await?;
     Ok(())
 }
 
 async fn emulate_ankles(
     bus: SimBus,
+    mut emulator: Emulator,
     first: usize,
     state: watch::Receiver<FixtureFeedback>,
     applied: mpsc::UnboundedSender<u8>,
 ) -> Result<()> {
     let socket = bus.open_simulator()?;
     socket.set_nonblocking(true)?;
-    let mut yaml = format!(
-        "interface: {{{}}}\nhost_id: 0\nfeedback_rate_hz: 500\nactuators:\n",
-        super::sim::ports(bus),
-    );
-    for (_, id) in &MOTORS[first..first + 2] {
-        yaml.push_str(&format!("  - {{id: {id}, model: RS_02, direction: -1}}\n"));
-    }
-    let mut emulator = Emulator::new(Config::parse(&yaml)?)?;
     let mut reported = [false; 2];
     let mut last = Instant::now();
     loop {
@@ -235,13 +221,13 @@ async fn emulate_ankles(
 
 async fn connect(process: &mut ManagedProcess, endpoint: &str) -> Result<HardwareClient> {
     let wait = Duration::from_secs(4);
-    let client = support::scenario::poll_until(wait, async || {
+    let client = scenario::poll_until(wait, async || {
         process.ensure_running()?;
         Ok(HardwareClient::connect(endpoint.to_owned()).await.ok())
     })
     .await?;
-    support::scenario::poll_until(wait, async || {
-        let inventory = support::scenario::inventory(&client).await?;
+    scenario::poll_until(wait, async || {
+        let inventory = scenario::inventory(&client).await?;
         Ok((inventory.motors.len() == MOTORS.len()
             && inventory.motors.iter().all(|motor| {
                 motor
@@ -268,35 +254,16 @@ fn targets(position: [f64; 4]) -> Vec<MotorCommand> {
         .collect()
 }
 
-async fn start(client: &mut HardwareClient, position: [f64; 4]) -> Result<AcquireLeaseResponse> {
-    let lease = support::scenario::acquire(client, GROUP, "cad-ankles-e2e", 10_000).await?;
-    assert_eq!(
-        support::scenario::enable(client, &lease).await?,
-        GroupState::Damped
-    );
-    let transition = client
-        .start_control(StartControlRequest {
-            group: GROUP.into(),
-            lease_token: lease.token.clone(),
-            valid_for_ms: 500,
-            commands: targets(position),
-        })
-        .await?
-        .into_inner();
-    assert_eq!(transition.state(), GroupState::Running);
+async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLeaseResponse> {
+    let lease = scenario::acquire(client, GROUP, "cad-ankles-e2e", 10_000).await?;
+    assert_eq!(scenario::enable(client, &lease).await?, GroupState::Damped);
+    let state = scenario::start_control(client, &lease, 500, targets(position)).await?;
+    assert_eq!(state, GroupState::Running);
     Ok(lease)
 }
 
-async fn frame(client: &mut HardwareClient) -> Result<GetStateFrameResponse> {
-    Ok(client
-        .get_state_frame(GetStateFrameRequest::default())
-        .await?
-        .into_inner())
-}
-
-async fn verify_feet(client: &mut HardwareClient, kinematics: &KinematicModel) -> Result<()> {
-    let coordinates = support::scenario::poll_until(Duration::from_secs(1), async || {
-        let frame = frame(client).await?;
+async fn verify_feet(client: &HardwareClient, kinematics: &KinematicModel) -> Result<()> {
+    let coordinates = scenario::state_frame_when(client, Duration::from_secs(1), |frame| {
         let coordinates: BTreeMap<_, _> = frame
             .motors
             .into_iter()
@@ -310,7 +277,7 @@ async fn verify_feet(client: &mut HardwareClient, kinematics: &KinematicModel) -
                 )
             })
             .collect();
-        Ok(MOTORS
+        MOTORS
             .into_iter()
             .zip(MIXED)
             .all(|((name, _), expected)| {
@@ -318,7 +285,7 @@ async fn verify_feet(client: &mut HardwareClient, kinematics: &KinematicModel) -
                     .get(name)
                     .is_some_and(|sample| (sample.position - expected).abs() < 0.0004)
             })
-            .then_some(coordinates))
+            .then_some(coordinates)
     })
     .await
     .context("waiting for mixed-position CAN feedback")?;
@@ -335,13 +302,12 @@ async fn verify_feet(client: &mut HardwareClient, kinematics: &KinematicModel) -
     Ok(())
 }
 
-async fn wait_for_fault(client: &mut HardwareClient, cause: GroupCause) -> Result<()> {
-    let fault = support::scenario::poll_until(Duration::from_secs(1), async || {
-        Ok(frame(client)
-            .await?
+async fn wait_for_fault(client: &HardwareClient, cause: GroupCause) -> Result<()> {
+    let fault = scenario::state_frame_when(client, Duration::from_secs(1), |frame| {
+        frame
             .groups
             .into_iter()
-            .find(|group| group.state() == GroupState::Fault))
+            .find(|group| group.state() == GroupState::Fault)
     })
     .await
     .context("waiting for CAD ankle group fault")?;
