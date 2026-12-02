@@ -49,16 +49,13 @@ pub(crate) fn add_dual_cranks(
             crank
                 .with_pos(base_from_crank.translation.vector.into())
                 .with_quat(wxyz(&base_from_crank.rotation));
-            let (lower, upper) = description
-                .coordinate_position_limits(&rod.coordinate)
-                .context("linkage motor needs position limits")?;
             let joint = crank.add_joint();
             joint.set_name(&rod.coordinate)?;
             joint
                 .with_type(MjtJoint::mjJNT_HINGE)
                 .with_ref(rod.neutral)
                 .with_axis((rod.direction * *rod.shaft_axis).into())
-                .with_range([lower, upper])
+                .with_range([rod.limits.lower, rod.limits.upper])
                 .with_limited(MjtLimited::mjLIMITED_TRUE);
             initial.insert(rod.coordinate.clone(), solution.motors[side]);
 

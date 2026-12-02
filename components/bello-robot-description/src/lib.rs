@@ -276,9 +276,9 @@ impl RobotDescription {
     }
 
     fn dual_crank_rod_for_coordinate(&self, coordinate: &str) -> Option<&DualCrankRod> {
-        self.dual_crank_for_coordinate(coordinate)?
-            .rods
+        self.dual_cranks
             .iter()
+            .flat_map(|linkage| &linkage.rods)
             .find(|rod| rod.coordinate == coordinate)
     }
 
