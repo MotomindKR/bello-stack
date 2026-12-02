@@ -619,7 +619,10 @@ message WatchTelemetryResponse {
 
 message GetStateFrameRequest {
   repeated string groups = 1;
+  // Empty selects all configured IMUs unless exclude_imus is true.
   repeated string imus = 2;
+  // Omit IMU samples from the frame. Requires an empty imus list.
+  bool exclude_imus = 3;
 }
 
 message StateMotor {

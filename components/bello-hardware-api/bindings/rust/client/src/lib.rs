@@ -16,6 +16,7 @@ mod robot;
 mod state;
 mod state_frame;
 mod telemetry;
+mod unary;
 
 pub use bello_hardware_api::{
     CommandBehavior, CommandPolicyCheck, CommandResult, DeviceState, FaultResponse,

@@ -981,12 +981,14 @@ class WatchTelemetryResponse(_message.Message):
     def __init__(self, monotonic_ns: _Optional[int] = ..., motor: _Optional[_Union[MotorTelemetry, _Mapping]] = ..., imu: _Optional[_Union[ImuTelemetry, _Mapping]] = ..., group: _Optional[_Union[GroupTelemetry, _Mapping]] = ..., health: _Optional[_Union[HealthTelemetry, _Mapping]] = ..., command_policy: _Optional[_Union[CommandPolicyTelemetry, _Mapping]] = ..., power_board: _Optional[_Union[PowerBoardTelemetry, _Mapping]] = ...) -> None: ...
 
 class GetStateFrameRequest(_message.Message):
-    __slots__ = ("groups", "imus")
+    __slots__ = ("groups", "imus", "exclude_imus")
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     IMUS_FIELD_NUMBER: _ClassVar[int]
+    EXCLUDE_IMUS_FIELD_NUMBER: _ClassVar[int]
     groups: _containers.RepeatedScalarFieldContainer[str]
     imus: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, groups: _Optional[_Iterable[str]] = ..., imus: _Optional[_Iterable[str]] = ...) -> None: ...
+    exclude_imus: bool
+    def __init__(self, groups: _Optional[_Iterable[str]] = ..., imus: _Optional[_Iterable[str]] = ..., exclude_imus: _Optional[bool] = ...) -> None: ...
 
 class StateMotor(_message.Message):
     __slots__ = ("group", "motor_name", "position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "sample_monotonic_ns", "sample_age_ns")

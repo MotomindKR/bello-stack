@@ -334,6 +334,11 @@ impl HardwareGrpc {
                 "state frame group selectors must be unique",
             ));
         }
+        if request.exclude_imus && !request.imus.is_empty() {
+            return Err(Status::invalid_argument(
+                "exclude_imus requires an empty IMU selection",
+            ));
+        }
         if has_duplicates(&request.imus) {
             return Err(Status::invalid_argument(
                 "state frame IMU selectors must be unique",

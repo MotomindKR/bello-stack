@@ -1,3 +1,4 @@
+use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{GetCamerasRequest, WatchFramesRequest, camera::MAX_FRAME_MESSAGE_BYTES};
 use tokio_stream::{Stream, StreamExt};
 
@@ -16,12 +17,9 @@ pub enum FrameMode {
 impl Robot {
     /// Lists the currently online cameras and their host-local JPEG sockets, when available.
     pub async fn cameras(&self) -> Result<CameraCatalog, Error> {
-        Ok(self
-            .hardware
-            .clone()
-            .get_cameras(GetCamerasRequest {})
-            .await?
-            .into_inner())
+        self.reads
+            .call(GetCamerasRequest {}, HardwareServiceClient::get_cameras)
+            .await
     }
 
     /// Subscribes to one camera. Drop the returned stream to cancel the subscription.

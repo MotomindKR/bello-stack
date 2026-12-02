@@ -13,7 +13,8 @@ const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
     endpoint: String,
-    connect_timeout: Duration,
+    pub(crate) connect_timeout: Duration,
+    pub(crate) read_timeout: Duration,
     pub(crate) maintenance_timeout: Duration,
     keepalive: Option<Keepalive>,
     tls: Option<TlsOptions>,
@@ -76,6 +77,7 @@ impl ConnectOptions {
         Self {
             endpoint: endpoint.into(),
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
+            read_timeout: Duration::from_secs(5),
             maintenance_timeout: Duration::from_secs(5),
             keepalive: Some(Keepalive {
                 interval: DEFAULT_KEEPALIVE_INTERVAL,
@@ -86,8 +88,15 @@ impl ConnectOptions {
         }
     }
 
+    /// Bounds connection setup, including the first inventory read (five seconds by default).
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
+        self
+    }
+
+    /// Bounds each inventory, camera discovery, and hand-state read (five seconds by default).
+    pub fn read_timeout(mut self, timeout: Duration) -> Self {
+        self.read_timeout = timeout;
         self
     }
 
@@ -176,12 +185,15 @@ impl ConnectOptions {
             ));
         }
         // The largest gRPC timeout header is eight decimal digits in hours.
-        if self.maintenance_timeout.is_zero()
-            || self.maintenance_timeout.as_secs() / 3600 > 99_999_999
-        {
-            return Err(Error::InvalidArgument(
-                "maintenance timeout must be positive and fit a gRPC deadline".into(),
-            ));
+        for (name, timeout) in [
+            ("read", self.read_timeout),
+            ("maintenance", self.maintenance_timeout),
+        ] {
+            if timeout.is_zero() || timeout.as_secs() / 3600 > 99_999_999 {
+                return Err(Error::InvalidArgument(format!(
+                    "{name} timeout must be positive and fit a gRPC deadline"
+                )));
+            }
         }
         let mut endpoint = Endpoint::from_shared(self.endpoint)?;
         if https {
@@ -258,8 +270,14 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_deadline_must_fit_the_wire_timeout() {
+    fn rpc_deadlines_must_fit_the_wire_timeout() {
         for timeout in [Duration::ZERO, Duration::MAX] {
+            assert!(matches!(
+                ConnectOptions::new("http://localhost")
+                    .read_timeout(timeout)
+                    .validate(),
+                Err(Error::InvalidArgument(_))
+            ));
             assert!(matches!(
                 ConnectOptions::new("http://localhost")
                     .maintenance_timeout(timeout)

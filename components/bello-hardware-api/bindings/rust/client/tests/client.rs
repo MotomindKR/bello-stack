@@ -44,6 +44,7 @@ struct FakeSettings {
     renew_started: Notify,
     renew_in_flight: AtomicBool,
     fail_renew: AtomicBool,
+    stall_reads: AtomicBool,
     interrupt_telemetry: AtomicBool,
     fail_start: AtomicBool,
     close_stream_during_start: AtomicBool,
@@ -66,6 +67,7 @@ impl Default for FakeHardware {
                 renew_started: Notify::new(),
                 renew_in_flight: AtomicBool::new(false),
                 fail_renew: AtomicBool::new(false),
+                stall_reads: AtomicBool::new(false),
                 interrupt_telemetry: AtomicBool::new(false),
                 fail_start: AtomicBool::new(false),
                 close_stream_during_start: AtomicBool::new(false),
@@ -110,6 +112,16 @@ struct LifecycleCall {
 }
 
 impl FakeHardware {
+    async fn stall_read<M>(&self, request: &Request<M>) -> Result<(), Status> {
+        if self.settings.stall_reads.load(Ordering::SeqCst) {
+            if !request.metadata().contains_key("grpc-timeout") {
+                return Err(Status::invalid_argument("missing read deadline"));
+            }
+            std::future::pending::<()>().await;
+        }
+        Ok(())
+    }
+
     fn record_lifecycle(&self, action: &'static str, group: String, token: String) {
         self.state
             .lock()
@@ -131,8 +143,9 @@ impl HardwareService for FakeHardware {
 
     async fn list_hardware(
         &self,
-        _: Request<ListHardwareRequest>,
+        request: Request<ListHardwareRequest>,
     ) -> Result<Response<ListHardwareResponse>, Status> {
+        self.stall_read(&request).await?;
         Ok(Response::new(ListHardwareResponse {
             hands: vec![HandInfo {
                 name: "test_hand".into(),
@@ -339,6 +352,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<GetHandStateRequest>,
     ) -> Result<Response<GetHandStateResponse>, Status> {
+        self.stall_read(&request).await?;
         match request.into_inner().name.as_str() {
             "test_hand" => {}
             "legacy-daemon" => return Err(Status::unimplemented("hand method unavailable")),
@@ -369,8 +383,9 @@ impl HardwareService for FakeHardware {
 
     async fn get_cameras(
         &self,
-        _: Request<GetCamerasRequest>,
+        request: Request<GetCamerasRequest>,
     ) -> Result<Response<GetCamerasResponse>, Status> {
+        self.stall_read(&request).await?;
         Err(Status::unimplemented("not used by this fake"))
     }
 
@@ -917,7 +932,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
         .await
         .expect("connect robot");
     let mut states = robot
-        .states(Default::default())
+        .watch_state(Default::default())
         .await
         .expect("open robot state stream");
     let state = states
@@ -1658,6 +1673,36 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         Some(TelemetryEvent::Group(_))
     ));
     assert_eq!(server.state.lock().unwrap().telemetry.len(), 5);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stalled_reads_obey_connection_and_rpc_deadlines() {
+    let server = FakeServer::start().await;
+    let short = Duration::from_millis(100);
+    let options = ConnectOptions::new(&server.endpoint);
+    let mut robot = Robot::connect(options.clone().read_timeout(short))
+        .await
+        .unwrap();
+    server.settings.stall_reads.store(true, Ordering::SeqCst);
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        for error in [
+            Robot::connect(options.clone().connect_timeout(short))
+                .await
+                .unwrap_err(),
+            Robot::connect(options.read_timeout(short))
+                .await
+                .unwrap_err(),
+            robot.refresh_inventory().await.unwrap_err(),
+            robot.cameras().await.unwrap_err(),
+            robot.hand_state("test_hand").await.unwrap_err(),
+        ] {
+            assert_eq!(error.rpc_code(), Some(RpcCode::DeadlineExceeded), "{error}");
+        }
+    })
+    .await
+    .expect("SDK deadlines must bound stalled reads");
     server.stop().await;
 }
 

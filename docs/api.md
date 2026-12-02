@@ -18,7 +18,9 @@ Connect with the Rust or Python SDK to read hardware, control a group, or mainta
 
 Reading hardware requires no lease. On connection, the SDK caches inventory. Use `refresh_inventory` to update device status or firmware versions.
 
-For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. Empty group or IMU selectors include every device in that category. Check the sample ages and span to judge freshness.
+For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. By default the snapshot includes all groups and IMUs. Select named devices to narrow it. For motor and group data only, pass `exclude_imus=True` in Python or set `StateFrameOptions { exclude_imus: true, ..Default::default() }` in Rust. Check the sample ages and span to judge freshness.
+
+For repeated snapshots in Python, create a `robot.state_frame_reader(...)` and call `read()` for each frame. In Rust, `robot.watch_state(options)` accumulates the latest values as telemetry arrives. Its first update can contain only one device.
 
 For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. A reconnect marker identifies a gap between subscriptions.
 

@@ -2,10 +2,11 @@ use std::fmt;
 use std::sync::Arc;
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
-use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest};
+use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest, ListHardwareResponse};
 use tonic::transport::Channel;
 
 use crate::inventory::{GroupDefinition, Inventory, Motor};
+use crate::unary::UnaryClient;
 use crate::{
     ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates, StateStreamOptions,
 };
@@ -14,6 +15,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Robot {
     pub(crate) maintenance: Maintenance,
+    pub(crate) reads: UnaryClient<HardwareServiceClient<Channel>>,
     pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
@@ -22,21 +24,32 @@ impl Robot {
     /// Connects to the daemon and caches its hardware inventory before returning.
     pub async fn connect(options: impl Into<ConnectOptions>) -> Result<Self, Error> {
         let options = options.into();
-        let timeout = options.maintenance_timeout;
-        let channel = options.into_endpoint()?.connect().await?;
-        let maintenance = Maintenance::new(channel.clone(), timeout);
-        let mut hardware = HardwareServiceClient::new(channel);
-        let inventory = Arc::new(load_inventory(&mut hardware).await?);
-        Ok(Self {
-            maintenance,
-            hardware,
-            inventory,
+        let connect_timeout = options.connect_timeout;
+        let read_timeout = options.read_timeout;
+        let maintenance_timeout = options.maintenance_timeout;
+        let endpoint = options.into_endpoint()?;
+        tokio::time::timeout(connect_timeout, async {
+            let channel = endpoint.connect().await?;
+            let maintenance = Maintenance::new(channel.clone(), maintenance_timeout);
+            let hardware = HardwareServiceClient::new(channel);
+            let reads = UnaryClient::new(hardware.clone(), read_timeout);
+            let inventory = Arc::new(Inventory::from_proto(reads.list_hardware().await?)?);
+            Ok(Self {
+                maintenance,
+                reads,
+                hardware,
+                inventory,
+            })
         })
+        .await
+        .map_err(|_| {
+            tonic::Status::deadline_exceeded("connecting and reading inventory timed out")
+        })?
     }
 
     /// Refreshes this handle's inventory. Earlier clones, groups, and readers retain their snapshot.
     pub async fn refresh_inventory(&mut self) -> Result<(), Error> {
-        self.inventory = Arc::new(load_inventory(&mut self.hardware).await?);
+        self.inventory = Arc::new(Inventory::from_proto(self.reads.list_hardware().await?)?);
         Ok(())
     }
 
@@ -84,12 +97,12 @@ impl Robot {
 
     /// Reads independent position and fault samples, each absent until first received.
     pub async fn hand_state(&self, name: &str) -> Result<crate::HandState, Error> {
-        Ok(self
-            .hardware
-            .clone()
-            .get_hand_state(GetHandStateRequest { name: name.into() })
-            .await?
-            .into_inner())
+        self.reads
+            .call(
+                GetHandStateRequest { name: name.into() },
+                HardwareServiceClient::get_hand_state,
+            )
+            .await
     }
 
     pub fn power_boards(&self) -> impl ExactSizeIterator<Item = &crate::PowerBoard> {
@@ -97,18 +110,16 @@ impl Robot {
     }
 
     /// Opens an aggregated stream of the latest robot state.
-    pub async fn states(&self, options: StateStreamOptions) -> Result<RobotStates, Error> {
+    pub async fn watch_state(&self, options: StateStreamOptions) -> Result<RobotStates, Error> {
         RobotStates::open(self.clone(), options).await
     }
 }
 
-async fn load_inventory(client: &mut HardwareServiceClient<Channel>) -> Result<Inventory, Error> {
-    Inventory::from_proto(
-        client
-            .list_hardware(ListHardwareRequest {})
-            .await?
-            .into_inner(),
-    )
+impl UnaryClient<HardwareServiceClient<Channel>> {
+    pub(crate) async fn list_hardware(&self) -> Result<ListHardwareResponse, Error> {
+        self.call(ListHardwareRequest {}, HardwareServiceClient::list_hardware)
+            .await
+    }
 }
 
 impl fmt::Debug for Robot {

@@ -48,7 +48,7 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
     with Robot.connect(hardware_server.endpoint) as robot:
         original = robot.inventory
         group = robot.group("leg")
-        reader = robot.states()
+        reader = robot.state_frame_reader()
         hardware_server.service.inventory.motors[0].coordinate = "updated_hip"
 
         updated = robot.refresh_inventory()
@@ -57,7 +57,9 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         assert "hip" in group.coordinates
         assert "updated_hip" in robot.group("leg").coordinates
         assert "hip" in {motor.coordinate for motor in reader.read().motors}
-        assert "updated_hip" in {motor.coordinate for motor in robot.states().read().motors}
+        assert "updated_hip" in {
+            motor.coordinate for motor in robot.state_frame_reader().read().motors
+        }
         assert "hip" in {motor.coordinate for motor in original.motors}
 
         hardware_server.service.inventory_failure = grpc.StatusCode.UNAVAILABLE
@@ -423,7 +425,7 @@ def test_complete_state_frame_uses_one_synchronous_rpc(
     hardware_server: RunningServer,
 ) -> None:
     with Robot.connect(hardware_server.endpoint) as robot:
-        reader = robot.states(
+        reader = robot.state_frame_reader(
             groups=("leg",),
             imus=("body",),
         )
@@ -440,6 +442,14 @@ def test_complete_state_frame_uses_one_synchronous_rpc(
         assert state.sample_span_ns == 500
 
 
+def test_state_frame_can_exclude_configured_imus(hardware_server: RunningServer) -> None:
+    with Robot.connect(hardware_server.endpoint) as robot:
+        assert robot.state_frame().imus[0].imu == "body"
+        motors_only = robot.state_frame(exclude_imus=True)
+        assert motors_only.imus == ()
+        assert {motor.coordinate for motor in motors_only.motors} == {"hip", "knee"}
+
+
 def test_state_frame_reports_complete_read_duration(
     hardware_server: RunningServer,
     monkeypatch: pytest.MonkeyPatch,
@@ -450,7 +460,7 @@ def test_state_frame_reports_complete_read_duration(
         lambda: next(timestamps),
     )
     with Robot.connect(hardware_server.endpoint) as robot:
-        reader = robot.states(
+        reader = robot.state_frame_reader(
             groups=("leg",),
             imus=("body",),
         )
@@ -464,7 +474,7 @@ def test_state_frame_waits_for_complete_daemon_cache(
 ) -> None:
     hardware_server.service.state_frame_incomplete_count = 2
     with Robot.connect(hardware_server.endpoint) as robot:
-        state = robot.states(groups=("leg",), imus=("body",)).read(timeout=1.0)
+        state = robot.state_frame_reader(groups=("leg",), imus=("body",)).read(timeout=1.0)
 
         assert hardware_server.service.state_frame_calls == 3
         assert {motor.coordinate for motor in state.motors} == {"hip", "knee"}
@@ -478,7 +488,7 @@ def test_state_frame_cache_wait_honors_timeout(
         Robot.connect(hardware_server.endpoint) as robot,
         pytest.raises(TimeoutError, match="complete hardware state"),
     ):
-        robot.states(groups=("leg",), imus=("body",)).read(timeout=0.001)
+        robot.state_frame_reader(groups=("leg",), imus=("body",)).read(timeout=0.001)
 
 
 def test_state_frame_transport_unavailable_is_not_retried(
@@ -489,7 +499,7 @@ def test_state_frame_transport_unavailable_is_not_retried(
         Robot.connect(hardware_server.endpoint) as robot,
         pytest.raises(RequestError) as failure,
     ):
-        robot.states(groups=("leg",), imus=("body",)).read(timeout=1.0)
+        robot.state_frame_reader(groups=("leg",), imus=("body",)).read(timeout=1.0)
 
     assert failure.value.code == "UNAVAILABLE"
     assert hardware_server.service.state_frame_calls == 1

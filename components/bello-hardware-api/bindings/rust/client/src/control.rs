@@ -425,12 +425,11 @@ impl ControlSession {
         // must preserve it; recovery is a separate, explicit operator action.
         self.group
             .robot
-            .hardware
-            .clone()
-            .list_hardware(bello_hardware_api::ListHardwareRequest {})
+            .reads
+            .list_hardware()
             .await
             .is_ok_and(|inventory| {
-                inventory.into_inner().groups.iter().any(|group| {
+                inventory.groups.iter().any(|group| {
                     group.name == self.group.name()
                         && group.state == bello_hardware_api::GroupState::Fault as i32
                 })

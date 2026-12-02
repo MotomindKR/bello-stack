@@ -241,7 +241,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     let frame = client
         .get_state_frame(GetStateFrameRequest {
             groups: vec!["e2e_group".into()],
-            imus: vec![],
+            ..Default::default()
         })
         .await?
         .into_inner();
@@ -300,7 +300,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     let state = client
         .get_state_frame(GetStateFrameRequest {
             groups: vec!["e2e_group".into()],
-            imus: vec![],
+            ..Default::default()
         })
         .await?
         .into_inner();
@@ -318,7 +318,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
             let inventory = client
                 .get_state_frame(GetStateFrameRequest {
                     groups: vec!["e2e_group".into()],
-                    imus: vec![],
+                    ..Default::default()
                 })
                 .await?
                 .into_inner();

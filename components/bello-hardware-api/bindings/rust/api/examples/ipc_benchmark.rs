@@ -32,6 +32,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let request = GetStateFrameRequest {
         groups: vec!["lower_body".into(), "upper_body".into()],
         imus: vec!["imu".into()],
+        ..Default::default()
     };
     for client in &mut clients {
         for _ in 0..100 {
