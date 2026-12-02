@@ -84,9 +84,15 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
     fs::write(&hardware, hardware_yaml)?;
 
     let (feedback, observed) = watch::channel(FixtureFeedback::default());
+    let (applied, mut observed_commands) = mpsc::unbounded_channel();
     let mut peers = JoinSet::new();
     for (index, bus) in buses.into_iter().enumerate() {
-        peers.spawn(emulate_ankles(bus, index * 2, observed.clone()));
+        peers.spawn(emulate_ankles(
+            bus,
+            index * 2,
+            observed.clone(),
+            applied.clone(),
+        ));
     }
     let mut hardwared = ManagedProcess::spawn(
         "bello-hardwared",
@@ -112,6 +118,17 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
             .await?;
         if sequence == 2 {
             support::scenario::require_accepted(&mut replies, sequence).await?;
+            timeout(Duration::from_millis(250), async {
+                for _ in MOTORS {
+                    observed_commands
+                        .recv()
+                        .await
+                        .context("CAN command observation ended")?;
+                }
+                Ok::<_, anyhow::Error>(())
+            })
+            .await
+            .context("waiting for each ankle drive to receive its mixed target")??;
         } else {
             let response = timeout(Duration::from_secs(1), replies.message())
                 .await??
@@ -159,6 +176,7 @@ async fn emulate_ankles(
     bus: SimBus,
     first: usize,
     state: watch::Receiver<FixtureFeedback>,
+    applied: mpsc::UnboundedSender<u8>,
 ) -> Result<()> {
     let socket = bus.open_simulator()?;
     socket.set_nonblocking(true)?;
@@ -170,6 +188,7 @@ async fn emulate_ankles(
         yaml.push_str(&format!("  - {{id: {id}, model: RS_02, direction: -1}}\n"));
     }
     let mut emulator = Emulator::new(Config::parse(&yaml)?)?;
+    let mut reported = [false; 2];
     let mut last = Instant::now();
     loop {
         let sample = *state.borrow();
@@ -191,6 +210,16 @@ async fn emulate_ankles(
                 Ok(frame) => emulator.handle(frame),
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error.into()),
+            }
+        }
+        for (index, (_, id)) in MOTORS[first..first + 2].iter().enumerate() {
+            if !reported[index]
+                && emulator
+                    .command(*id)?
+                    .is_some_and(|command| (command.position - MIXED[first + index]).abs() < 0.0004)
+            {
+                applied.send(*id)?;
+                reported[index] = true;
             }
         }
         let now = Instant::now();
