@@ -106,6 +106,63 @@ fn velocity_and_virtual_work_agree_with_the_motor_motion() {
 }
 
 #[test]
+fn crank_toggle_returns_a_singular_error_in_both_directions() {
+    let robot = fixture();
+    let ankle = &robot.ankles()[0];
+    // At +30° pitch the lower crank circle is tangent to the rod-length sphere.
+    let toggle = AnklePose {
+        pitch: 30_f64.to_radians(),
+        roll: 0.5806553497051826,
+    };
+    let motors = [0.09903740758730706, 1.8835690584202416];
+    assert_eq!(ankle.motors(toggle).unwrap_err(), AnkleError::Singular);
+    assert_eq!(ankle.solve(motors, None).unwrap_err(), AnkleError::Singular);
+}
+
+#[test]
+fn previous_pose_cannot_select_between_competing_closures() {
+    // These wider limits admit multiple foot poses with the same crank assembly.
+    let robot = parse(
+        &URDF
+            .replace(
+                "lower=\"-0.78539816339744828\" upper=\"0.78539816339744828\"",
+                "lower=\"-3.13\" upper=\"3.13\"",
+            )
+            .replace(
+                "lower=\"-0.6108652381980153\" upper=\"0.6108652381980153\"",
+                "lower=\"-3.13\" upper=\"3.13\"",
+            ),
+    )
+    .unwrap();
+    let ankle = &robot.ankles()[0];
+    let near = pose(-175., 0.);
+    let motors = ankle.motors(near).unwrap().motors;
+    for seed in [None, Some(near)] {
+        assert_eq!(
+            ankle.solve(motors, seed).unwrap_err(),
+            AnkleError::Ambiguous
+        );
+    }
+}
+
+#[test]
+fn feedback_can_reconstruct_just_beyond_the_command_workspace() {
+    let robot = fixture();
+    let ankle = &robot.ankles()[0];
+    let boundary = pose(45., 0.);
+    let expected = ankle.motors(boundary).unwrap().motors;
+    assert!(ankle.contains_pose(ankle.solve(expected, None).unwrap().pose));
+
+    let extended = parse(&URDF.replace("upper=\"0.78539816339744828\"", "upper=\"0.79\"")).unwrap();
+    let beyond = pose(45.1, 0.);
+    let motors = extended.ankles()[0].motors(beyond).unwrap().motors;
+    let reconstructed = ankle.solve(motors, None).unwrap();
+    assert!((reconstructed.pose.pitch - beyond.pitch).abs() < 1e-8);
+    assert!(!ankle.contains_pose(reconstructed.pose));
+    assert_eq!(ankle.motors(beyond).unwrap_err(), AnkleError::Unreachable);
+}
+
+#[test]
 fn ankle_motor_ownership_and_invalid_measurements() {
     let robot = fixture();
     assert_eq!(
@@ -201,4 +258,60 @@ fn xml_rejects_invalid_geometry_and_accepts_signed_encoder_offsets() {
     let reconstructed = reversed.ankles()[0].solve(solution.motors, None).unwrap();
     assert!((reconstructed.pose.pitch - q.pitch).abs() < 1e-8);
     assert!((reconstructed.pose.roll - q.roll).abs() < 1e-8);
+}
+
+#[test]
+#[ignore = "run in release mode on the control CPU"]
+fn ankle_solve_timing() {
+    use std::hint::black_box;
+    use std::time::Instant;
+
+    let robot = fixture();
+    let ankle = &robot.ankles()[0];
+    let samples: Vec<_> = (0..3000)
+        .map(|tick| {
+            let t = f64::from(tick) / 300.0;
+            let q = pose(15.0 * (4.4 * t).sin(), 10.0 * (3.1 * t).sin());
+            (q, ankle.motors(q).unwrap().motors)
+        })
+        .collect();
+    let invalid = [[1.5, 1.5], [1.9, -1.9], [-1.9, 1.9], [-1.9, -1.9]];
+    for motors in invalid {
+        assert_eq!(
+            ankle.solve(motors, None).unwrap_err(),
+            AnkleError::Unreachable
+        );
+    }
+    for trial in 1..=5 {
+        for mode in ["cold", "warm", "failed"] {
+            let mut previous = None;
+            let mut elapsed = Vec::with_capacity(samples.len());
+            for (tick, &(expected, motors)) in samples.iter().enumerate() {
+                let input = if mode == "failed" {
+                    invalid[tick % invalid.len()]
+                } else {
+                    motors
+                };
+                let start = Instant::now();
+                let result = black_box(ankle.solve(black_box(input), black_box(previous)));
+                elapsed.push(start.elapsed().as_nanos());
+                if mode == "failed" {
+                    assert_eq!(result.unwrap_err(), AnkleError::Unreachable);
+                } else {
+                    let actual = result.unwrap().pose;
+                    assert!((actual.pitch - expected.pitch).abs() < 2e-8);
+                    assert!((actual.roll - expected.roll).abs() < 2e-8);
+                    previous = (mode == "warm").then_some(actual);
+                }
+            }
+            elapsed.sort_unstable();
+            println!(
+                "{mode} trial {trial} ({} samples), p50 {} ns, p99 {} ns, max {} ns",
+                elapsed.len(),
+                elapsed[elapsed.len() / 2],
+                elapsed[elapsed.len() * 99 / 100],
+                elapsed.last().unwrap()
+            );
+        }
+    }
 }

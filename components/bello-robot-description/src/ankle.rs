@@ -394,7 +394,9 @@ impl Ankle {
 }
 
 fn checked_inverse(matrix: Matrix2<f64>) -> Option<Matrix2<f64>> {
-    if matrix.determinant().abs() <= SINGULAR_TOLERANCE * matrix.norm_squared() {
+    let determinant = matrix.determinant().abs();
+    let scale = matrix.norm_squared();
+    if !determinant.is_finite() || !scale.is_finite() || determinant <= SINGULAR_TOLERANCE * scale {
         return None;
     }
     matrix.try_inverse()
