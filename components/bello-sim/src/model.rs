@@ -532,9 +532,6 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             < 1e-9,
         "native compilation changed URDF plus payload mass"
     );
-    for closure in &closures {
-        closure.constrain(&mut spec, &model)?;
-    }
     let mut home = model.try_make_data()?;
     for (name, position) in &initial_positions {
         let id = model
@@ -544,7 +541,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     }
     home.kinematics();
     for closure in &closures {
-        closure.aim_ball_joint(&mut home)?;
+        closure.install(&mut spec, &mut home)?;
     }
     let mut qpos = home.qpos().to_vec();
     if let Some(guide) = &config.torso_guide {

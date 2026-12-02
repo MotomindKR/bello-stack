@@ -153,6 +153,14 @@ mod tests {
         observe(&mut history, 100_000_000, position);
         let valid = sample_at(&history, 100_000_000).unwrap();
         assert_pose(tracker.feet(&valid.values).unwrap());
+        let mut stationary = valid.values.clone();
+        for motor in stationary.values_mut() {
+            motor.velocity = 0.0;
+        }
+        for (foot, (position, _)) in tracker.feet(&stationary).unwrap().into_iter().zip(expected) {
+            assert!((foot.position - position).norm() < 1e-9);
+            assert_eq!(foot.relative_velocity, Vector3::zeros());
+        }
         let mut incomplete = valid.values.clone();
         incomplete.remove(names[1]);
         assert!(tracker.feet(&incomplete).is_err());

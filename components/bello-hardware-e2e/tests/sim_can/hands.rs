@@ -135,7 +135,12 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
         (0, 0x28, 31, watch::channel(Some([0; 6])).1),
         (1, 0x27, 72, right_faults),
     ] {
-        let arm = config::milly_emulator(&description, &format!("can{index}"), &ports[index])?;
+        let arm = config::group_emulator(
+            &description,
+            "dual_arm",
+            &format!("can{index}"),
+            &ports[index],
+        )?;
         peers.spawn(emulate(
             buses[index].open_simulator()?,
             arm,

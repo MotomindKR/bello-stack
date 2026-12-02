@@ -72,7 +72,7 @@ impl RodClosure {
         })
     }
 
-    pub(crate) fn constrain(&self, spec: &mut MjSpec, reference: &MjModel) -> Result<()> {
+    pub(crate) fn install(&self, spec: &mut MjSpec, home: &mut MjData<&MjModel>) -> Result<()> {
         let equality = spec.add_equality();
         equality.set_name(&self.name)?;
         match &self.closure {
@@ -81,8 +81,12 @@ impl RodClosure {
                 equality.set_objtype(MjtObj::mjOBJ_SITE);
                 equality.set_name1(&rod.tip);
                 equality.set_name2(&self.driven_pin);
+                if let Some(joint) = &rod.ball_joint {
+                    self.aim_ball_joint(home, joint, &rod.tip)?;
+                }
             }
             Closure::Distance { tendon } => {
+                let reference = home.model();
                 let id = reference
                     .name_to_id(MjtObj::mjOBJ_TENDON, tendon)
                     .context("rod span tendon is missing")?;
@@ -101,14 +105,7 @@ impl RodClosure {
         Ok(())
     }
 
-    pub(crate) fn aim_ball_joint(&self, home: &mut MjData<&MjModel>) -> Result<()> {
-        let Closure::Connect(ExplicitRod {
-            tip,
-            ball_joint: Some(joint),
-        }) = &self.closure
-        else {
-            return Ok(());
-        };
+    fn aim_ball_joint(&self, home: &mut MjData<&MjModel>, joint: &str, tip: &str) -> Result<()> {
         let model = home.model();
         let joint = model
             .name_to_id(MjtObj::mjOBJ_JOINT, joint)
@@ -198,6 +195,16 @@ pub(crate) fn add_grippers(
             .limits
             .as_ref()
             .context("slider-crank driver needs limits")?;
+        let [lower, upper, neutral] = [
+            limits.lower,
+            limits.upper,
+            0.0_f64.clamp(limits.lower, limits.upper),
+        ]
+        .map(|position| {
+            let mut pose = initial.clone();
+            pose.insert(linkage.driver.clone(), position);
+            pose
+        });
         for side in 0..2 {
             let rod_joint = description.joint(&linkage.rods[side]).unwrap();
             let rod = &rod_joint.child;
@@ -209,19 +216,15 @@ pub(crate) fn add_grippers(
                 Ok(root_from_slider.inverse() * root_from_rod * rod_tip)
             };
             let slider_pin = pin(initial)?;
-            for q in [limits.lower, limits.upper] {
-                let mut pose = initial.clone();
-                pose.insert(linkage.driver.clone(), q);
-                let a = pin(&pose)?;
+            for pose in [&lower, &upper] {
                 ensure!(
-                    (a - slider_pin).norm() < 1e-7,
+                    (pin(pose)? - slider_pin).norm() < 1e-7,
                     "URDF frames disagree with slider-crank {}",
                     linkage.name
                 );
             }
             let crank_site = format!("{}_crank_{side}", linkage.name);
             let slider_site = format!("{}_slider_{side}", linkage.name);
-            let rod_site = format!("{}_rod_{side}", linkage.name);
             add_pin(
                 spec,
                 &rod_joint.parent,
@@ -231,19 +234,15 @@ pub(crate) fn add_grippers(
             add_pin(spec, slider, &slider_site, slider_pin.coords)?;
             let tip = match mode {
                 RodModel::ExplicitRods => {
-                    add_pin(spec, rod, &rod_site, rod_tip.coords)?;
+                    let tip = format!("{}_rod_{side}", linkage.name);
+                    add_pin(spec, rod, &tip, rod_tip.coords)?;
                     Some(ExplicitRod {
-                        tip: rod_site,
+                        tip,
                         ball_joint: None,
                     })
                 }
                 RodModel::PinToPin => {
                     // Retain the rod inertia at the assembled neutral pose on its crank.
-                    let mut neutral = initial.clone();
-                    neutral.insert(
-                        linkage.driver.clone(),
-                        0.0_f64.clamp(limits.lower, limits.upper),
-                    );
                     let pose = description.link_transform(&rod_joint.parent, rod, &neutral)?;
                     let joint = spec
                         .joint_mut(&rod_joint.name)

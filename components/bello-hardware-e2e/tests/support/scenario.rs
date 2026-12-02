@@ -640,17 +640,23 @@ pub async fn require_accepted(
     responses: &mut tonic::Streaming<bello_hardware_api::StreamCommandsResponse>,
     sequence: u64,
 ) -> Result<()> {
+    require_command_result(responses, sequence, proto::CommandResult::Accepted).await
+}
+
+pub async fn require_command_result(
+    responses: &mut tonic::Streaming<bello_hardware_api::StreamCommandsResponse>,
+    sequence: u64,
+    expected: proto::CommandResult,
+) -> Result<()> {
     let response = timeout(Duration::from_secs(1), responses.message())
         .await
         .context("waiting for command acknowledgement")??
         .ok_or_else(|| anyhow!("command response stream closed"))?;
-    if response.sequence != sequence
-        || response.result != bello_hardware_api::CommandResult::Accepted as i32
-    {
+    if response.sequence != sequence || response.result() != expected {
         bail!(
-            "command {sequence} was not accepted: sequence={}, result={}, detail={}",
+            "command {sequence} expected {expected:?}, received command {} with {:?}: {}",
             response.sequence,
-            response.result,
+            response.result(),
             response.detail
         );
     }
@@ -661,13 +667,24 @@ pub async fn wait_for_frame(
     client: &HardwareClient,
     ready: impl Fn(&GetStateFrameResponse) -> bool,
 ) -> Result<()> {
-    poll_until(Duration::from_secs(5), async || {
+    state_frame_when(client, Duration::from_secs(5), |frame| {
+        ready(&frame).then_some(())
+    })
+    .await
+}
+
+pub async fn state_frame_when<T>(
+    client: &HardwareClient,
+    duration: Duration,
+    read: impl Fn(GetStateFrameResponse) -> Option<T>,
+) -> Result<T> {
+    poll_until(duration, async || {
         match client
             .clone()
             .get_state_frame(GetStateFrameRequest::default())
             .await
         {
-            Ok(frame) => Ok(ready(frame.get_ref()).then_some(())),
+            Ok(frame) => Ok(read(frame.into_inner())),
             Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
             Err(status) => Err(status.into()),
         }

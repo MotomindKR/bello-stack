@@ -153,13 +153,14 @@ pub fn write_canonical_lower_body(
     })
 }
 
-pub fn milly_emulator(
+pub fn group_emulator(
     description: &Path,
+    group: &str,
     bus: &str,
     ports: &str,
 ) -> Result<robstride_emulator::emulator::Emulator> {
     let identity = serde_yaml::from_str(&fs::read_to_string(description)?)?;
-    let yaml = canonical_emulator(&identity, "dual_arm", bus, ports)?;
+    let yaml = canonical_emulator(&identity, group, bus, ports)?;
     robstride_emulator::emulator::Emulator::new(robstride_emulator::config::Config::parse(&yaml)?)
 }
 

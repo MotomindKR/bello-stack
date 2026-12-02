@@ -130,18 +130,7 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
             0.20,
         ))
         .await?;
-    let rejected = timeout(Duration::from_secs(1), responses.message())
-        .await
-        .context("waiting for coupled-limit command acknowledgement")??
-        .context("command response stream closed")?;
-    if rejected.sequence != 4 || rejected.result != CommandResult::Unsafe as i32 {
-        bail!(
-            "coupled ankle violation was not rejected as unsafe: sequence={}, result={}, detail={}",
-            rejected.sequence,
-            rejected.result,
-            rejected.detail
-        );
-    }
+    support::scenario::require_command_result(&mut responses, 4, CommandResult::Unsafe).await?;
     wait_for_command_policy_detail(
         &mut telemetry,
         "left_ankle_roll_joint",
