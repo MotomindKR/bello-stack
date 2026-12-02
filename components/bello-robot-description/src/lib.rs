@@ -605,8 +605,31 @@ pub struct KinematicModel {
     feet: [FootPath; 2],
     transmissions: Vec<DifferentialTransmission>,
     simple_transmissions: Vec<SimpleTransmission>,
+    ankles: Vec<Ankle>,
     transmitted_joints: BTreeSet<String>,
     required_coordinates: Vec<String>,
+}
+
+pub struct KinematicTracker<'a> {
+    model: &'a KinematicModel,
+    ankle_poses: Vec<Option<AnklePose>>,
+}
+
+impl KinematicTracker<'_> {
+    pub fn reset(&mut self) {
+        self.ankle_poses.fill(None);
+    }
+
+    pub fn feet(
+        &mut self,
+        coordinates: &BTreeMap<String, CoordinateState>,
+    ) -> anyhow::Result<[FootKinematics; 2]> {
+        let feet = self.model.evaluate_feet(coordinates, &mut self.ankle_poses);
+        if feet.is_err() {
+            self.reset();
+        }
+        feet
+    }
 }
 
 impl KinematicModel {
@@ -672,6 +695,13 @@ impl KinematicModel {
             .cloned()
             .collect();
         transmitted_joints.extend(simple_transmissions.iter().map(|t| t.joint.clone()));
+        let ankles: Vec<_> = description
+            .ankles()
+            .iter()
+            .filter(|ankle| ankle.joints.iter().any(|joint| used_joints.contains(joint)))
+            .cloned()
+            .collect();
+        transmitted_joints.extend(ankles.iter().flat_map(|ankle| ankle.joints.iter().cloned()));
         let mut required = used_joints
             .difference(&transmitted_joints)
             .cloned()
@@ -680,10 +710,16 @@ impl KinematicModel {
             required.extend(transmission.coordinates.iter().cloned());
         }
         required.extend(simple_transmissions.iter().map(|t| t.coordinate.clone()));
+        required.extend(
+            ankles
+                .iter()
+                .flat_map(|ankle| ankle.rods.iter().map(|rod| rod.coordinate.clone())),
+        );
         Ok(Self {
             feet,
             transmissions,
             simple_transmissions,
+            ankles,
             transmitted_joints,
             required_coordinates: required.into_iter().collect(),
         })
@@ -693,9 +729,24 @@ impl KinematicModel {
         &self.required_coordinates
     }
 
+    pub fn tracker(&self) -> KinematicTracker<'_> {
+        KinematicTracker {
+            model: self,
+            ankle_poses: vec![None; self.ankles.len()],
+        }
+    }
+
     pub fn feet(
         &self,
         coordinates: &BTreeMap<String, CoordinateState>,
+    ) -> anyhow::Result<[FootKinematics; 2]> {
+        self.tracker().feet(coordinates)
+    }
+
+    fn evaluate_feet(
+        &self,
+        coordinates: &BTreeMap<String, CoordinateState>,
+        ankle_poses: &mut [Option<AnklePose>],
     ) -> anyhow::Result<[FootKinematics; 2]> {
         for (name, value) in coordinates {
             if !value.position.is_finite() || !value.velocity.is_finite() {
@@ -709,6 +760,28 @@ impl KinematicModel {
                     bail!("joint {joint:?} is provided by more than one transmission");
                 }
             }
+        }
+        for (ankle, previous) in self.ankles.iter().zip(ankle_poses) {
+            let read = |coordinate: &str| {
+                coordinates
+                    .get(coordinate)
+                    .copied()
+                    .with_context(|| format!("missing coordinate {coordinate:?}"))
+            };
+            let pair = [
+                read(&ankle.rods[0].coordinate)?,
+                read(&ankle.rods[1].coordinate)?,
+            ];
+            let solved = ankle
+                .solve(pair.map(|motor| motor.position), *previous)
+                .with_context(|| format!("resolve ankle {:?}", ankle.name))?;
+            let velocities = solved.joint_velocity(pair.map(|motor| motor.velocity));
+            let positions = [solved.pose.pitch, solved.pose.roll];
+            for ((joint, position), velocity) in ankle.joints.iter().zip(positions).zip(velocities)
+            {
+                joint_states.insert(joint.clone(), JointState { position, velocity });
+            }
+            *previous = Some(solved.pose);
         }
         let mut simple_states: BTreeMap<String, (JointState, f64)> = BTreeMap::new();
         for t in &self.simple_transmissions {

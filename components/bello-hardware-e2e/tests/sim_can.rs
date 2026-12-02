@@ -9,6 +9,9 @@ use support::{
     sim,
 };
 
+#[path = "sim_can/cad_ankle.rs"]
+mod cad_ankle;
+
 #[path = "sim_can/lower_body.rs"]
 mod lower_body;
 

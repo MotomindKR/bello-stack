@@ -535,6 +535,84 @@ motor_groups:
         config
     }
 
+    fn cad_ankle_config() -> Config {
+        let mut config: Config = serde_yaml::from_str(
+            r#"
+buses:
+  - { name: first, transport: { type: socketcan, interface: vcan0 } }
+motors:
+  - { name: first, coordinate: left_ankle_motor_1, bus: first, id: 65, model: RS_02 }
+  - { name: second, coordinate: left_ankle_motor_2, bus: first, id: 66, model: RS_02 }
+  - { name: third, coordinate: right_ankle_motor_1, bus: first, id: 75, model: RS_02 }
+  - { name: fourth, coordinate: right_ankle_motor_2, bus: first, id: 76, model: RS_02 }
+motor_groups:
+  - { name: lower_body, motors: [first, second, third, fourth] }
+"#,
+        )
+        .unwrap();
+        config.robot_description = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf");
+        config
+    }
+
+    #[test]
+    fn cad_ankle_position_commands_and_feedback_have_distinct_boundary_tolerances() {
+        let topology = ResolvedTopology::resolve(cad_ankle_config()).unwrap();
+        let group = &topology.groups[&GroupName::from("lower_body")];
+        let motors = [MotorName::from("first"), MotorName::from("second")];
+        let mut commands = neutral_commands(group);
+        let mut feedback = neutral_feedback(group);
+        // CAD pitch limit and the motor observations for 0.3 and 2.0 mrad beyond it.
+        for (positions, command_ok, feedback_ok) in [
+            ([-0.7853917203181, 0.7853981633974], true, true),
+            ([-0.7856917137144, 0.7856981633974], false, true),
+            ([-0.7873916761806, 0.7873981633974], false, false),
+        ] {
+            for (motor, position) in motors.iter().zip(positions) {
+                commands.get_mut(motor).unwrap().position = position;
+                feedback.get_mut(motor).unwrap().position = position;
+            }
+            assert_eq!(
+                group.mechanical.validate_targets(&commands).is_ok(),
+                command_ok
+            );
+            assert_eq!(
+                group
+                    .mechanical
+                    .validate_feedback_positions(&feedback)
+                    .is_ok(),
+                feedback_ok
+            );
+        }
+        feedback.remove(&motors[1]);
+        assert!(matches!(
+            group.mechanical.validate_feedback_positions(&feedback),
+            Err(crate::mechanics::FeedbackViolation::MissingAnkleMotor { .. }),
+        ));
+        for (_, motor) in topology.motors() {
+            assert_eq!(
+                (motor.spec.limits.torque_min, motor.spec.limits.torque_max),
+                (-17.0, 17.0)
+            );
+        }
+    }
+
+    #[test]
+    fn cad_ankle_motors_must_be_in_the_same_group() {
+        let mut config = cad_ankle_config();
+        let mut other = config.motor_groups[0].clone();
+        other.name = "other".into();
+        other.motors = vec![config.motor_groups[0].motors.remove(0)];
+        config.motor_groups.push(other);
+        assert!(
+            ResolvedTopology::resolve(config)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("must belong to one motor group"),
+        );
+    }
+
     fn neutral_commands(group: &GroupSpec) -> HashMap<MotorName, ImpedanceCommand> {
         group
             .motors
@@ -597,7 +675,7 @@ motor_groups:
             .mechanical
             .validate_feedback_positions(&feedback)
             .unwrap_err();
-        assert!(error.detail.contains("encoder disagreement"));
+        assert!(error.to_string().contains("encoder disagreement"));
     }
 
     #[test]
@@ -739,8 +817,11 @@ motor_groups:
             .mechanical
             .validate_feedback_positions(&feedback)
             .unwrap_err();
-        assert_eq!(error.violation, SafetyViolation::PositionLimit);
-        assert!(error.detail.contains("roll_joint"));
+        assert!(matches!(
+            error,
+            crate::mechanics::FeedbackViolation::UnsafePosition(_)
+        ));
+        assert!(error.to_string().contains("roll_joint"));
     }
 
     #[test]

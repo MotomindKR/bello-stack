@@ -326,7 +326,7 @@ impl HardwareDaemon {
                     return group
                         .mechanical
                         .validate_feedback_positions(&feedback)
-                        .map_err(|v| anyhow!(v.detail));
+                        .map_err(anyhow::Error::from);
                 }
                 Err(reason) if Instant::now() >= deadline => return Err(reason),
                 Err(_) => std::thread::sleep(Duration::from_millis(5)),

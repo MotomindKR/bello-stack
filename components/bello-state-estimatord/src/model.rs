@@ -93,6 +93,85 @@ mod tests {
     }
 
     #[test]
+    fn cad_foot_kinematics_resume_after_stale_and_unreachable_feedback() {
+        use std::path::Path;
+        use std::time::Duration;
+
+        use crate::alignment::CoordinateHistory;
+
+        let model = KinematicModel::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf"),
+            "base",
+            "left_ankle_roll_link",
+            "right_ankle_roll_link",
+        )
+        .unwrap();
+        let names = [
+            "left_ankle_motor_1",
+            "left_ankle_motor_2",
+            "right_ankle_motor_1",
+            "right_ankle_motor_2",
+        ];
+        assert_eq!(model.required_coordinates(), names);
+        // MuJoCo fixture support points and velocities at the mixed CAD poses.
+        let position = [
+            0.3655290667035,
+            0.0583559276639,
+            -0.3950059625844,
+            0.0711124747502,
+        ];
+        let velocity = [-0.8647569794, -0.0146645944, 0.5643045107, -0.0629831813];
+        let expected = [
+            (
+                Vector3::new(0.055168129513, 0.135759746915, -0.324322137960),
+                Vector3::new(-0.012601075104, -0.012763322732, -0.014233823037),
+            ),
+            (
+                Vector3::new(0.040977014878, -0.134296463277, -0.333422042298),
+                Vector3::new(0.012207634754, 0.007337558006, 0.003859269487),
+            ),
+        ];
+        let mut tracker = model.tracker();
+        let mut history = CoordinateHistory::default();
+        let maximum_offset = Duration::from_millis(20);
+        let observe = |history: &mut CoordinateHistory, time, positions: [f64; 4]| {
+            for ((name, position), velocity) in names.into_iter().zip(positions).zip(velocity) {
+                history.observe(name, time, Duration::ZERO, position, velocity);
+            }
+        };
+        let assert_pose = |feet: [FootKinematics; 2]| {
+            for (actual, (position, velocity)) in feet.into_iter().zip(expected) {
+                assert!((actual.position - position).norm() < 1e-9);
+                assert!((actual.relative_velocity - velocity).norm() < 1e-9);
+            }
+        };
+        let sample_at = |history: &CoordinateHistory, time| {
+            history.sample_at(model.required_coordinates(), time, maximum_offset)
+        };
+
+        observe(&mut history, 100_000_000, position);
+        let valid = sample_at(&history, 100_000_000).unwrap();
+        assert_pose(tracker.feet(&valid.values).unwrap());
+        let mut incomplete = valid.values.clone();
+        incomplete.remove(names[1]);
+        assert!(tracker.feet(&incomplete).is_err());
+        assert!(sample_at(&history, 150_000_000).is_none());
+        tracker.reset();
+
+        observe(
+            &mut history,
+            150_000_000,
+            [1.2, 1.2, position[2], position[3]],
+        );
+        let invalid = sample_at(&history, 150_000_000).unwrap();
+        assert!(tracker.feet(&invalid.values).is_err());
+        observe(&mut history, 160_000_000, position);
+        let resumed = sample_at(&history, 160_000_000).unwrap();
+        assert_pose(tracker.feet(&resumed.values).unwrap());
+    }
+
+    #[test]
     fn imu_pose_and_twist_are_shifted_to_the_tracked_origin() {
         let transform = transform();
         let world_from_tracked = UnitQuaternion::from_euler_angles(0.2, -0.3, 0.4);

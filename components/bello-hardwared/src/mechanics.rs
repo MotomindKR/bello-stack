@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use bello_robot_description::{
-    CoordinateState, DifferentialTransmission, JointKind, JointLimits, RobotDescription,
-    SimpleTransmission,
+    Ankle, AnkleSolution, CoordinateState, DifferentialTransmission, JointKind, JointLimits,
+    RobotDescription, SimpleTransmission,
 };
 
 use crate::domain::{ImpedanceCommand, MotorName, SafetyViolation};
@@ -57,6 +57,29 @@ struct DifferentialEnvelope {
 }
 
 #[derive(Clone, Debug)]
+struct AnkleEnvelope {
+    ankle: Ankle,
+    motors: [MotorName; 2],
+    joints: [JointEnvelope; 2],
+    motor_position_tolerance: [f64; 2],
+}
+
+impl AnkleEnvelope {
+    fn violation(
+        &self,
+        violation: SafetyViolation,
+        detail: impl std::fmt::Display,
+    ) -> MechanicalViolation {
+        MechanicalViolation {
+            motor: self.motors[0].clone(),
+            affected_motors: self.motors.to_vec(),
+            violation,
+            detail: format!("ankle {:?}: {detail}", self.ankle.name),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
 struct ParallelEnvelope {
     mappings: Vec<SimpleTransmission>,
     motors: Vec<MotorName>,
@@ -83,10 +106,28 @@ pub(crate) struct MechanicalViolation {
     pub(crate) detail: String,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum FeedbackViolation {
+    #[error("ankle {ankle:?} has no fresh feedback for motor {motor}")]
+    MissingAnkleMotor { ankle: String, motor: MotorName },
+    #[error("{0}")]
+    UnsafePosition(String),
+}
+
+#[derive(Default)]
+pub(crate) struct AnkleFeedbackState(Vec<Option<AnkleSolution>>);
+
+impl AnkleFeedbackState {
+    pub(crate) fn reset(&mut self) {
+        self.0.fill(None);
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MechanicalEnvelope {
     direct: Vec<DirectEnvelope>,
     differentials: Vec<DifferentialEnvelope>,
+    ankles: Vec<AnkleEnvelope>,
     parallel: Vec<ParallelEnvelope>,
     motor_damping_kd: HashMap<MotorName, f64>,
 }
@@ -105,8 +146,10 @@ impl MechanicalEnvelope {
             .collect::<HashMap<_, _>>();
         let mut direct = Vec::new();
         let mut differentials = Vec::new();
+        let mut ankles = Vec::new();
         let mut parallel = Vec::new();
         let mut used_transmissions = HashSet::new();
+        let mut used_ankles = HashSet::new();
         let mut used_simple_joints = HashSet::new();
 
         for motor_name in group_motors {
@@ -199,6 +242,37 @@ impl MechanicalEnvelope {
                         summed_coordinate_tolerance / (2.0 * transmission.joint_reduction[1].abs()),
                     ],
                 });
+            } else if let Some(ankle) = description.ankle_for_coordinate(&motor.coordinate) {
+                if !used_ankles.insert(ankle.name.as_str()) {
+                    continue;
+                }
+                let names = [&ankle.rods[0].coordinate, &ankle.rods[1].coordinate]
+                    .map(|coordinate| coordinate_motors.get(coordinate.as_str()).cloned());
+                let [Some(first), Some(second)] = names else {
+                    bail!(
+                        "ankle {:?} must have motors for both coordinates",
+                        ankle.name
+                    );
+                };
+                if !group_set.contains(&first) || !group_set.contains(&second) {
+                    bail!(
+                        "ankle {:?} coordinates must belong to one motor group",
+                        ankle.name
+                    );
+                }
+                let motor_position_tolerance = [
+                    motors[&first].feedback_position_tolerance,
+                    motors[&second].feedback_position_tolerance,
+                ];
+                ankles.push(AnkleEnvelope {
+                    ankle: ankle.clone(),
+                    motors: [first, second],
+                    joints: [
+                        JointEnvelope::from_description(description, &ankle.joints[0])?,
+                        JointEnvelope::from_description(description, &ankle.joints[1])?,
+                    ],
+                    motor_position_tolerance,
+                });
             } else {
                 direct.push(DirectEnvelope {
                     motor: motor.name.clone(),
@@ -209,6 +283,7 @@ impl MechanicalEnvelope {
         Ok(Self {
             direct,
             differentials,
+            ankles,
             parallel,
             motor_damping_kd: group_motors
                 .iter()
@@ -309,6 +384,27 @@ impl MechanicalEnvelope {
                 )?;
             }
         }
+        for envelope in &self.ankles {
+            let pair = envelope.motors.each_ref().map(|motor| commands[motor]);
+            let solved = envelope
+                .ankle
+                .solve(pair.map(|command| command.position), None)
+                .map_err(|error| envelope.violation(SafetyViolation::PositionLimit, error))?;
+            if !envelope.ankle.contains_pose(solved.pose) {
+                return Err(envelope.violation(
+                    SafetyViolation::PositionLimit,
+                    format_args!(
+                        "pitch {:.4}, roll {:.4} outside URDF position limits",
+                        solved.pose.pitch, solved.pose.roll
+                    ),
+                ));
+            }
+            let velocities = solved.joint_velocity(pair.map(|command| command.velocity));
+            for (joint, velocity) in envelope.joints.iter().zip(velocities) {
+                validate_joint_velocity(joint, velocity)
+                    .map_err(|(violation, detail)| envelope.violation(violation, detail))?;
+            }
+        }
         Ok(())
     }
 
@@ -332,7 +428,19 @@ impl MechanicalEnvelope {
     pub(crate) fn validate_feedback_positions(
         &self,
         feedback: &HashMap<MotorName, Feedback>,
-    ) -> Result<(), MechanicalViolation> {
+    ) -> Result<(), FeedbackViolation> {
+        self.track_feedback_positions(feedback, &mut AnkleFeedbackState::default())
+    }
+
+    pub(crate) fn has_ankles(&self) -> bool {
+        !self.ankles.is_empty()
+    }
+
+    pub(crate) fn track_feedback_positions(
+        &self,
+        feedback: &HashMap<MotorName, Feedback>,
+        ankle_state: &mut AnkleFeedbackState,
+    ) -> Result<(), FeedbackViolation> {
         for parallel in &self.parallel {
             let Some(states) = parallel
                 .mappings
@@ -359,22 +467,20 @@ impl MechanicalEnvelope {
                 .map(|state| state.position)
                 .fold(f64::NEG_INFINITY, f64::max);
             if maximum - minimum > parallel.feedback_position_tolerance {
-                return Err(parallel.violation(
-                    SafetyViolation::PositionLimit,
-                    format!(
-                        "encoder disagreement {:.6} exceeds {:.6} rad",
-                        maximum - minimum,
-                        parallel.feedback_position_tolerance
-                    ),
-                ));
+                return Err(FeedbackViolation::UnsafePosition(format!(
+                    "parallel joint {:?}: encoder disagreement {:.6} exceeds {:.6} rad",
+                    parallel.joint.name,
+                    maximum - minimum,
+                    parallel.feedback_position_tolerance,
+                )));
             }
             if minimum < parallel.joint.lower - parallel.feedback_position_tolerance
                 || maximum > parallel.joint.upper + parallel.feedback_position_tolerance
             {
-                return Err(parallel.violation(
-                    SafetyViolation::PositionLimit,
-                    "feedback outside the shared joint envelope".into(),
-                ));
+                return Err(FeedbackViolation::UnsafePosition(format!(
+                    "parallel joint {:?}: feedback outside the shared joint envelope",
+                    parallel.joint.name,
+                )));
             }
         }
         for differential in &self.differentials {
@@ -410,22 +516,57 @@ impl MechanicalEnvelope {
                 if state.position < joint.lower - tolerance
                     || state.position > joint.upper + tolerance
                 {
-                    return Err(MechanicalViolation {
-                        motor: differential.motors[0].clone(),
-                        affected_motors: differential.motors.to_vec(),
-                        violation: SafetyViolation::PositionLimit,
-                        detail: format!(
-                            "differential {:?} feedback resolves joint {:?} position {:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {:.6})",
-                            differential.transmission.name,
-                            joint.name,
-                            state.position,
-                            joint.lower,
-                            joint.upper,
-                            tolerance
-                        ),
-                    });
+                    return Err(FeedbackViolation::UnsafePosition(format!(
+                        "differential {:?} feedback resolves joint {:?} position {:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {:.6})",
+                        differential.transmission.name,
+                        joint.name,
+                        state.position,
+                        joint.lower,
+                        joint.upper,
+                        tolerance,
+                    )));
                 }
             }
+        }
+        ankle_state.0.resize(self.ankles.len(), None);
+        for (envelope, previous) in self.ankles.iter().zip(&mut ankle_state.0) {
+            let mut position = [0.0; 2];
+            for (value, motor) in position.iter_mut().zip(&envelope.motors) {
+                *value = feedback
+                    .get(motor)
+                    .ok_or_else(|| FeedbackViolation::MissingAnkleMotor {
+                        ankle: envelope.ankle.name.clone(),
+                        motor: motor.clone(),
+                    })?
+                    .position;
+            }
+            if previous.is_some_and(|solved| solved.motors == position) {
+                continue;
+            }
+            let solved = envelope
+                .ankle
+                .solve(position, previous.map(|solved| solved.pose))
+                .map_err(|error| {
+                    FeedbackViolation::UnsafePosition(format!(
+                        "ankle {:?} feedback: {error}",
+                        envelope.ankle.name
+                    ))
+                })?;
+            let tolerance = solved.joint_position_tolerance(envelope.motor_position_tolerance);
+            for ((joint, position), tolerance) in envelope
+                .joints
+                .iter()
+                .zip([solved.pose.pitch, solved.pose.roll])
+                .zip(tolerance)
+            {
+                if !((joint.lower - tolerance)..=(joint.upper + tolerance)).contains(&position) {
+                    return Err(FeedbackViolation::UnsafePosition(format!(
+                        "ankle {:?} feedback resolves joint {:?} position {position:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {tolerance:.6})",
+                        envelope.ankle.name, joint.name, joint.lower, joint.upper,
+                    )));
+                }
+            }
+            *previous = Some(solved);
         }
         Ok(())
     }
@@ -499,7 +640,14 @@ fn validate_joint_target(
             ),
         ));
     }
-    if velocity.abs() > joint.velocity {
+    validate_joint_velocity(joint, velocity)
+}
+
+fn validate_joint_velocity(
+    joint: &JointEnvelope,
+    velocity: f64,
+) -> Result<(), (SafetyViolation, String)> {
+    if !(-joint.velocity..=joint.velocity).contains(&velocity) {
         return Err((
             SafetyViolation::VelocityLimit,
             format!(
