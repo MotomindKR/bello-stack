@@ -850,22 +850,20 @@ impl GroupController {
 
     fn validate_mechanical_feedback(&mut self) -> Result<(), FeedbackViolation> {
         let has_dual_cranks = self.spec.mechanical.has_dual_cranks();
-        let feedback = self
-            .motors
-            .iter()
-            .filter_map(|motor| {
-                motor
-                    .controller
-                    .feedback()
-                    .filter(|sample| {
-                        !has_dual_cranks || sample.received.elapsed() <= self.spec.feedback_timeout
-                    })
-                    .map(|sample| (motor.controller.spec.name.clone(), sample.value))
-            })
-            .collect();
+        let feedback = |name: &crate::domain::MotorName| {
+            self.motors
+                .iter()
+                .find(|motor| &motor.controller.spec.name == name)?
+                .controller
+                .feedback()
+                .filter(|sample| {
+                    !has_dual_cranks || sample.received.elapsed() <= self.spec.feedback_timeout
+                })
+                .map(|sample| sample.value)
+        };
         self.spec
             .mechanical
-            .track_feedback_positions(&feedback, &mut self.dual_crank_feedback)
+            .track_feedback_positions(feedback, &mut self.dual_crank_feedback)
     }
 
     fn mechanical_violation_behavior(&self, violation: &MechanicalViolation) -> CommandBehavior {
