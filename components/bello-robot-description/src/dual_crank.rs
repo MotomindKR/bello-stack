@@ -100,21 +100,6 @@ pub struct DualCrankInertia {
     pub tensor: Matrix3<f64>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum AssemblyRoot {
-    Minus,
-    Plus,
-}
-
-impl AssemblyRoot {
-    fn sign(self) -> f64 {
-        match self {
-            Self::Minus => -1.0,
-            Self::Plus => 1.0,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct DualCrankRod {
     pub coordinate: String,
@@ -137,7 +122,7 @@ pub struct DualCrankRod {
     pub output_housing_inertia: DualCrankInertia,
     /// Crank and proximal housing contribution to the original base inertia, in the base frame.
     pub base_inertia: DualCrankInertia,
-    root: AssemblyRoot,
+    branch_sign: f64,
     axial_center: Vector3<f64>,
     radial: Vector3<f64>,
     tangent: Vector3<f64>,
@@ -169,9 +154,15 @@ impl DualCrankRod {
         if amplitude - target.abs() <= epsilon {
             return Err(DualCrankError::Singular);
         }
-        let angle = b.atan2(a) + self.root.sign() * (target / amplitude).acos();
+        let angle = b.atan2(a) + self.branch_sign * (target / amplitude).acos();
         let angle = (angle + PI).rem_euclid(TAU) - PI;
-        Ok(self.neutral + self.direction * angle)
+        let motor = self.neutral + self.direction * angle;
+        if motor < self.limits.lower - LIMIT_TOLERANCE
+            || motor > self.limits.upper + LIMIT_TOLERANCE
+        {
+            return Err(DualCrankError::Unreachable);
+        }
+        Ok(motor)
     }
 }
 
@@ -238,7 +229,7 @@ impl DualCrank {
             let projection = rod_vector.dot(&crank_velocity);
             let epsilon = SINGULAR_TOLERANCE * rod.length * rod.radial.norm();
             // At phase ± gap, dcrank/dshaft projected onto the rod has the opposite sign.
-            if projection * rod.root.sign() > epsilon {
+            if projection * rod.branch_sign > epsilon {
                 return Err(DualCrankError::Unreachable);
             }
             if projection.abs() <= epsilon {
@@ -351,21 +342,21 @@ impl DualCrank {
                 return Some(pose);
             }
             let mut step = checked_inverse(derivative)? * residual;
-            let mut accepted = false;
-            for _ in 0..LINE_SEARCH_ITERATIONS {
+            for attempt in 1..=LINE_SEARCH_ITERATIONS {
                 let next = clamp(pose - step);
+                // A smaller step in the same direction will also clamp to this pose.
+                if next == pose {
+                    return None;
+                }
                 let (next_residual, next_derivative) = self.closure(cranks, next.into());
                 if next_residual.norm_squared() < residual.norm_squared() {
-                    pose = next;
-                    residual = next_residual;
-                    derivative = next_derivative;
-                    accepted = true;
+                    (pose, residual, derivative) = (next, next_residual, next_derivative);
                     break;
                 }
+                if attempt == LINE_SEARCH_ITERATIONS {
+                    return None;
+                }
                 step *= 0.5;
-            }
-            if !accepted {
-                return None;
             }
         }
         (residual.amax() <= CLOSURE_TOLERANCE).then_some(pose)
@@ -381,9 +372,10 @@ impl DualCrank {
         let mut derivative = Matrix2::zeros();
         for (i, rod) in self.rods.iter().enumerate() {
             let delta = pins[i] - cranks[i];
-            residual[i] = (delta.norm_squared() - rod.length.powi(2)) / (2.0 * rod.length);
+            let inverse_length = rod.length.recip();
+            residual[i] = 0.5 * inverse_length * (delta.norm_squared() - rod.length.powi(2));
             for j in 0..2 {
-                derivative[(i, j)] = delta.dot(&derivatives[i][j]) / rod.length;
+                derivative[(i, j)] = inverse_length * delta.dot(&derivatives[i][j]);
             }
         }
         (residual, derivative)
@@ -393,8 +385,9 @@ impl DualCrank {
         let pitch = UnitQuaternion::from_axis_angle(&self.pitch_axis, pose.pitch);
         let roll = UnitQuaternion::from_axis_angle(&self.roll_axis, pose.roll);
         let roll_pivot = pitch * self.roll_origin.translation.vector;
-        let roll_axis = pitch * self.roll_origin.rotation * self.roll_axis.as_ref();
-        let rotation = pitch * self.roll_origin.rotation * roll;
+        let roll_frame = pitch * self.roll_origin.rotation;
+        let roll_axis = roll_frame * self.roll_axis.as_ref();
+        let rotation = roll_frame * roll;
         let arms = self.rods.each_ref().map(|rod| rotation * rod.output_pin);
         let pins = arms.map(|arm| roll_pivot + arm);
         let derivatives =
@@ -524,40 +517,31 @@ fn parse_rod(node: Node<'_, '_>, coordinate: &str, legacy: bool) -> anyhow::Resu
     if neutral <= limits.lower || neutral >= limits.upper {
         bail!("dual-crank motor {coordinate:?} limits must contain CAD neutral");
     }
-    let root = match required_attribute(node, "branch")? {
-        "minus" => AssemblyRoot::Minus,
-        "plus" => AssemblyRoot::Plus,
+    let branch_sign = match required_attribute(node, "branch")? {
+        "minus" => -1.0,
+        "plus" => 1.0,
         branch => bail!("unknown dual-crank assembly branch {branch:?}"),
+    };
+    let (pin, housing, base) = if legacy {
+        ("foot_pin", "foot_housing_inertia", "shin_inertia")
+    } else {
+        ("output_pin", "output_housing_inertia", "base_inertia")
     };
     Ok(DualCrankRod {
         coordinate: coordinate.to_owned(),
         shaft_origin,
         shaft_axis,
         crank_pin,
-        output_pin: vector(if legacy { "foot_pin" } else { "output_pin" })?,
+        output_pin: vector(pin)?,
         length: positive_attribute(node, "length")?,
         direction,
         neutral,
         limits,
-        root,
+        branch_sign,
         crank_inertia: parse_inertia(node, "crank_inertia")?,
         rod_inertia: parse_inertia(node, "rod_inertia")?,
-        output_housing_inertia: parse_inertia(
-            node,
-            if legacy {
-                "foot_housing_inertia"
-            } else {
-                "output_housing_inertia"
-            },
-        )?,
-        base_inertia: parse_inertia(
-            node,
-            if legacy {
-                "shin_inertia"
-            } else {
-                "base_inertia"
-            },
-        )?,
+        output_housing_inertia: parse_inertia(node, housing)?,
+        base_inertia: parse_inertia(node, base)?,
         axial_center: shaft_origin + axial,
         radial,
         tangent: shaft_axis.cross(&radial),
