@@ -9,7 +9,7 @@ use roxmltree::Node;
 
 use super::{CoordinateState, Joint, JointKind, JointState, finite_attribute, required_attribute};
 
-pub const XML_NAMESPACE: &str = "https://motomind.kr/bello/urdf";
+use super::XML_NAMESPACE;
 
 #[derive(Clone, Debug)]
 pub struct SliderCrank {
