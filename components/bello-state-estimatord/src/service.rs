@@ -319,6 +319,7 @@ async fn consume_hardware(
         config.acceleration_lpf_cutoff_hz,
     );
     let mut coordinate_history = CoordinateHistory::default();
+    let mut kinematics = model.tracker();
     let mut previous_imu_ns = None;
     let mut previous_motor_epoch = None;
     let mut last_diagnostics = Instant::now();
@@ -402,11 +403,14 @@ async fn consume_hardware(
             imu_source_ns,
             config.motor_stale(),
         ) else {
+            kinematics.reset();
+            poses.send_if_modified(|sample| sample.take().is_some());
             continue;
         };
-        let feet = match model.feet(&coordinates.values) {
+        let feet = match kinematics.feet(&coordinates.values) {
             Ok(feet) => imu_frame.feet_in_imu(feet),
             Err(error) => {
+                poses.send_if_modified(|sample| sample.take().is_some());
                 warn!(%error, "discarding invalid kinematic sample");
                 continue;
             }

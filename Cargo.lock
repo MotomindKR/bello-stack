@@ -267,6 +267,7 @@ dependencies = [
  "bello-hardware-api",
  "bello-hardware-client",
  "bello-hardwared",
+ "bello-robot-description",
  "bello-sim-can",
  "cog-protocol",
  "gstreamer",

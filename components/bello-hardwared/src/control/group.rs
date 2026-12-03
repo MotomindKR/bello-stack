@@ -15,7 +15,7 @@ use crate::domain::{
 };
 use crate::hardware::can::PeriodicControl;
 use crate::hardware::robstride::{MotorController, MotorFaultCause};
-use crate::mechanics::MechanicalViolation;
+use crate::mechanics::{DualCrankFeedbackState, FeedbackViolation, MechanicalViolation};
 use crate::telemetry::Telemetry;
 
 use super::command_policy::{
@@ -101,6 +101,7 @@ pub(super) struct GroupController {
     pub(super) hand_epoch: Arc<AtomicU64>,
     pub(super) stop_revision: Arc<AtomicU64>,
     motors: Vec<GroupMotor>,
+    dual_crank_feedback: DualCrankFeedbackState,
     periodic_buses: Vec<(PeriodicControl, Vec<usize>)>,
     lifecycle_rx: Receiver<LifecycleRequest>,
     wake_rx: Receiver<()>,
@@ -155,6 +156,7 @@ impl GroupController {
             hand_epoch: Arc::default(),
             stop_revision: Arc::default(),
             motors,
+            dual_crank_feedback: DualCrankFeedbackState::default(),
             periodic_buses: periodic_buses.into_values().collect(),
             lifecycle_rx: inputs.lifecycle_rx,
             wake_rx: inputs.wake_rx,
@@ -505,6 +507,7 @@ impl GroupController {
     }
 
     fn clear_command_state(&mut self) {
+        self.dual_crank_feedback.reset();
         super::group_handle::close_hand_session(&self.hand_epoch);
         self.revoke_periodic_targets();
         if let Some(pending) = self.command_mailbox.lock().take() {
@@ -575,7 +578,7 @@ impl GroupController {
                     .all(|motor| motor.controller.feedback_ready());
                 if ready {
                     self.validate_mechanical_feedback()
-                        .map_err(EnableFailure::Failed)?;
+                        .map_err(|violation| EnableFailure::Failed(violation.to_string()))?;
                     return Ok(());
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -640,7 +643,7 @@ impl GroupController {
                 self.spec
                     .mechanical
                     .validate_feedback_positions(&feedback)
-                    .map_err(|violation| violation.detail)?;
+                    .map_err(|violation| violation.to_string())?;
                 for motor in &mut recovery {
                     motor.clear_latched_fault();
                 }
@@ -784,9 +787,13 @@ impl GroupController {
             return;
         }
         if matches!(self.fsm.state(), GroupState::Damped | GroupState::Running)
-            && let Err(detail) = self.validate_mechanical_feedback()
+            && let Err(violation) = self.validate_mechanical_feedback()
         {
-            self.enter_fault(FaultCause::SafePosition, detail);
+            let cause = match violation {
+                FeedbackViolation::MissingDualCrankMotor { .. } => FaultCause::StaleFeedback,
+                FeedbackViolation::UnsafePosition(_) => FaultCause::SafePosition,
+            };
+            self.enter_fault(cause, violation.to_string());
             self.update_snapshot(jitter_us);
             return;
         }
@@ -841,21 +848,22 @@ impl GroupController {
         self.update_snapshot(jitter_us);
     }
 
-    fn validate_mechanical_feedback(&self) -> Result<(), String> {
-        let feedback = self
-            .motors
-            .iter()
-            .filter_map(|motor| {
-                motor
-                    .controller
-                    .feedback()
-                    .map(|value| (motor.controller.spec.name.clone(), value.value))
-            })
-            .collect();
+    fn validate_mechanical_feedback(&mut self) -> Result<(), FeedbackViolation> {
+        let has_dual_cranks = self.spec.mechanical.has_dual_cranks();
+        let feedback = |name: &crate::domain::MotorName| {
+            self.motors
+                .iter()
+                .find(|motor| &motor.controller.spec.name == name)?
+                .controller
+                .feedback()
+                .filter(|sample| {
+                    !has_dual_cranks || sample.received.elapsed() <= self.spec.feedback_timeout
+                })
+                .map(|sample| sample.value)
+        };
         self.spec
             .mechanical
-            .validate_feedback_positions(&feedback)
-            .map_err(|violation| violation.detail)
+            .track_feedback_positions(feedback, &mut self.dual_crank_feedback)
     }
 
     fn mechanical_violation_behavior(&self, violation: &MechanicalViolation) -> CommandBehavior {
