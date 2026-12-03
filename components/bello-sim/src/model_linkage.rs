@@ -5,99 +5,29 @@ use bello_robot_description::RobotDescription;
 use mujoco_rs::prelude::*;
 use mujoco_rs::wrappers::mj_model::traits::ModelType;
 use nalgebra::{Matrix3, Point3, Unit, UnitQuaternion, Vector3};
-use serde::Deserialize;
 
 mod dual_crank;
 pub(crate) use dual_crank::add_dual_cranks;
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct LinkageConfig {
-    #[serde(alias = "ankles")]
-    pub dual_cranks: RodModel,
-    pub grippers: RodModel,
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum RodModel {
-    #[default]
-    ExplicitRods,
-    PinToPin,
-}
-
-enum Closure {
-    Connect(ExplicitRod),
-    Distance { tendon: String },
-}
-
-struct ExplicitRod {
-    tip: String,
-    ball_joint: Option<String>,
-}
 
 pub(crate) struct RodClosure {
     name: String,
     crank_pin: String,
     driven_pin: String,
     length: f64,
-    closure: Closure,
+    tip: String,
+    ball_joint: Option<String>,
 }
 
 impl RodClosure {
-    fn add(
-        spec: &mut MjSpec,
-        name: String,
-        crank_pin: String,
-        driven_pin: String,
-        length: f64,
-        rod: Option<ExplicitRod>,
-    ) -> Result<Self> {
-        let closure = if let Some(rod) = rod {
-            Closure::Connect(rod)
-        } else {
-            let tendon = format!("{name}_span");
-            let span = spec.add_tendon();
-            span.set_name(&tendon)?;
-            span.wrap_site(&crank_pin);
-            span.wrap_site(&driven_pin);
-            Closure::Distance { tendon }
-        };
-        Ok(Self {
-            name,
-            crank_pin,
-            driven_pin,
-            length,
-            closure,
-        })
-    }
-
     pub(crate) fn install(&self, spec: &mut MjSpec, home: &mut MjData<&MjModel>) -> Result<()> {
         let equality = spec.add_equality();
         equality.set_name(&self.name)?;
-        match &self.closure {
-            Closure::Connect(rod) => {
-                equality.set_type(MjtEq::mjEQ_CONNECT);
-                equality.set_objtype(MjtObj::mjOBJ_SITE);
-                equality.set_name1(&rod.tip);
-                equality.set_name2(&self.driven_pin);
-                if let Some(joint) = &rod.ball_joint {
-                    self.aim_ball_joint(home, joint, &rod.tip)?;
-                }
-            }
-            Closure::Distance { tendon } => {
-                let reference = home.model();
-                let id = reference
-                    .name_to_id(MjtObj::mjOBJ_TENDON, tendon)
-                    .context("rod span tendon is missing")?;
-                // The equality polynomial measures displacement from the span at qpos0.
-                let mut coefficients = [0.; crate::ffi::mjNEQDATA as usize];
-                coefficients[0] = self.length - reference.tendon_length0()[id];
-                equality.set_type(MjtEq::mjEQ_TENDON);
-                equality.set_objtype(MjtObj::mjOBJ_TENDON);
-                equality.set_name1(tendon);
-                equality.with_data(coefficients);
-            }
+        equality.set_type(MjtEq::mjEQ_CONNECT);
+        equality.set_objtype(MjtObj::mjOBJ_SITE);
+        equality.set_name1(&self.tip);
+        equality.set_name2(&self.driven_pin);
+        if let Some(joint) = &self.ball_joint {
+            self.aim_ball_joint(home, joint)?;
         }
         equality
             .with_solref([0.004, 1.])
@@ -105,14 +35,14 @@ impl RodClosure {
         Ok(())
     }
 
-    fn aim_ball_joint(&self, home: &mut MjData<&MjModel>, joint: &str, tip: &str) -> Result<()> {
+    fn aim_ball_joint(&self, home: &mut MjData<&MjModel>, joint: &str) -> Result<()> {
         let model = home.model();
         let joint = model
             .name_to_id(MjtObj::mjOBJ_JOINT, joint)
             .context("rod ball joint is missing")?;
         let address = model.jnt_qposadr()[joint] as usize;
         let tip_id = model
-            .name_to_id(MjtObj::mjOBJ_SITE, tip)
+            .name_to_id(MjtObj::mjOBJ_SITE, &self.tip)
             .context("rod tip site is missing")?;
         let local_from_world = Matrix3::from_row_slice(&home.site_xmat()[tip_id]).transpose();
         let crank = site_position(home, &self.crank_pin)?;
@@ -137,19 +67,7 @@ impl RodClosure {
         let crank = site_position(data, &self.crank_pin)?;
         let driven = site_position(data, &self.driven_pin)?;
         let residual = ((crank - driven).norm() - self.length).abs();
-        let constraint_error = match &self.closure {
-            Closure::Connect(rod) => (site_position(data, &rod.tip)? - driven).norm(),
-            Closure::Distance { tendon } => {
-                let model = data.model();
-                let id = model
-                    .name_to_id(MjtObj::mjOBJ_EQUALITY, &self.name)
-                    .context("rod equality is missing")?;
-                let span_id = model
-                    .name_to_id(MjtObj::mjOBJ_TENDON, tendon)
-                    .context("rod span tendon is missing")?;
-                (model.tendon_length0()[span_id] + model.eq_data()[id][0] - self.length).abs()
-            }
-        };
+        let constraint_error = (site_position(data, &self.tip)? - driven).norm();
         ensure!(
             residual < 1e-7 && constraint_error < 1e-7,
             "home does not assemble {} (span error {residual:.3e} m, constraint error {constraint_error:.3e} m)",
@@ -184,8 +102,7 @@ fn wxyz(rotation: &UnitQuaternion<f64>) -> [f64; 4] {
 pub(crate) fn add_grippers(
     spec: &mut MjSpec,
     description: &RobotDescription,
-    mode: RodModel,
-    initial: &mut BTreeMap<String, f64>,
+    initial: &BTreeMap<String, f64>,
 ) -> Result<Vec<RodClosure>> {
     let mut closures = Vec::new();
     let base = description.root_link();
@@ -195,12 +112,7 @@ pub(crate) fn add_grippers(
             .limits
             .as_ref()
             .context("slider-crank driver needs limits")?;
-        let [lower, upper, neutral] = [
-            limits.lower,
-            limits.upper,
-            0.0_f64.clamp(limits.lower, limits.upper),
-        ]
-        .map(|position| {
+        let [lower, upper] = [limits.lower, limits.upper].map(|position| {
             let mut pose = initial.clone();
             pose.insert(linkage.driver.clone(), position);
             pose
@@ -232,49 +144,16 @@ pub(crate) fn add_grippers(
                 rod_joint.origin.translation.vector,
             )?;
             add_pin(spec, slider, &slider_site, slider_pin.coords)?;
-            let tip = match mode {
-                RodModel::ExplicitRods => {
-                    let tip = format!("{}_rod_{side}", linkage.name);
-                    add_pin(spec, rod, &tip, rod_tip.coords)?;
-                    Some(ExplicitRod {
-                        tip,
-                        ball_joint: None,
-                    })
-                }
-                RodModel::PinToPin => {
-                    // Retain the rod inertia at the assembled neutral pose on its crank.
-                    let pose = description.link_transform(&rod_joint.parent, rod, &neutral)?;
-                    let joint = spec
-                        .joint_mut(&rod_joint.name)
-                        .context("rod joint is missing")?;
-                    // No other handle to this joint is live.
-                    unsafe {
-                        joint.delete()?;
-                    }
-                    initial.remove(&rod_joint.name);
-                    let body = spec.body_mut(rod).context("rod body is missing")?;
-                    body.with_pos(pose.translation.vector.into())
-                        .with_quat(wxyz(&pose.rotation));
-                    while let Some(geom) = body
-                        .geom_iter_mut(true)
-                        .find(|g| g.contype() == 0 && g.conaffinity() == 0)
-                    {
-                        // This is the only live handle to the visual geom.
-                        unsafe {
-                            geom.delete()?;
-                        }
-                    }
-                    None
-                }
-            };
-            closures.push(RodClosure::add(
-                spec,
-                format!("{}_closure_{side}", linkage.name),
-                crank_site,
-                slider_site,
-                linkage.rod_length,
+            let tip = format!("{}_rod_{side}", linkage.name);
+            add_pin(spec, rod, &tip, rod_tip.coords)?;
+            closures.push(RodClosure {
+                name: format!("{}_closure_{side}", linkage.name),
+                crank_pin: crank_site,
+                driven_pin: slider_site,
+                length: linkage.rod_length,
                 tip,
-            )?);
+                ball_joint: None,
+            });
         }
     }
     Ok(closures)

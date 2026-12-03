@@ -45,29 +45,22 @@ cargo test -p bello-sim --test simulation
 
 ## Linkage models
 
-Set `physics.linkages.dual_cranks` and `physics.linkages.grippers` independently to
-`explicit_rods` or `pin_to_pin`. Both default to `explicit_rods`. The ankle
-setting applies to robot descriptions that declare `bello:dual_crank`. The gripper
-setting applies to descriptions that declare `bello:slider_crank`.
-
-The pin-to-pin model replaces each articulated rod with a distance constraint.
-It retains ankle rod inertia on the shin at CAD neutral and gripper rod inertia
-on the crank at the assembled neutral pose. This preserves robot mass and
-neutral center of mass. Rigid attachment changes the effective inertia during
-motion, so use explicit rods as the dynamics reference.
+The simulator builds each dual-crank ankle and slider-crank gripper with articulated rods.
+Each rod carries its mass and inertia as it moves. A MuJoCo connect constraint joins
+its tip to the foot or finger at the attachment point.
 
 Dual-crank motor shafts and slider-crank gripper drives default to a provisional
 armature of 0.02 kg·m² at the output shaft. Override a drive by name in
-`physics.joint_dynamics`. The [Mini ankle comparison profile](config/bello_mini_ankles_comparison.yaml)
+`physics.joint_dynamics`. The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
 runs the fixed-shin fixture at the configured Mini ankle home.
 
 ```sh
-cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_ankles_comparison.yaml
+cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_fixed_shin.yaml
 ```
 
 ### Full-robot qualification
 
-Run the full-robot comparison from the repository root in the development shell:
+Run the full-robot qualification from the repository root in the development shell:
 
 ```sh
 cargo build --locked -p bello-sim
@@ -76,7 +69,7 @@ uv run components/bello-sim/tests/linkages/qualify.py \
   --output-dir outputs/linkages
 ```
 
-The comparison uses 0.02 kg·m² on each ankle crank and the gripper drive. The floating-base Mini carries its full mass. A pelvis guide assists single support, takeoff and landing. The Milly closes around a 30 mm, 20 g block, holds it under gravity while rotating its wrist, and releases it. The block contact parameters are provisional. The command prints angle and torque differences, closure residuals, gripper slip, and per-jaw forces. To include an existing Mini differential export in the workload set, pass its XML with `--baseline-mini`.
+The floating-base Mini carries its full mass. A pelvis guide assists single support, takeoff and landing. The Milly closes around a 30 mm, 20 g block, holds it under gravity while rotating its wrist, and releases it. The block contact parameters are provisional. The command prints ankle closure residual, gripper slip, and per-jaw forces. To include an existing Mini differential export in the workload set, pass its XML with `--baseline-mini`.
 
 The output directory also contains MuJoCo 3.12.0 binary models and their corresponding control, wrench and native pose traces. Copy the pairs to the target CUDA host. Run at the intended training batch size, for example:
 
@@ -85,7 +78,7 @@ uv run components/bello-sim/tests/linkages/warp_replay.py \
   --batch 1024 outputs/linkages/*.npz
 ```
 
-The Warp replay times repeated synchronized runs after compilation, checks contact and constraint capacity, and reports deviation from the native replay. Compare the same robot, batch, device and settings across modes before selecting a training profile.
+The Warp replay times repeated synchronized runs after compilation, checks contact and constraint capacity, and reports deviation from the native replay.
 
 ## Milly physics
 

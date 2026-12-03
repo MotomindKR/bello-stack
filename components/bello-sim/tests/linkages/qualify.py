@@ -1,7 +1,7 @@
 # /// script
 # dependencies = ["mujoco==3.12.0", "numpy>=2,<3", "pyyaml>=6,<7"]
 # ///
-"""Compare native full-robot exports using a guided stance and a moving-wrist grasp."""
+"""Qualify articulated rods using a guided stance and a moving-wrist grasp."""
 
 import argparse
 import json
@@ -16,23 +16,12 @@ import numpy as np
 import yaml
 
 CONFIG = Path(__file__).resolve().parents[2] / "config"
-MODES = ("explicit_rods", "pin_to_pin")
 
 
-def export(sim, robot, mode, directory):
-    profile = yaml.safe_load((CONFIG / f"{robot}.yaml").read_text())
-    profile["deployment"] = str((CONFIG / profile["deployment"]).resolve())
-    physics = profile.setdefault("physics", {})
-    physics["linkages"] = {"dual_cranks": mode, "grippers": mode}
-    if robot == "milly":
-        profile["initial_joint_positions"]["gripper"] = -2.2
-    path = directory / f"{robot}-{mode}.xml"
-    with tempfile.TemporaryDirectory() as temp:
-        cfg = Path(temp) / "profile.yaml"
-        cfg.write_text(yaml.safe_dump(profile))
-        subprocess.run(
-            [sim, "check", "--config", cfg, "--export-physics", path], check=True
-        )
+def export(sim, profile, path):
+    subprocess.run(
+        [sim, "check", "--config", profile, "--export-physics", path], check=True
+    )
     return path
 
 
@@ -101,16 +90,10 @@ def guided_stance(path):
         for i in range(model.ngeom)
         if model.geom(i).name.startswith(f"{side}_ankle_roll_link_sole")
     }
-    joints = [
-        model.joint(f"{s}_ankle_{axis}_joint").qposadr.item()
-        for s in sides
-        for axis in ("pitch", "roll")
-    ]
-    motors = [model.actuator(f"{s}_ankle_motor_{i}").id for s in sides for i in (1, 2)]
     support = set()
     other_support = set()
     flight = landed = False
-    traces = []
+    max_error = 0.0
     dt = model.opt.timestep
     for step in range(round(1.6 / dt)):
         t = step * dt
@@ -152,13 +135,7 @@ def guided_stance(path):
         if flight and t > 1.2 and feet:
             landed = True
         equality = data.efc_pos[data.efc_type == mj.mjtConstraint.mjCNSTR_EQUALITY]
-        traces.append(
-            [
-                *data.qpos[joints],
-                *data.actuator_force[motors],
-                max(abs(equality), default=0.0),
-            ]
-        )
+        max_error = max(max_error, np.max(abs(equality), initial=0.0))
     replay.save(model)
     if other_support or not (
         {("left", "right"), ("left",)} <= support and flight and landed
@@ -167,7 +144,7 @@ def guided_stance(path):
             f"Unexpected floor support or missing contact transition: "
             f"{other_support=}, {support=}, {flight=}, {landed=}"
         )
-    return np.asarray(traces)
+    return max_error
 
 
 def grasp(path):
@@ -304,48 +281,26 @@ def main():
         baseline = args.output_dir / "bello_mini-legacy.xml"
         shutil.copyfile(args.baseline_mini, baseline)
         guided_stance(baseline)
-    stock = args.output_dir / "bello_mini-stock.xml"
-    subprocess.run(
-        [
-            args.sim.resolve(),
-            "check",
-            "--config",
-            CONFIG / "bello_mini.yaml",
-            "--export-physics",
-            stock,
-        ],
-        check=True,
-    )
-    stock_error_mm = 1000 * guided_stance(stock)[:, 8].max()
+    sim = args.sim.resolve()
+    mini = export(sim, CONFIG / "bello_mini.yaml", args.output_dir / "bello_mini.xml")
+    stock_error_mm = 1000 * guided_stance(mini)
     # Regression guard for the 43 mm separation observed with zero shaft inertia.
     if stock_error_mm >= 0.5:
         raise RuntimeError(
             f"Stock Mini ankle closure error reached {stock_error_mm:.3f} mm"
         )
-    ankles, grippers = [], {}
-    for mode in MODES:
-        ankles.append(
-            guided_stance(
-                export(args.sim.resolve(), "bello_mini", mode, args.output_dir)
-            )
-        )
-        grippers[mode] = grasp(
-            export(args.sim.resolve(), "milly", mode, args.output_dir)
-        )
-    diff = abs(ankles[0] - ankles[1])
+    profile = yaml.safe_load((CONFIG / "milly.yaml").read_text())
+    profile["deployment"] = str((CONFIG / profile["deployment"]).resolve())
+    profile["initial_joint_positions"]["gripper"] = -2.2
+    with tempfile.TemporaryDirectory() as temp:
+        cfg = Path(temp) / "milly.yaml"
+        cfg.write_text(yaml.safe_dump(profile))
+        milly = export(sim, cfg, args.output_dir / "milly.xml")
     print(
         json.dumps(
             {
-                "gripper": grippers,
-                "ankle": {
-                    "stock_max_equality_component_mm": float(stock_error_mm),
-                    "peak_axis_difference_deg": float(np.rad2deg(diff[:, :4]).max()),
-                    "peak_drive_torque_difference_nm": float(diff[:, 4:8].max()),
-                    "max_equality_component_mm": {
-                        mode: float(1e3 * a[:, 8].max())
-                        for mode, a in zip(MODES, ankles)
-                    },
-                },
+                "ankle": {"max_equality_component_mm": stock_error_mm},
+                "gripper": grasp(milly),
             },
             indent=2,
         )
