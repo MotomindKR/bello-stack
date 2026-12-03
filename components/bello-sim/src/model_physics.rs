@@ -3,13 +3,10 @@ use mujoco_rs::prelude::*;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::model_linkage::LinkageConfig;
-
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PhysicsConfig {
     pub allow_mesh_collisions: bool,
-    pub linkages: LinkageConfig,
     pub additional_inertias: Vec<AdditionalInertia>,
     pub joint_dynamics: BTreeMap<String, JointDynamics>,
     pub collision_exclusions: Vec<[String; 2]>,

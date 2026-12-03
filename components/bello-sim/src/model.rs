@@ -9,7 +9,6 @@ use robstride_protocol::MotorParams;
 use serde::Deserialize;
 
 use crate::Simulation;
-pub use crate::model_linkage::{LinkageConfig, RodModel};
 use crate::model_linkage::{RodClosure, add_dual_cranks, add_grippers};
 pub use crate::model_physics::PhysicsConfig;
 use crate::model_physics::apply_physics;
@@ -382,19 +381,9 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         }
     }
     let payload_mass = add_payloads(&mut spec, &config.payloads)?;
-    let mut closures = add_dual_cranks(
-        &mut spec,
-        &description,
-        config.physics.linkages.dual_cranks,
-        &mut initial_positions,
-    )?;
+    let mut closures = add_dual_cranks(&mut spec, &description, &mut initial_positions)?;
     let extra_mass = apply_physics(&mut spec, &config.physics)?;
-    closures.extend(add_grippers(
-        &mut spec,
-        &description,
-        config.physics.linkages.grippers,
-        &mut initial_positions,
-    )?);
+    closures.extend(add_grippers(&mut spec, &description, &initial_positions)?);
     ensure!(
         config.physics.allow_mesh_collisions
             || spec
