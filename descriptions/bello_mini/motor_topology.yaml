@@ -4,9 +4,8 @@ deployment_status: calibration_required
 deployment_blockers:
 - RobStride command directions require raw encoder/low-current bench validation
 - encoder zero positions are uncalibrated
-- ankle differential reduction magnitudes are unvalidated
-- corrected ankle differential signs/order require supported feedback and low-amplitude
-  command validation
+- verify the CAD-neutral ankle pose and the inferred right crank and rod placements
+  against independent pitch/roll measurements
 - physical joint stops and encoder-zero correspondence require validation
 can_topology:
   logical_buses:
@@ -22,8 +21,8 @@ direction_inference_policy:
     on RobStride raw positive matching CAD local +Z
   protocol_limitation: RobStride documentation does not bind raw-positive rotation
     to the STEP frame; hardware command_direction remains null until bench validation
-  differential_limitation: CAD ankle alignment does not determine the differential;
-    the recorded normalized row comes from operator observation, not measured reductions
+  ankle_linkage: shaft and pin geometry use the CAD assembly frame; encoder zeros
+    and physical stops require bench calibration
 motor_model_catalog:
   source:
     revision: 6ad12f50006273b7ea4eea88980f927d97c22f0d
@@ -258,8 +257,8 @@ motors:
   cad_id: motor-15
   model: RS_02
   side: left
-  station: ankle_differential_upper
-  coupling: differential
+  station: ankle_crank_upper
+  coupling: dual_crank
   logical_joints:
   - left_ankle_pitch_joint
   - left_ankle_roll_joint
@@ -285,7 +284,7 @@ motors:
     axis_dot: -1.0
     axis_alignment_sign: -1
     candidate_command_direction: null
-    status: cad_pitch_projection_only_differential_unresolved
+    status: cad_shaft_axis_only
   hardware_binding:
     bus: can0
     can_id: 65
@@ -296,8 +295,8 @@ motors:
   cad_id: motor-13
   model: RS_02
   side: left
-  station: ankle_differential_lower
-  coupling: differential
+  station: ankle_crank_lower
+  coupling: dual_crank
   logical_joints:
   - left_ankle_pitch_joint
   - left_ankle_roll_joint
@@ -323,7 +322,7 @@ motors:
     axis_dot: 1.0
     axis_alignment_sign: 1
     candidate_command_direction: null
-    status: cad_pitch_projection_only_differential_unresolved
+    status: cad_shaft_axis_only
   hardware_binding:
     bus: can0
     can_id: 66
@@ -466,8 +465,8 @@ motors:
   cad_id: motor-10
   model: RS_02
   side: right
-  station: ankle_differential_upper
-  coupling: differential
+  station: ankle_crank_upper
+  coupling: dual_crank
   logical_joints:
   - right_ankle_pitch_joint
   - right_ankle_roll_joint
@@ -493,7 +492,7 @@ motors:
     axis_dot: -1.0
     axis_alignment_sign: -1
     candidate_command_direction: null
-    status: cad_pitch_projection_only_differential_unresolved
+    status: cad_shaft_axis_only
   hardware_binding:
     bus: can1
     can_id: 75
@@ -504,8 +503,8 @@ motors:
   cad_id: motor-08
   model: RS_02
   side: right
-  station: ankle_differential_lower
-  coupling: differential
+  station: ankle_crank_lower
+  coupling: dual_crank
   logical_joints:
   - right_ankle_pitch_joint
   - right_ankle_roll_joint
@@ -531,7 +530,7 @@ motors:
     axis_dot: 1.0
     axis_alignment_sign: 1
     candidate_command_direction: null
-    status: cad_pitch_projection_only_differential_unresolved
+    status: cad_shaft_axis_only
   hardware_binding:
     bus: can1
     can_id: 76
@@ -1000,27 +999,17 @@ motors:
     command_direction: null
     encoder_zero_offset_rad: null
     status: can_assigned_direction_calibration_required
-# Rows follow motor order and columns follow logical joint order.
-differential_groups:
-- name: left_ankle_differential
-  motors:
-  - left_ankle_motor_1
-  - left_ankle_motor_2
-  logical_joints:
-  - left_ankle_pitch_joint
-  - left_ankle_roll_joint
-  motor_from_joint_coefficients:
-  - [-1.0, 1.0]
-  - [1.0, 1.0]
-  status: normalized_signs_and_order_inferred_from_operator_observation_validation_required
-- name: right_ankle_differential
-  motors:
-  - right_ankle_motor_1
-  - right_ankle_motor_2
-  logical_joints:
-  - right_ankle_pitch_joint
-  - right_ankle_roll_joint
-  motor_from_joint_coefficients:
-  - [-1.0, 1.0]
-  - [1.0, 1.0]
-  status: normalized_signs_and_order_inferred_from_operator_observation_validation_required
+# Shaft positions come from the two fixed rod lengths at the requested foot pose.
+# The URDF holds the geometry, assembly branch, joint order and component inertias.
+ankle_linkages:
+  source: urdf/bello_mini.urdf
+  cad_revision: Bello_Mini_260904_Non PCB.STEP
+  cad_sha256: 67cda4f6f21abaaec855ab9f4b5f93688a2c90eb7a3f7977fcb798c12630b291
+  left_ankle:
+    motors: [left_ankle_motor_1, left_ankle_motor_2]
+    joints: [left_ankle_pitch_joint, left_ankle_roll_joint]
+    placement: observed_in_step
+  right_ankle:
+    motors: [right_ankle_motor_1, right_ankle_motor_2]
+    joints: [right_ankle_pitch_joint, right_ankle_roll_joint]
+    placement: left_geometry_translated_between_ankle_pivots

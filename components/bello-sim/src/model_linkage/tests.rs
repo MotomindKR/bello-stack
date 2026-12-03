@@ -141,6 +141,12 @@ fn gripper_rods_close_throughout_travel_at_nonzero_home() {
         let mut simulation = Simulation::load(&path).unwrap();
         simulation.reset_home().unwrap();
         for linkage in description.slider_cranks() {
+            let compiled = simulation.data.model();
+            let joint = simulation.id(MjtObj::mjOBJ_JOINT, &linkage.driver).unwrap() as usize;
+            assert_eq!(
+                compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
+                0.02
+            );
             let drive = model.coordinates[&linkage.driver].actuator;
             assert!((simulation.actuator_state(drive).unwrap().0 + 1.4).abs() < 1e-12);
             for step in 0..=100 {

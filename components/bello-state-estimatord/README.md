@@ -29,6 +29,6 @@ Use the same profile for hardware and emulation. The supplied profiles publish o
 `127.0.0.1:50053` with reference frame `odom` and tracked frame `pelvis_link`. Set `RUST_LOG=bello_state_estimatord=debug` to inspect contact
 probabilities and motor alignment.
 
-The Mini profile uses the nominal IMU pose and ankle differential reductions in
+The Mini profile uses the nominal IMU pose and ankle pin geometry in
 the canonical URDF. Validate those values, encoder zeros, and motor directions
 on supported hardware before relying on contact odometry.

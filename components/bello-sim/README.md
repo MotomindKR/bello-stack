@@ -49,15 +49,36 @@ The simulator builds each dual-crank ankle and slider-crank gripper with articul
 Each rod carries its mass and inertia as it moves. A MuJoCo connect constraint joins
 its tip to the foot or finger at the attachment point.
 
-The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
-runs the fixed-shin fixture at the configured Mini ankle home. It sets
-`physics.joint_dynamics` armature to a provisional 0.02 kg·m² per drive in
-shaft-output coordinates. Set armatures by drive name in other comparison
-profiles.
+Dual-crank motor shafts and slider-crank gripper drives default to a provisional
+armature of 0.02 kg·m² at the output shaft. Override a drive by name in
+`physics.joint_dynamics`. The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
+runs the fixed-shin fixture at the configured Mini ankle home.
 
 ```sh
 cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_fixed_shin.yaml
 ```
+
+### Full-robot qualification
+
+Run the full-robot qualification from the repository root in the development shell:
+
+```sh
+cargo build --locked -p bello-sim
+uv run components/bello-sim/tests/linkages/qualify.py \
+  --sim "${CARGO_TARGET_DIR:-target}/debug/bello-sim" \
+  --output-dir outputs/linkages
+```
+
+The floating-base Mini carries its full mass. A pelvis guide assists single support, takeoff and landing. The Milly closes around a 30 mm, 20 g block, holds it under gravity while rotating its wrist, and releases it. The block contact parameters are provisional. The command prints ankle closure residual, gripper slip, and per-jaw forces. To include an existing Mini differential export in the workload set, pass its XML with `--baseline-mini`.
+
+The output directory also contains MuJoCo 3.12.0 binary models and their corresponding control, wrench and native pose traces. Copy the pairs to the target CUDA host. Run at the intended training batch size, for example:
+
+```sh
+uv run components/bello-sim/tests/linkages/warp_replay.py \
+  --batch 1024 outputs/linkages/*.npz
+```
+
+The Warp replay times repeated synchronized runs after compilation, checks contact and constraint capacity, and reports deviation from the native replay.
 
 ## Milly physics
 

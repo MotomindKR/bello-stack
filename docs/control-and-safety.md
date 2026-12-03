@@ -196,7 +196,7 @@ Command admission on the group thread verifies, in order:
 5. the batch names every group motor exactly once and no other motor;
 6. every motor command passes numeric, effective-limit, and position-step
    policy;
-7. direct and differential targets resolve inside the canonical URDF joint
+7. direct and coupled targets resolve inside the canonical URDF joint
    position/velocity envelope.
 
 Validation is staged before mutating per-motor command state, so a partially
@@ -255,14 +255,11 @@ because it depends on current ownership, state, command age, and feedback. See
 [`control/command_policy.rs`](../components/bello-hardwared/src/control/command_policy.rs).
 
 The scalar policy runs before the mechanical-envelope policy. Direct URDF
-limits narrow the scalar ranges. Differential commands are then transformed as
-a complete pair, so individually valid ankle-motor targets cannot violate
-ankle roll/pitch position or velocity limits. A coupled target violation is
+limits narrow the scalar ranges. For Bello Mini, the two shaft targets must assemble a reachable ankle pitch and roll on the CAD assembly branch. The local Jacobian maps commanded shaft velocities back to pitch and roll for the joint-limit check. Descriptions with a linear differential retain their declared reduction matrix. A coupled target violation is
 never independently clamped; it rejects the batch unless any affected motor
 selects fault behavior. Motor feedback position checks allow the configured
 feedback-position tolerance at a limit; it defaults to two protocol
-quantization intervals, and differential feedback propagates that tolerance
-through its transmission.
+quantization intervals. Mini ankle feedback propagates shaft uncertainty through the inverse Jacobian at the reconstructed pose.
 
 Parallel simple transmissions resolve each actuator onto the same joint.
 Complete command batches must request matching joint positions and velocities;

@@ -43,6 +43,7 @@ workspace() {
   run cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
   run cargo build --locked -p bello-sim
   run cargo test --workspace --locked --all-features
+  run uv run components/bello-sim/tests/linkages/qualify.py --sim "${CARGO_TARGET_DIR:-target}/debug/bello-sim" --output-dir "$scratch/linkages"
 
   for profile in milly_7dof_gimbal milly_7dof_o6_gimbal; do
     run cargo run --locked -p bello-sim -- check --config "components/bello-sim/config/$profile.yaml"
@@ -51,6 +52,9 @@ workspace() {
   run cargo build --locked -p bello-sim --example camera_preview
   run python3 components/bello-sim/tests/camera_preview.py "${CARGO_TARGET_DIR:-target}/debug/examples/camera_preview"
   if [[ $host == linux ]]; then
+    for profile in bello-mini bello-mini-vcan; do
+      run cargo run --locked -p bello-hardwared -- --check --config "components/bello-hardwared/config/$profile.yaml"
+    done
     run cargo test --locked -p bello-sim --test video -- --ignored
   fi
 

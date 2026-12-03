@@ -181,8 +181,8 @@ cargo run -p bello-state-estimatord -- \
   --config components/bello-state-estimatord/config/bello-mini.local.yaml
 ```
 
-The Mini description remains provisional until encoder-zero and ankle-reduction
-calibration is complete. On the physical Mini Torso, verify motor addresses,
+The Mini description remains provisional until encoder zeros, right-side linkage placement,
+and physical stops are measured. On the physical Mini Torso, verify motor addresses,
 directions, zeros, travel stops, and load sharing before enabling the hips.
 Both motors drive one joint and must be commanded together through `torso_pitch`.
 
