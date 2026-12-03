@@ -6,12 +6,11 @@ use mujoco_rs::prelude::*;
 use mujoco_rs::wrappers::mj_editing::{MjsBody, MjtLimited};
 use nalgebra::{Isometry3, Matrix3, Point3, Quaternion, Translation3, UnitQuaternion, Vector3};
 
-use super::{ExplicitRod, RodClosure, RodModel, add_pin, wxyz};
+use super::{RodClosure, add_pin, wxyz};
 
 pub(crate) fn add_dual_cranks(
     spec: &mut MjSpec,
     description: &RobotDescription,
-    mode: RodModel,
     initial: &mut BTreeMap<String, f64>,
 ) -> Result<Vec<RodClosure>> {
     let mut closures = Vec::new();
@@ -60,39 +59,31 @@ pub(crate) fn add_dual_cranks(
             initial.insert(rod.coordinate.clone(), solution.motors[side]);
 
             SpatialInertia::from_part(&rod.crank_inertia, &Isometry3::identity()).apply(crank)?;
-            let explicit_rod = if mode == RodModel::ExplicitRods {
-                let base_from_rod = pitch.origin * Translation3::from(rod.crank_pin);
-                base.transfer(&rod.rod_inertia, &base_from_rod, -1.);
-                let rod_name = format!("{}_rod_{side}_body", linkage.name);
-                let body = crank.add_body();
-                body.set_name(&rod_name)?;
-                body.with_pos(rod_offset.into());
-                SpatialInertia::from_part(&rod.rod_inertia, &Isometry3::identity()).apply(body)?;
-                let joint = body.add_joint();
-                let ball_joint = format!("{}_rod_{side}_ball", linkage.name);
-                joint.set_name(&ball_joint)?;
-                joint.set_type(MjtJoint::mjJNT_BALL);
-                let distal = roll.origin * Point3::from(rod.output_pin);
-                let rod_end = rod.length * (distal.coords - rod.crank_pin).normalize();
-                let tip = format!("{}_rod_{side}", linkage.name);
-                add_pin(spec, &rod_name, &tip, rod_end)?;
-                Some(ExplicitRod {
-                    tip,
-                    ball_joint: Some(ball_joint),
-                })
-            } else {
-                None
-            };
+            let base_from_rod = pitch.origin * Translation3::from(rod.crank_pin);
+            base.transfer(&rod.rod_inertia, &base_from_rod, -1.);
+            let rod_name = format!("{}_rod_{side}_body", linkage.name);
+            let body = crank.add_body();
+            body.set_name(&rod_name)?;
+            body.with_pos(rod_offset.into());
+            SpatialInertia::from_part(&rod.rod_inertia, &Isometry3::identity()).apply(body)?;
+            let joint = body.add_joint();
+            let ball_joint = format!("{}_rod_{side}_ball", linkage.name);
+            joint.set_name(&ball_joint)?;
+            joint.set_type(MjtJoint::mjJNT_BALL);
+            let distal = roll.origin * Point3::from(rod.output_pin);
+            let rod_end = rod.length * (distal.coords - rod.crank_pin).normalize();
+            let tip = format!("{}_rod_{side}", linkage.name);
+            add_pin(spec, &rod_name, &tip, rod_end)?;
             add_pin(spec, &crank_name, &crank_pin, rod_offset)?;
             add_pin(spec, output_name, &output_pin, rod.output_pin)?;
-            closures.push(RodClosure::add(
-                spec,
-                format!("{}_closure_{side}", linkage.name),
+            closures.push(RodClosure {
+                name: format!("{}_closure_{side}", linkage.name),
                 crank_pin,
-                output_pin,
-                rod.length,
-                explicit_rod,
-            )?);
+                driven_pin: output_pin,
+                length: rod.length,
+                tip,
+                ball_joint: Some(ball_joint),
+            });
         }
         base.apply(spec.body_mut(base_name).unwrap())?;
         output.apply(spec.body_mut(output_name).unwrap())?;
