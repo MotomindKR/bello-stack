@@ -9,8 +9,9 @@ use robstride_protocol::MotorParams;
 use serde::Deserialize;
 
 use crate::Simulation;
+use crate::model_linkage::{RodClosure, add_dual_cranks, add_grippers};
 pub use crate::model_physics::PhysicsConfig;
-use crate::model_physics::{add_slider_cranks, apply_physics};
+use crate::model_physics::apply_physics;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,9 +222,18 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         .join(&hardware.robot_description)
         .canonicalize()?;
     let description = RobotDescription::load(&urdf)?;
+    let dual_crank_joints: BTreeSet<_> = description
+        .dual_cranks()
+        .iter()
+        .flat_map(|linkage| linkage.joints.iter().map(String::as_str))
+        .collect();
     let moving: BTreeSet<_> = description
         .joints()
-        .filter(|j| j.kind != JointKind::Fixed && !description.is_passive_joint(&j.name))
+        .filter(|j| {
+            j.kind != JointKind::Fixed
+                && (!description.is_passive_joint(&j.name)
+                    || dual_crank_joints.contains(j.name.as_str()))
+        })
         .map(|j| j.name.as_str())
         .collect();
     ensure!(
@@ -233,7 +243,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
                 .keys()
                 .map(String::as_str)
                 .collect(),
-        "initial_joint_positions must cover every independent movable URDF joint exactly"
+        "initial_joint_positions must cover every independent movable URDF joint and linkage pose joint exactly"
     );
     for (name, position) in &config.initial_joint_positions {
         let limits = description
@@ -247,7 +257,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             "initial position for {name} is outside URDF limits"
         );
     }
-    let initial_positions =
+    let mut initial_positions =
         description.resolve_passive_positions(&config.initial_joint_positions)?;
     let buses: BTreeSet<_> = hardware
         .logical_buses
@@ -371,8 +381,9 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         }
     }
     let payload_mass = add_payloads(&mut spec, &config.payloads)?;
+    let mut closures = add_dual_cranks(&mut spec, &description, &mut initial_positions)?;
     let extra_mass = apply_physics(&mut spec, &config.physics)?;
-    add_slider_cranks(&mut spec, &description, &initial_positions)?;
+    closures.extend(add_grippers(&mut spec, &description, &initial_positions)?);
     ensure!(
         config.physics.allow_mesh_collisions
             || spec
@@ -429,7 +440,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             .with_rgba(b.rgba);
     }
     let mut offsets = BTreeMap::new();
-    let mut covered = BTreeSet::new();
+    let mut covered: BTreeSet<_> = dual_crank_joints.into_iter().map(str::to_owned).collect();
     for motor in &hardware.motors {
         let (target, kind, offset) = if description
             .transmission_for_coordinate(&motor.coordinate)
@@ -453,7 +464,12 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
                 mapping.offset,
             )
         } else {
-            covered.insert(motor.coordinate.clone());
+            if description
+                .dual_crank_for_coordinate(&motor.coordinate)
+                .is_none()
+            {
+                covered.insert(motor.coordinate.clone());
+            }
             (motor.coordinate.as_str(), MjtTrn::mjTRN_JOINT, 0.)
         };
         offsets.insert(motor.coordinate.clone(), offset);
@@ -505,13 +521,18 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             < 1e-9,
         "native compilation changed URDF plus payload mass"
     );
-    let mut qpos = model.qpos0().to_vec();
+    let mut home = model.try_make_data()?;
     for (name, position) in &initial_positions {
         let id = model
             .name_to_id(MjtObj::mjOBJ_JOINT, name)
             .context("compiled joint missing")?;
-        qpos[model.jnt_qposadr()[id] as usize] = *position;
+        home.qpos_mut()[model.jnt_qposadr()[id] as usize] = *position;
     }
+    home.kinematics();
+    for closure in &closures {
+        closure.install(&mut spec, &mut home)?;
+    }
+    let mut qpos = home.qpos().to_vec();
     if let Some(guide) = &config.torso_guide {
         crate::guide::add(&mut spec, guide)?;
         qpos.push(0.);
@@ -521,6 +542,9 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     key.set_qpos(&qpos);
     let mut simulation = Simulation::from_model(spec.compile()?)?;
     simulation.reset_home()?;
+    for closure in &closures {
+        closure.validate_home(&simulation.data)?;
+    }
     validate_home(&simulation)?;
     let guide = config
         .torso_guide
@@ -535,7 +559,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         })
         .collect::<Result<_>>()?;
     if let Some(path) = export {
-        export_physics(&spec, &simulation, path)?;
+        export_physics(&spec, &simulation, &closures, path)?;
     }
     Ok(RobotModel {
         simulation,
@@ -546,83 +570,135 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     })
 }
 
-fn export_physics(spec: &MjSpec, simulation: &Simulation, path: &Path) -> Result<()> {
+fn export_physics(
+    spec: &MjSpec,
+    simulation: &Simulation,
+    closures: &[RodClosure],
+    path: &Path,
+) -> Result<()> {
     spec.save_xml(path)?;
-    // MuJoCo's writer rounds inertias; restore full precision using structured XML.
+    // MuJoCo's writer rounds numbers. Keep full precision for inertia and closure.
     let mut xml = xmltree::Element::parse(std::fs::File::open(path)?)?;
     xml.get_mut_child("compiler")
         .context("missing compiler")?
         .attributes
         .insert("inertiafromgeom".into(), "false".into());
-    fn visit(element: &mut xmltree::Element, model: &MjModel) -> Result<()> {
-        if element.name == "body" {
-            let name = element.attributes.get("name").context("unnamed body")?;
-            let id = model
-                .name_to_id(MjtObj::mjOBJ_BODY, name)
-                .context("exported body missing")?;
-            if let Some(inertial) = element.get_mut_child("inertial") {
-                inertial
-                    .attributes
-                    .insert("mass".into(), model.body_mass()[id].to_string());
-                for (key, values) in [
-                    ("pos", model.body_ipos()[id].as_slice()),
-                    ("quat", model.body_iquat()[id].as_slice()),
-                    ("diaginertia", model.body_inertia()[id].as_slice()),
-                ] {
-                    inertial.attributes.insert(
-                        key.into(),
-                        values
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(" "),
+    fn set_values(element: &mut xmltree::Element, key: &str, values: &[f64]) {
+        element.attributes.insert(
+            key.into(),
+            values
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+    }
+    fn visit(element: &mut xmltree::Element, model: &MjModel, has_closure: bool) -> Result<()> {
+        let id = |kind| {
+            element
+                .attributes
+                .get("name")
+                .and_then(|name| model.name_to_id(kind, name))
+                .with_context(|| format!("exported {} missing", element.name))
+        };
+        match element.name.as_str() {
+            "body" => {
+                let id = id(MjtObj::mjOBJ_BODY)?;
+                if has_closure {
+                    set_values(element, "pos", &model.body_pos()[id]);
+                    set_values(element, "quat", &model.body_quat()[id]);
+                }
+                if let Some(inertial) = element.get_mut_child("inertial") {
+                    inertial
+                        .attributes
+                        .insert("mass".into(), model.body_mass()[id].to_string());
+                    set_values(inertial, "pos", &model.body_ipos()[id]);
+                    set_values(inertial, "quat", &model.body_iquat()[id]);
+                    set_values(inertial, "diaginertia", &model.body_inertia()[id]);
+                }
+            }
+            "joint" if has_closure => {
+                let id = id(MjtObj::mjOBJ_JOINT)?;
+                set_values(element, "pos", &model.jnt_pos()[id]);
+                if [MjtJoint::mjJNT_HINGE, MjtJoint::mjJNT_SLIDE].contains(&model.jnt_type()[id]) {
+                    set_values(element, "axis", &model.jnt_axis()[id]);
+                    set_values(
+                        element,
+                        "ref",
+                        &model.qpos0()[model.jnt_qposadr()[id] as usize..][..1],
                     );
                 }
             }
+            "site" if has_closure => {
+                let id = id(MjtObj::mjOBJ_SITE)?;
+                set_values(element, "pos", &model.site_pos()[id]);
+            }
+            _ => {}
         }
         for child in &mut element.children {
             if let xmltree::XMLNode::Element(child) = child {
-                visit(child, model)?;
+                visit(child, model, has_closure)?;
             }
         }
         Ok(())
     }
-    visit(&mut xml, simulation.data.model())?;
+    let model = simulation.data.model();
+    visit(
+        xml.get_mut_child("worldbody")
+            .context("missing worldbody")?,
+        model,
+        !closures.is_empty(),
+    )?;
+    if !closures.is_empty() {
+        let home = xml
+            .get_mut_child("keyframe")
+            .and_then(|frame| frame.get_mut_child("key"))
+            .context("exported model is missing its home key")?;
+        let id = simulation.id(MjtObj::mjOBJ_KEY, "home")? as usize;
+        let width = model.ffi().nq as usize;
+        set_values(home, "qpos", &model.key_qpos()[id * width..][..width]);
+    }
     if let Some(equalities) = xml.get_mut_child("equality") {
         for child in &mut equalities.children {
-            let xmltree::XMLNode::Element(weld) = child else {
+            let xmltree::XMLNode::Element(equality) = child else {
                 continue;
             };
-            if weld.name != "weld" {
-                continue;
-            }
-            let name = weld.attributes.get("name").context("unnamed weld")?;
+            let name = equality
+                .attributes
+                .get("name")
+                .context("unnamed equality")?;
             let id = simulation.id(MjtObj::mjOBJ_EQUALITY, name)? as usize;
-            let values = simulation.data.model().eq_data()[id];
-            weld.attributes.insert(
-                "relpose".into(),
-                values[3..10]
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            );
-            weld.attributes
-                .insert("active".into(), simulation.data.eq_active()[id].to_string());
+            let values = model.eq_data()[id];
+            match equality.name.as_str() {
+                "weld" => {
+                    set_values(equality, "relpose", &values[3..10]);
+                    equality
+                        .attributes
+                        .insert("active".into(), simulation.data.eq_active()[id].to_string());
+                }
+                "tendon" => set_values(equality, "polycoef", &values[..5]),
+                _ => {}
+            }
         }
     }
     xml.write_with_config(
         std::fs::File::create(path)?,
         xmltree::EmitterConfig::new().perform_indent(true),
     )?;
-    let reloaded = MjModel::from_xml(path)?;
+    let mut reloaded = Simulation::load(path)?;
     ensure!(
-        (reloaded.body_mass().iter().sum::<f64>()
-            - simulation.data.model().body_mass().iter().sum::<f64>())
+        (reloaded.data.model().body_mass().iter().sum::<f64>()
+            - model.body_mass().iter().sum::<f64>())
         .abs()
             < 1e-12,
         "exported model changed physical mass"
     );
+    if !closures.is_empty() {
+        reloaded.reset_home()?;
+        for closure in closures {
+            closure.validate_home(&reloaded.data)?;
+        }
+    }
     Ok(())
 }
 

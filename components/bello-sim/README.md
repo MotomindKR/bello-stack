@@ -43,6 +43,22 @@ The process integration test uses UDP and pseudo-terminals. On Linux it also che
 cargo test -p bello-sim --test simulation
 ```
 
+## Linkage models
+
+The simulator builds each dual-crank ankle and slider-crank gripper with articulated rods.
+Each rod carries its mass and inertia as it moves. A MuJoCo connect constraint joins
+its tip to the foot or finger at the attachment point.
+
+The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
+runs the fixed-shin fixture at the configured Mini ankle home. It sets
+`physics.joint_dynamics` armature to a provisional 0.02 kg·m² per drive in
+shaft-output coordinates. Set armatures by drive name in other comparison
+profiles.
+
+```sh
+cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_fixed_shin.yaml
+```
+
 ## Milly physics
 
 The [Milly emulator](config/emulator_milly.yaml) runs without serial devices.

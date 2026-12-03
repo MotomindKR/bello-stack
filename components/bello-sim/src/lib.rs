@@ -12,6 +12,7 @@ mod deployment;
 pub mod ebimu;
 pub mod guide;
 pub mod model;
+mod model_linkage;
 mod model_physics;
 mod model_visual;
 mod o6;
