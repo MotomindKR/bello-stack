@@ -24,14 +24,8 @@ def export(sim, robot, mode, directory):
     profile["deployment"] = str((CONFIG / profile["deployment"]).resolve())
     physics = profile.setdefault("physics", {})
     physics["linkages"] = {"dual_cranks": mode, "grippers": mode}
-    dynamics = physics.setdefault("joint_dynamics", {})
-    if robot == "bello_mini":
-        motors = [f"{s}_ankle_motor_{i}" for s in ("left", "right") for i in (1, 2)]
-    else:
-        motors = ["gripper"]
+    if robot == "milly":
         profile["initial_joint_positions"]["gripper"] = -2.2
-    for motor in motors:
-        dynamics.setdefault(motor, {"damping": 0.0})["armature"] = 0.02
     path = directory / f"{robot}-{mode}.xml"
     with tempfile.TemporaryDirectory() as temp:
         cfg = Path(temp) / "profile.yaml"

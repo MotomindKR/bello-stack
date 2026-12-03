@@ -155,17 +155,6 @@ fn milly_reduced_grippers_close_at_nonzero_home_and_sweep_without_rod_joints() {
             config
                 .initial_joint_positions
                 .insert(linkage.driver.clone(), -1.4);
-            let drive = config
-                .physics
-                .joint_dynamics
-                .entry(linkage.driver.clone())
-                .or_insert(crate::model_physics::JointDynamics {
-                    damping: 0.002,
-                    armature: 0.02,
-                    limit_margin: 0.02,
-                    limit_time_constant: Some(0.004),
-                });
-            drive.armature = 0.02;
         }
         let path = directory.path().join("gripper.xml");
         let reduced = build(&config, Some(&path)).unwrap();
@@ -179,6 +168,12 @@ fn milly_reduced_grippers_close_at_nonzero_home_and_sweep_without_rod_joints() {
         let mass = |sim: &Simulation| sim.data.model().body_mass().iter().sum::<f64>();
         assert!((mass(&full.simulation) - mass(&simulation)).abs() < 1e-12);
         for linkage in description.slider_cranks() {
+            let compiled = simulation.data.model();
+            let joint = simulation.id(MjtObj::mjOBJ_JOINT, &linkage.driver).unwrap() as usize;
+            assert_eq!(
+                compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
+                0.02
+            );
             let drive = reduced.coordinates[&linkage.driver].actuator;
             assert!((simulation.actuator_state(drive).unwrap().0 + 1.4).abs() < 1e-12);
             for step in 0..=100 {

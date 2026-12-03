@@ -56,11 +56,10 @@ on the crank at the assembled neutral pose. This preserves robot mass and
 neutral center of mass. Rigid attachment changes the effective inertia during
 motion, so use explicit rods as the dynamics reference.
 
-The [Mini ankle comparison profile](config/bello_mini_ankles_comparison.yaml)
-runs the fixed-shin fixture at the configured Mini ankle home. It sets
-`physics.joint_dynamics` armature to a provisional 0.02 kg·m² per drive in
-shaft-output coordinates. Set armatures by drive name in other comparison
-profiles.
+Dual-crank motor shafts and slider-crank gripper drives default to a provisional
+armature of 0.02 kg·m² at the output shaft. Override a drive by name in
+`physics.joint_dynamics`. The [Mini ankle comparison profile](config/bello_mini_ankles_comparison.yaml)
+runs the fixed-shin fixture at the configured Mini ankle home.
 
 ```sh
 cargo run -p bello-sim -- check --config components/bello-sim/config/bello_mini_ankles_comparison.yaml

@@ -22,7 +22,7 @@ physics:
     joint_4: {damping: 0.05, armature: 0.001, limit_margin: 0.02, limit_time_constant: 0.004}
     joint_5: {damping: 0.05, armature: 0.001, limit_margin: 0.02, limit_time_constant: 0.004}
     joint_6: {damping: 0.05, armature: 0.001, limit_margin: 0.02, limit_time_constant: 0.004}
-    gripper: {damping: 0.002, armature: 0.000001, limit_margin: 0.02, limit_time_constant: 0.004}
+    gripper: {damping: 0.002, armature: 0.02, limit_margin: 0.02, limit_time_constant: 0.004}
     gripper_rod_1_joint: {damping: 0.002, armature: 0.000001}
     gripper_rod_2_joint: {damping: 0.002, armature: 0.000001}
     finger_1_joint: {damping: 0.002, armature: 0.000001}

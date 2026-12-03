@@ -388,6 +388,20 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         config.physics.linkages.dual_cranks,
         &mut initial_positions,
     )?;
+    let crank_drives = description
+        .dual_cranks()
+        .iter()
+        .flat_map(|linkage| linkage.rods.iter().map(|rod| &rod.coordinate));
+    for drive in crank_drives.chain(
+        description
+            .slider_cranks()
+            .iter()
+            .map(|linkage| &linkage.driver),
+    ) {
+        spec.joint_mut(drive)
+            .with_context(|| format!("missing crank drive {drive}"))?
+            .with_armature(0.02);
+    }
     let extra_mass = apply_physics(&mut spec, &config.physics)?;
     closures.extend(add_grippers(
         &mut spec,

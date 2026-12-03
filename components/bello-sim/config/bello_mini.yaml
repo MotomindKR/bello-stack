@@ -33,10 +33,3 @@ initial_joint_positions:
   left_wrist_roll_joint: 0.0
 neighbor_exclusion_depth: 2
 payloads: []
-physics:
-  # RS02 nominal low-speed output inertia. See the Mini description for the source.
-  joint_dynamics:
-    left_ankle_motor_1: {damping: 0.0, armature: 0.0042}
-    left_ankle_motor_2: {damping: 0.0, armature: 0.0042}
-    right_ankle_motor_1: {damping: 0.0, armature: 0.0042}
-    right_ankle_motor_2: {damping: 0.0, armature: 0.0042}
