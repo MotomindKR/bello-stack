@@ -566,8 +566,12 @@ fn parse_inertia(rod: Node<'_, '_>, name: &str) -> anyhow::Result<DualCrankInert
         bail!("{name} needs six tensor entries");
     };
     let tensor = Matrix3::new(*xx, *xy, *xz, *xy, *yy, *yz, *xz, *yz, *zz);
-    if !tensor.iter().all(|x| x.is_finite()) || tensor.cholesky().is_none() {
-        bail!("{name} tensor must be finite and positive definite");
+    if !tensor.iter().all(|x| x.is_finite()) {
+        bail!("{name} tensor must be finite");
+    }
+    let moments = tensor.symmetric_eigen().eigenvalues;
+    if moments.min() <= 0. || 2. * moments.max() > moments.sum() {
+        bail!("{name} needs positive principal moments satisfying the triangle inequality");
     }
     Ok(DualCrankInertia {
         mass: positive_attribute(node, "mass")?,
