@@ -285,6 +285,7 @@ fn xml_rejects_invalid_geometry_and_accepts_signed_encoder_offsets() {
             "tensor=\"0.00034759747622491",
             "tensor=\"-0.00034759747622491",
         ),
+        ("tensor=\"0.00034759747622491", "tensor=\"0.0007"),
     ] {
         assert!(parse(&URDF.replacen(from, to, 1)).is_err(), "{to}");
     }
