@@ -279,6 +279,7 @@ def grasp(path):
         or np.max(abs(held[:, 1] - 0.030)) > 0.001
         or a[-1, 1] < 0.095
         or a[-1, 2:4].max() > 1e-4
+        or a[-1, 4] < 2 * model.geom("block").size.max()
     ):
         raise RuntimeError(
             f"Failed moving-wrist grasp: held min {held.min(0)}, max {held.max(0)}, release {a[-1]}"
@@ -288,6 +289,7 @@ def grasp(path):
         "max_slip_mm": float(1e3 * held[:, 4].max()),
         "min_force_per_jaw_n": held[:, 2:4].min(0).tolist(),
         "wrist_travel_rad": float(np.ptp(held[:, 5])),
+        "released_displacement_mm": float(1e3 * a[-1, 4]),
     }
 
 
