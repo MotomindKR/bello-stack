@@ -6,7 +6,7 @@ import warnings
 
 from . import hardware_pb2 as bello_dot_hardware_dot_v1_dot_hardware__pb2
 
-GRPC_GENERATED_VERSION = '1.84.1'
+GRPC_GENERATED_VERSION = '1.85.1'
 GRPC_VERSION = grpc.__version__
 _version_not_supported = False
 
