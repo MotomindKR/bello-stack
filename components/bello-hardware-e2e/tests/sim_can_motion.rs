@@ -6,7 +6,9 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorCommand};
 use support::pair::spawn_pair;
-use support::scenario::{acquire, enable, inventory, recover, start_control, wait_for_frame};
+use support::scenario::{
+    acquire, enable, inventory, poll_until, recover, start_control, wait_for_frame,
+};
 use support::sim;
 use tokio::time::{sleep, timeout};
 
@@ -71,10 +73,25 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
     })
     .await
     .context("waiting for fresh feedback from the restarted emulator")?;
+    // Feedback can resume before the daemon has rediscovered both firmware versions.
+    let hardware = poll_until(deadline, async || {
+        let hardware = inventory(&client).await?;
+        let identified = hardware.motors.len() == 2
+            && hardware.motors.iter().all(|m| m.firmware_version.is_some());
+        Ok(identified.then_some(hardware))
+    })
+    .await
+    .context("waiting for motor identification after emulator restart")?;
+    assert_eq!(hardware.groups[0].state, GroupState::Fault as i32);
     assert_eq!(
-        inventory(&client).await?.groups[0].state,
-        GroupState::Fault as i32
+        recover(&client, &lease).await?,
+        GroupState::Idle,
+        "group after recovery: {:?}",
+        client
+            .get_state_frame(GetStateFrameRequest::default())
+            .await?
+            .into_inner()
+            .groups
     );
-    assert_eq!(recover(&client, &lease).await?, GroupState::Idle);
     Ok(())
 }
