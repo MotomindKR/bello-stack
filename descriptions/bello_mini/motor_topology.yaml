@@ -4,8 +4,6 @@ deployment_status: calibration_required
 deployment_blockers:
 - RobStride command directions require raw encoder/low-current bench validation
 - encoder zero positions are uncalibrated
-- verify the CAD-neutral ankle pose and the inferred right crank and rod placements
-  against independent pitch/roll measurements
 - physical joint stops and encoder-zero correspondence require validation
 can_topology:
   logical_buses:
