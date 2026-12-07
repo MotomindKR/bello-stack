@@ -41,7 +41,7 @@ gsusbio = { version = "0.1.0", default-features = false, features = ["tokio"] }
 nix = "0.32"
 parking_lot = "0.13"
 prost = "0.14"
-nalgebra = "0.34"
+nalgebra = "0.35"
 rcgen = "0.14"
 ring = "0.17"
 robstride-emulator = { path = "components/motor-emulator" }
