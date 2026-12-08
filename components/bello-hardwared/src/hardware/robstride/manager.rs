@@ -8,9 +8,7 @@ use anyhow::{Result, anyhow};
 use robstride_protocol::{feedback_motor_id, frame_target, parse_feedback};
 use tracing::error;
 
-use super::controller::{
-    ControlBatcher, FeedbackHistory, FeedbackProcessingConfig, MotorController, TimedFeedback,
-};
+use super::controller::{ControlBatcher, FeedbackProcessingConfig, MotorController, TimedFeedback};
 use crate::config::ResolvedTopology;
 use crate::domain::{DeviceState, DeviceStatus, MotorAddress, MotorName};
 use crate::hardware::can::{BusManager, ReceivedFrame};
@@ -31,7 +29,10 @@ impl MotorManager {
     ) -> Result<Self> {
         let mut controllers = HashMap::new();
         let mut addresses = HashMap::new();
-        let groups: HashMap<_, _> = topology.groups().collect();
+        let feedback_timeouts: HashMap<_, _> = topology
+            .groups()
+            .map(|(name, group)| (name.clone(), group.feedback_timeout))
+            .collect();
         let control_batchers: HashMap<_, _> = topology
             .groups()
             .map(|(name, group)| {
@@ -46,7 +47,6 @@ impl MotorManager {
             })
             .collect();
         for (name, motor) in topology.motors() {
-            let group = groups[&motor.group];
             let bus = buses.handle(&motor.spec.address.bus)?;
             let lifecycle = DeviceLifecycle::new(
                 format!("motor/{name}"),
@@ -64,13 +64,10 @@ impl MotorManager {
                     .expect("resolved motor group has a control batcher")
                     .clone(),
                 FeedbackProcessingConfig {
-                    timeout: group.feedback_timeout,
+                    timeout: *feedback_timeouts
+                        .get(&motor.group)
+                        .expect("resolved motor group has a feedback timeout"),
                     velocity_filter: topology.motor_velocity_filter(),
-                    history_window: if group.mechanical.is_dual_crank_motor(name) {
-                        group.dual_crank_feedback_history()
-                    } else {
-                        Duration::ZERO
-                    },
                 },
                 lifecycle,
                 telemetry.clone(),
@@ -84,9 +81,9 @@ impl MotorManager {
         let frames = buses.frames();
         let worker_controllers = addresses;
         let health_period = health_scan_period(
-            groups
+            feedback_timeouts
                 .values()
-                .map(|group| group.feedback_timeout)
+                .copied()
                 .min()
                 .expect("resolved topology has at least one motor group"),
         );
@@ -142,12 +139,6 @@ impl MotorManager {
         self.controllers
             .get(name)
             .and_then(MotorController::feedback)
-    }
-
-    pub(crate) fn feedback_history(&self, name: &MotorName) -> Option<FeedbackHistory> {
-        self.controllers
-            .get(name)
-            .map(MotorController::feedback_history)
     }
 }
 

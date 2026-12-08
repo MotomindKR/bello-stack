@@ -20,8 +20,7 @@ const SINGULAR_TOLERANCE: f64 = 1e-9;
 const LIMIT_TOLERANCE: f64 = 1e-8;
 const SOLVE_ITERATIONS: usize = 24;
 const LINE_SEARCH_ITERATIONS: usize = 8;
-// Allow quantized measurements near a URDF limit. Command callers use contains_pose.
-const FEEDBACK_MARGIN: f64 = 0.005;
+const FEEDBACK_OVERTRAVEL: f64 = 0.5_f64.to_radians();
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DualCrankPose {
@@ -282,8 +281,8 @@ impl DualCrank {
             return Err(DualCrankError::Unreachable);
         }
         let cranks = std::array::from_fn(|i| self.rods[i].crank_at(motors[i]));
-        let lower = self.lower.add_scalar(-FEEDBACK_MARGIN);
-        let upper = self.upper.add_scalar(FEEDBACK_MARGIN);
+        let lower = self.lower.add_scalar(-FEEDBACK_OVERTRAVEL);
+        let upper = self.upper.add_scalar(FEEDBACK_OVERTRAVEL);
         let clamp = |pose: Vector2<f64>| pose.sup(&lower).inf(&upper);
         let mut solution: Option<DualCrankSolution> = None;
         let mut singular = false;
@@ -295,7 +294,7 @@ impl DualCrank {
                 .filter(|pose| *pose != center)
         });
         let seeds = previous
-            .filter(|pose| self.within_limits(pose.vector(), FEEDBACK_MARGIN))
+            .filter(|pose| self.within_limits(pose.vector(), FEEDBACK_OVERTRAVEL))
             .map(DualCrankPose::vector)
             .into_iter()
             .chain([Vector2::zeros()])
