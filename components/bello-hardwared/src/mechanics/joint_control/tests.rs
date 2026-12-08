@@ -4,6 +4,7 @@ use bello_robot_description::RobotDescription;
 
 use super::*;
 use crate::config::MotorConfig;
+use crate::domain::SafetyViolation;
 use crate::hardware::robstride::{Feedback, MotorSpec};
 
 const TRANSMISSIONS: &str = include_str!("../../../tests/fixtures/transmissions.urdf");
@@ -88,6 +89,29 @@ fn near(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 1e-7, "{actual} != {expected}");
 }
 
+fn assert_within_coordinate_limits(
+    description: &RobotDescription,
+    coordinates: &[&str],
+    commands: &HashMap<MotorName, ImpedanceCommand>,
+) {
+    for coordinate in coordinates {
+        let command = commands[&motor_name(coordinate)];
+        let (lower, upper) = description.coordinate_position_limits(coordinate).unwrap();
+        let speed = description.coordinate_velocity_limit(coordinate).unwrap();
+        let effort = description.coordinate_effort_limit(coordinate).unwrap();
+        for (value, lower, upper) in [
+            (command.position, lower, upper),
+            (command.velocity, -speed, speed),
+            (command.torque, -effort, effort),
+        ] {
+            assert!(
+                (lower..=upper).contains(&value),
+                "{coordinate}: {value} outside [{lower}, {upper}]"
+            );
+        }
+    }
+}
+
 #[test]
 fn capability_lists_joints_in_stable_order_only_for_the_whole_group() {
     let description = robot(TRANSMISSIONS);
@@ -135,32 +159,54 @@ fn direct_reference_preserves_requested_position_velocity_torque_and_motor_gains
 fn parallel_references_apply_signed_reductions_offsets_and_equal_torque_shares() {
     let description = robot(
         &TRANSMISSIONS
-            .replacen(
-                "<joint name=\"shared_joint\"/>",
-                "<joint name=\"shared_joint\"><offset>0.1</offset></joint>",
-                1,
-            )
-            .replace(
-                "<joint name=\"shared_joint\"/>",
-                "<joint name=\"shared_joint\"><offset>-0.15</offset></joint>",
-            ),
+            .replace("upper=\"1\" effort=\"12\" velocity=\"3\"", "upper=\"0.1\" effort=\"0.13\" velocity=\"0.1\"")
+            .replacen("<joint name=\"shared_joint\"/>", "<joint name=\"shared_joint\"><offset>0.19</offset></joint>", 1)
+            .replace("<joint name=\"shared_joint\"/>", "<joint name=\"shared_joint\"><offset>-0.15</offset></joint>")
+            .replace("<mechanicalReduction>-1</mechanicalReduction>", "<mechanicalReduction>-0.1</mechanicalReduction>")
+            .replace("</robot>", "<transmission name=\"drive_c\"><type>transmission_interface/SimpleTransmission</type><joint name=\"shared_joint\"/><actuator name=\"parallel_c\"/></transmission></robot>"),
     );
-    let envelope = envelope(&description, &["parallel_a", "parallel_b"]);
-    let first = motor_name("parallel_a");
-    let second = motor_name("parallel_b");
-    let gains = gains([second.clone(), first.clone()]);
-    let mut samples = HashMap::from([
-        (first.clone(), feedback(-0.1, -0.4)),
-        (second.clone(), feedback(0.84, 1.8)),
-    ]);
-    let targets = HashMap::from([target("shared_joint", 0.6, 0.2, 4.0)]);
-    let commands = envelope
-        .joint_motor_commands(&targets, &gains)
-        .unwrap()
-        .commands;
-    assert_command(commands[&first], [-0.5, -0.2, -2.0], &gains[&first]);
-    assert_command(commands[&second], [1.5, 0.4, 1.0], &gains[&second]);
+    let coordinates = ["parallel_a", "parallel_b", "parallel_c"];
+    let envelope = envelope(&description, &coordinates);
+    let [first, second, third] = coordinates.map(motor_name);
+    let gains = gains([second.clone(), first.clone(), third.clone()]);
+    let map = |position, velocity| {
+        let targets = HashMap::from([target("shared_joint", position, velocity, 0.13)]);
+        envelope
+            .joint_motor_commands(&targets, &gains)
+            .unwrap()
+            .commands
+    };
+    let commands = map(0.1, 0.1);
+    assert_command(
+        commands[&first],
+        [0.009, -0.01, -0.43333333333333335],
+        &gains[&first],
+    );
+    assert_command(
+        commands[&second],
+        [0.5, 0.2, 0.021666666666666667],
+        &gains[&second],
+    );
+    assert_command(
+        commands[&third],
+        [0.1, 0.1, 0.043333333333333335],
+        &gains[&third],
+    );
+    assert_within_coordinate_limits(&description, &coordinates, &commands);
+    envelope.validate_targets(&commands).unwrap();
+    assert_eq!(
+        envelope
+            .validate_targets(&map(0.1, 0.1 + 1e-9))
+            .unwrap_err()
+            .violation,
+        SafetyViolation::VelocityLimit
+    );
 
+    let mut samples = HashMap::from([
+        (first, feedback(0.014, 0.0)),
+        (second.clone(), feedback(0.4, 0.0)),
+        (third, feedback(0.05, 0.0)),
+    ]);
     envelope.validate_feedback_positions(&samples).unwrap();
     samples.get_mut(&second).unwrap().position += 0.4;
     assert!(envelope.validate_feedback_positions(&samples).is_err());
@@ -170,37 +216,75 @@ fn parallel_references_apply_signed_reductions_offsets_and_equal_torque_shares()
 fn differential_references_apply_signed_reductions_offsets_and_torque_mapping() {
     let description = robot(
         &TRANSMISSIONS
-            .replace("<joint name=\"roll_joint\"/>", "<joint name=\"roll_joint\"><mechanicalReduction>0.5</mechanicalReduction><offset>0.1</offset></joint>")
-            .replace("<joint name=\"pitch_joint\"/>", "<joint name=\"pitch_joint\"><mechanicalReduction>-3</mechanicalReduction><offset>-0.25</offset></joint>")
-            .replace("<actuator name=\"diff_a\"/>", "<actuator name=\"diff_a\"><mechanicalReduction>-2</mechanicalReduction></actuator>")
-            .replace("<actuator name=\"diff_b\"/>", "<actuator name=\"diff_b\"><mechanicalReduction>4</mechanicalReduction></actuator>"),
+            .replace("upper=\"0.25\" effort=\"8\" velocity=\"2\"", "upper=\"0.13\" effort=\"0.1\" velocity=\"0.1\"")
+            .replace("upper=\"0.5\" effort=\"8\" velocity=\"6\"", "upper=\"0.17\" effort=\"0.19\" velocity=\"0.1\"")
+            .replace("<joint name=\"roll_joint\"/>", "<joint name=\"roll_joint\"><mechanicalReduction>0.1</mechanicalReduction><offset>0.1</offset></joint>")
+            .replace("<joint name=\"pitch_joint\"/>", "<joint name=\"pitch_joint\"><mechanicalReduction>0.13</mechanicalReduction><offset>0.13</offset></joint>")
+            .replace("<actuator name=\"diff_a\"/>", "<actuator name=\"diff_a\"><mechanicalReduction>1.1</mechanicalReduction></actuator>")
+            .replace("<actuator name=\"diff_b\"/>", "<actuator name=\"diff_b\"><mechanicalReduction>-2</mechanicalReduction></actuator>"),
     );
-    let envelope = envelope(&description, &["diff_a", "diff_b"]);
-    let first = motor_name("diff_a");
-    let second = motor_name("diff_b");
+    let coordinates = ["diff_a", "diff_b"];
+    let envelope = envelope(&description, &coordinates);
+    let [first, second] = coordinates.map(motor_name);
     let gains = gains([second.clone(), first.clone()]);
-    let mut samples = HashMap::from([
-        (first.clone(), feedback(0.8, -2.9)),
-        (second.clone(), feedback(2.0, -3.8)),
-    ]);
     let targets = HashMap::from([
-        target("roll_joint", 0.18, 0.12, 2.0),
-        target("pitch_joint", 0.25, 0.2, -1.0),
+        target("roll_joint", 0.13, 0.1, 0.1),
+        target("pitch_joint", 0.17, 0.1, 0.19),
     ]);
     let commands = envelope
         .joint_motor_commands(&targets, &gains)
         .unwrap()
         .commands;
-    assert_command(commands[&first], [2.92, 1.08, -13.0 / 12.0], &gains[&first]);
+    assert_command(
+        commands[&first],
+        [0.00902, 0.0253, 1.1188811188811188],
+        &gains[&first],
+    );
     assert_command(
         commands[&second],
-        [6.16, 2.64, 11.0 / 24.0],
+        [0.0044, 0.006, 0.11538461538461536],
         &gains[&second],
     );
+    assert_within_coordinate_limits(&description, &coordinates, &commands);
+    envelope.validate_targets(&commands).unwrap();
 
+    let mut samples = HashMap::from([
+        (first, Feedback::default()),
+        (second.clone(), Feedback::default()),
+    ]);
     envelope.validate_feedback_positions(&samples).unwrap();
     samples.get_mut(&second).unwrap().position += 2.0;
     assert!(envelope.validate_feedback_positions(&samples).is_err());
+}
+
+#[test]
+fn bello_differential_accepts_inclusive_joint_limit_after_round_trip() {
+    let description = RobotDescription::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../descriptions/bello/urdf/bello.urdf"),
+    )
+    .unwrap();
+    let coordinates = ["left_ankle_motor_1", "left_ankle_motor_2"];
+    let envelope = envelope(&description, &coordinates);
+    let gains = gains(coordinates.map(motor_name));
+    let map = |roll| {
+        let targets = HashMap::from([
+            target("left_ankle_roll_joint", roll, 0.0, 0.0),
+            target("left_ankle_pitch_joint", 0.41, 0.0, 0.0),
+        ]);
+        envelope
+            .joint_motor_commands(&targets, &gains)
+            .unwrap()
+            .commands
+    };
+
+    envelope.validate_targets(&map(0.1745)).unwrap();
+    assert_eq!(
+        envelope
+            .validate_targets(&map(0.1745 + 1e-9))
+            .unwrap_err()
+            .violation,
+        SafetyViolation::PositionLimit
+    );
 }
 
 #[test]

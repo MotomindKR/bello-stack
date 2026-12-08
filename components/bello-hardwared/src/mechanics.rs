@@ -569,7 +569,7 @@ fn validate_joint_target(
     position: f64,
     velocity: f64,
 ) -> Result<(), (SafetyViolation, String)> {
-    if !(joint.lower..=joint.upper).contains(&position) {
+    if !contains_with_roundoff(position, joint.lower, joint.upper) {
         return Err((
             SafetyViolation::PositionLimit,
             format!(
@@ -578,7 +578,7 @@ fn validate_joint_target(
             ),
         ));
     }
-    if !(-joint.velocity..=joint.velocity).contains(&velocity) {
+    if !contains_with_roundoff(velocity, -joint.velocity, joint.velocity) {
         return Err((
             SafetyViolation::VelocityLimit,
             format!(
@@ -588,6 +588,13 @@ fn validate_joint_target(
         ));
     }
     Ok(())
+}
+
+fn contains_with_roundoff(value: f64, lower: f64, upper: f64) -> bool {
+    // Resolving coupled shaft targets requires multiple floating-point operations.
+    // Allow their roundoff at the joint limits while keeping scalar shaft bounds exact.
+    let margin = |bound: f64| 8.0 * f64::EPSILON * bound.abs().max(1.0);
+    value.is_finite() && (lower - margin(lower)..=upper + margin(upper)).contains(&value)
 }
 
 #[cfg(test)]

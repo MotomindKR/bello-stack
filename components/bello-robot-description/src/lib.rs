@@ -109,23 +109,24 @@ impl DifferentialTransmission {
     }
 
     pub fn motor_states(&self, [first, second]: [JointState; 2]) -> [CoordinateState; 2] {
-        let map = |first: f64, second: f64| {
-            let first = first * self.joint_reduction[0];
-            let second = second * self.joint_reduction[1];
-            [
-                self.coordinate_reduction[0] * (first + second),
-                self.coordinate_reduction[1] * (first - second),
-            ]
-        };
-        let positions = map(
+        let positions = self.motor_values([
             first.position - self.joint_offset[0],
             second.position - self.joint_offset[1],
-        );
-        let velocities = map(first.velocity, second.velocity);
+        ]);
+        let velocities = self.motor_values([first.velocity, second.velocity]);
         [0, 1].map(|index| CoordinateState {
             position: positions[index],
             velocity: velocities[index],
         })
+    }
+
+    fn motor_values(&self, [first, second]: [f64; 2]) -> [f64; 2] {
+        let first = first * self.joint_reduction[0];
+        let second = second * self.joint_reduction[1];
+        [
+            self.coordinate_reduction[0] * (first + second),
+            self.coordinate_reduction[1] * (first - second),
+        ]
     }
 
     pub fn resolve_torques(
@@ -531,27 +532,20 @@ impl RobotDescription {
             .coordinates
             .iter()
             .position(|name| name == coordinate)?;
-        let sign = if coordinate_index == 0 { 1.0 } else { -1.0 };
-        let reduction = transmission.coordinate_reduction[coordinate_index];
-        let coefficients = [
-            reduction * transmission.joint_reduction[0],
-            sign * reduction * transmission.joint_reduction[1],
-        ];
-        let offset = -coefficients[0] * transmission.joint_offset[0]
-            - coefficients[1] * transmission.joint_offset[1];
-        let mut minimum = offset;
-        let mut maximum = offset;
-        for (joint_name, coefficient) in transmission.joints.iter().zip(coefficients) {
-            let limits = self.joint(joint_name)?.limits.as_ref()?;
-            if coefficient >= 0.0 {
-                minimum += coefficient * limits.lower;
-                maximum += coefficient * limits.upper;
-            } else {
-                minimum += coefficient * limits.upper;
-                maximum += coefficient * limits.lower;
-            }
-        }
-        Some((minimum, maximum))
+        let first = self.joint(&transmission.joints[0])?.limits.as_ref()?;
+        let second = self.joint(&transmission.joints[1])?.limits.as_ref()?;
+        let [first_offset, second_offset] = transmission.joint_offset;
+        // Project each corner with the same arithmetic as a joint command.
+        let positions = [first.lower, first.upper].into_iter().flat_map(|first| {
+            [second.lower, second.upper].map(|second| {
+                transmission.motor_values([first - first_offset, second - second_offset])
+                    [coordinate_index]
+            })
+        });
+        Some(positions.fold(
+            (f64::INFINITY, f64::NEG_INFINITY),
+            |(lower, upper), position| (lower.min(position), upper.max(position)),
+        ))
     }
 
     pub fn coordinate_velocity_limit(&self, coordinate: &str) -> Option<f64> {
@@ -569,19 +563,19 @@ impl RobotDescription {
             .coordinates
             .iter()
             .position(|name| name == coordinate)?;
-        let reduction = transmission.coordinate_reduction[coordinate_index].abs();
-        transmission
-            .joints
-            .iter()
-            .zip(transmission.joint_reduction)
-            .try_fold(0.0, |limit, (joint_name, joint_reduction)| {
-                Some(
-                    limit
-                        + reduction
-                            * joint_reduction.abs()
-                            * self.joint(joint_name)?.limits.as_ref()?.velocity,
-                )
-            })
+        let first = self
+            .joint(&transmission.joints[0])?
+            .limits
+            .as_ref()?
+            .velocity;
+        let second = self
+            .joint(&transmission.joints[1])?
+            .limits
+            .as_ref()?
+            .velocity;
+        let [same, opposite] = [second, -second]
+            .map(|second| transmission.motor_values([first, second])[coordinate_index].abs());
+        Some(same.max(opposite))
     }
 
     pub fn coordinate_effort_limit(&self, coordinate: &str) -> Option<f64> {
@@ -595,7 +589,7 @@ impl RobotDescription {
                 .filter(|other| other.joint == t.joint)
                 .count();
             return Some(
-                self.joint(&t.joint)?.limits.as_ref()?.effort / (count as f64 * t.reduction.abs()),
+                (self.joint(&t.joint)?.limits.as_ref()?.effort / count as f64) / t.reduction.abs(),
             );
         }
         if let Some(joint) = self.direct_coordinate_joint(coordinate) {
@@ -606,18 +600,11 @@ impl RobotDescription {
             .coordinates
             .iter()
             .position(|name| name == coordinate)?;
-        let coordinate_reduction = transmission.coordinate_reduction[coordinate_index].abs();
-        transmission
-            .joints
-            .iter()
-            .zip(transmission.joint_reduction)
-            .try_fold(0.0, |limit, (joint_name, joint_reduction)| {
-                Some(
-                    limit
-                        + self.joint(joint_name)?.limits.as_ref()?.effort
-                            / (2.0 * joint_reduction.abs() * coordinate_reduction),
-                )
-            })
+        let first = self.joint(&transmission.joints[0])?.limits.as_ref()?.effort;
+        let second = self.joint(&transmission.joints[1])?.limits.as_ref()?.effort;
+        let [same, opposite] = [second, -second]
+            .map(|second| transmission.motor_torques([first, second])[coordinate_index].abs());
+        Some(same.max(opposite))
     }
 
     pub fn kinematic_model(
