@@ -114,7 +114,6 @@ fn command_check(value: CommandPolicyCheck) -> i32 {
 
 fn command_behavior(value: CommandBehavior) -> i32 {
     (match value {
-        CommandBehavior::Clamp => proto::CommandBehavior::Clamp,
         CommandBehavior::Reject => proto::CommandBehavior::Reject,
         CommandBehavior::Fault => proto::CommandBehavior::Fault,
     }) as i32
@@ -222,8 +221,8 @@ pub fn telemetry_event(
                 check: command_check(value.check),
                 behavior: command_behavior(value.behavior),
                 detail: value.detail,
-                command_modified: value.command_modified,
-                command_rejected: value.command_rejected,
+                command_modified: false,
+                command_rejected: true,
                 fault_response: fault_response(value.response),
             })
         }

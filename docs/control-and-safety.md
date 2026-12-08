@@ -196,8 +196,8 @@ Command admission on the group thread verifies, in order:
 5. the batch names every group motor exactly once and no other motor;
 6. every motor command passes numeric, effective-limit, and position-step
    policy;
-7. direct and coupled targets resolve inside the canonical URDF joint
-   position/velocity envelope.
+7. linear differential targets satisfy the coupled joint limits and motors
+   driving the same joint through parallel transmissions agree.
 
 Validation is staged before mutating per-motor command state, so a partially
 valid batch never replaces part of the current command. Sequence tracking is
@@ -254,18 +254,11 @@ Runtime command validation remains in the group and motor-policy boundary
 because it depends on current ownership, state, command age, and feedback. See
 [`control/command_policy.rs`](../components/bello-hardwared/src/control/command_policy.rs).
 
-Direct URDF limits narrow the scalar motor ranges. The Mini lower-body group sets
-`dual_crank_clamp_domain` to the pitch and roll ranges in radians over which
-its shaft commands can be decoded. Hardwared reconstructs each ankle target on
-the CAD assembly branch and clamps pitch and roll to the physical URDF stops
-(±40° pitch, ±15° roll). At a stop it zeroes the outward joint velocity and
-preserves inward and tangential velocity. It maps the result back to both
-shafts, checks the final shaft limits and position step, and reports a clamp
-event for an adjusted target. The next step starts from the accepted target.
-An ambiguous, singular or unreachable shaft pair rejects the batch or faults
-the group according to motor policy. Groups without a clamp domain retain
-reject/fault behavior for coupled position violations. Linear differentials
-use their declared reduction matrix.
+The Bello Mini ankle drives receive motor-space PD references. A command may
+place the equilibrium beyond the modeled stops of ±40° pitch and ±15° roll.
+Each reference must satisfy its motor's command limits and maximum position
+step. At a stop, a position error can sustain torque even with zero feedforward
+torque. The daemon's torque check applies to the feedforward field.
 
 Motor feedback position checks allow the configured
 feedback-position tolerance at a limit; it defaults to two protocol

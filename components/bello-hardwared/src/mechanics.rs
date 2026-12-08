@@ -2,11 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use anyhow::{Context, Result, bail};
 use bello_robot_description::{
-    CoordinateState, DifferentialTransmission, DualCrank, DualCrankPose, DualCrankSolution,
-    JointKind, JointLimits, RobotDescription, SimpleTransmission,
+    CoordinateState, DifferentialTransmission, DualCrank, DualCrankSolution, JointKind,
+    JointLimits, RobotDescription, SimpleTransmission,
 };
 
-use crate::config::DualCrankCommandDomain;
 use crate::domain::{ImpedanceCommand, MotorName, SafetyViolation};
 use crate::hardware::robstride::{Feedback, MotorSpec};
 
@@ -59,21 +58,6 @@ struct DualCrankEnvelope {
     motor_position_tolerance: [f64; 2],
 }
 
-impl DualCrankEnvelope {
-    fn violation(
-        &self,
-        violation: SafetyViolation,
-        detail: impl std::fmt::Display,
-    ) -> MechanicalViolation {
-        MechanicalViolation {
-            motor: self.motors[0].clone(),
-            affected_motors: self.motors.to_vec(),
-            violation,
-            detail: format!("dual-crank {:?}: {detail}", self.linkage.name),
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 struct ParallelEnvelope {
     mappings: Vec<SimpleTransmission>,
@@ -120,7 +104,6 @@ impl DualCrankFeedbackState {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MechanicalEnvelope {
-    dual_crank_clamp_domain: Option<DualCrankCommandDomain>,
     differentials: Vec<DifferentialEnvelope>,
     dual_cranks: Vec<DualCrankEnvelope>,
     parallel: Vec<ParallelEnvelope>,
@@ -133,7 +116,6 @@ impl MechanicalEnvelope {
         group_motors: &[MotorName],
         motors: &HashMap<MotorName, MotorSpec>,
         parallel_feedback_position_tolerance: f64,
-        dual_crank_clamp_domain: Option<DualCrankCommandDomain>,
     ) -> Result<Self> {
         let group_set = group_motors.iter().cloned().collect::<HashSet<_>>();
         let coordinate_motors = motors
@@ -258,27 +240,7 @@ impl MechanicalEnvelope {
                 });
             }
         }
-        if let Some(domain) = dual_crank_clamp_domain {
-            if dual_cranks.is_empty() {
-                bail!("dual_crank_clamp_domain requires a dual-crank linkage in the group");
-            }
-            for crank in &dual_cranks {
-                for (joint, [lo, hi]) in crank.joints.iter().zip([domain.pitch, domain.roll]) {
-                    if !(lo >= -std::f64::consts::PI
-                        && lo <= joint.lower
-                        && hi >= joint.upper
-                        && hi <= std::f64::consts::PI)
-                    {
-                        bail!(
-                            "dual_crank_clamp_domain must contain the stops for {} within one turn",
-                            joint.name
-                        );
-                    }
-                }
-            }
-        }
         Ok(Self {
-            dual_crank_clamp_domain,
             differentials,
             dual_cranks,
             parallel,
@@ -289,11 +251,10 @@ impl MechanicalEnvelope {
         })
     }
 
-    /// Input is a complete, named group batch. Return only changed shaft targets.
-    pub(crate) fn resolve_targets(
+    pub(crate) fn validate_targets(
         &self,
         commands: &HashMap<MotorName, ImpedanceCommand>,
-    ) -> Result<Vec<(MotorName, ImpedanceCommand)>, MechanicalViolation> {
+    ) -> Result<(), MechanicalViolation> {
         for parallel in &self.parallel {
             let states: Vec<_> = parallel
                 .mappings
@@ -344,64 +305,7 @@ impl MechanicalEnvelope {
                 )?;
             }
         }
-        let mut changes = Vec::new();
-        for envelope in &self.dual_cranks {
-            let pair = envelope.motors.each_ref().map(|motor| commands[motor]);
-            let positions = pair.map(|c| c.position);
-            let solved = if let Some(domain) = self.dual_crank_clamp_domain {
-                envelope
-                    .linkage
-                    .solve_target(positions, domain.pitch, domain.roll)
-            } else {
-                envelope.linkage.solve(positions, None)
-            }
-            .map_err(|e| envelope.violation(SafetyViolation::PositionLimit, e))?;
-            let pose = [solved.pose.pitch, solved.pose.roll];
-            let mut bounded = pose;
-            let mut velocity = solved.joint_velocity(pair.map(|command| command.velocity));
-            let mut changed = false;
-            for (i, joint) in envelope.joints.iter().enumerate() {
-                validate_joint_velocity(joint, velocity[i])
-                    .map_err(|(violation, detail)| envelope.violation(violation, detail))?;
-                if self.dual_crank_clamp_domain.is_some() {
-                    bounded[i] = pose[i].clamp(joint.lower, joint.upper);
-                    // Account for the forward solver's angular roundoff at a stop.
-                    let outward = (pose[i] <= joint.lower + 1e-8 && velocity[i] < 0.0)
-                        || (pose[i] >= joint.upper - 1e-8 && velocity[i] > 0.0);
-                    if outward {
-                        velocity[i] = 0.0;
-                    }
-                    changed |= (bounded[i] - pose[i]).abs() > 1e-8 || outward;
-                }
-            }
-            if self.dual_crank_clamp_domain.is_none()
-                && !envelope.linkage.contains_pose(solved.pose)
-            {
-                return Err(envelope
-                    .violation(SafetyViolation::PositionLimit, "target outside joint stops"));
-            }
-            if changed {
-                let bounded = envelope
-                    .linkage
-                    .motors(DualCrankPose {
-                        pitch: bounded[0],
-                        roll: bounded[1],
-                    })
-                    .map_err(|e| envelope.violation(SafetyViolation::PositionLimit, e))?;
-                let rates = bounded.motor_velocity(velocity);
-                for (i, motor) in envelope.motors.iter().enumerate() {
-                    changes.push((
-                        motor.clone(),
-                        ImpedanceCommand {
-                            position: bounded.motors[i],
-                            velocity: rates[i],
-                            ..pair[i]
-                        },
-                    ));
-                }
-            }
-        }
-        Ok(changes)
+        Ok(())
     }
 
     pub(crate) fn damping_commands(&self) -> HashMap<MotorName, ImpedanceCommand> {
@@ -623,13 +527,6 @@ fn validate_joint_target(
             ),
         ));
     }
-    validate_joint_velocity(joint, velocity)
-}
-
-fn validate_joint_velocity(
-    joint: &JointEnvelope,
-    velocity: f64,
-) -> Result<(), (SafetyViolation, String)> {
     if !(-joint.velocity..=joint.velocity).contains(&velocity) {
         return Err((
             SafetyViolation::VelocityLimit,

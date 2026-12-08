@@ -99,9 +99,6 @@ motors:
 
 motor_groups:
   - name: lower_body
-    dual_crank_clamp_domain:
-      pitch: [-0.7853981633974483, 0.7853981633974483]
-      roll: [-0.6108652381980153, 0.6108652381980153]
     motors: [waist_yaw_motor, waist_roll_motor, left_hip_pitch_motor, left_hip_roll_motor, left_hip_yaw_motor, left_knee_motor, left_ankle_motor_1, left_ankle_motor_2, right_hip_pitch_motor, right_hip_roll_motor, right_hip_yaw_motor, right_knee_motor, right_ankle_motor_1, right_ankle_motor_2]
     control_rate_hz: 300.0
     command_transmission: periodic

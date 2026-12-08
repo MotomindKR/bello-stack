@@ -23,8 +23,6 @@ pub(crate) struct CommandPolicyIssue {
     pub(crate) behavior: CommandBehavior,
     pub(crate) violation: SafetyViolation,
     pub(crate) detail: String,
-    pub(crate) command_modified: bool,
-    pub(crate) command_rejected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -75,8 +73,7 @@ pub(crate) fn check_command(
     command: ImpedanceCommand,
     position_reference: Option<PositionReference>,
     motor: &MotorSpec,
-) -> Vec<CommandPolicyIssue> {
-    let mut issues = Vec::new();
+) -> Option<CommandPolicyIssue> {
     for (label, value) in [
         ("position", command.position),
         ("velocity", command.velocity),
@@ -85,20 +82,14 @@ pub(crate) fn check_command(
         ("kd", command.kd),
     ] {
         if !value.is_finite() {
-            issues.push(CommandPolicyIssue {
+            return Some(CommandPolicyIssue {
                 check: CommandPolicyCheck::CommandLimit,
                 behavior: CommandBehavior::Fault,
                 violation: SafetyViolation::NonFinite { field: label },
                 detail: format!("{label} command is not finite"),
-                command_modified: false,
-                command_rejected: true,
             });
         }
     }
-    if !issues.is_empty() {
-        return issues;
-    }
-
     let limits = [
         (
             SafetyViolation::PositionLimit,
@@ -122,13 +113,11 @@ pub(crate) fn check_command(
     for (violation, value, minimum, maximum) in limits {
         if !(minimum..=maximum).contains(&value) {
             let behavior = motor.command_policy.limit;
-            issues.push(CommandPolicyIssue {
+            return Some(CommandPolicyIssue {
                 check: CommandPolicyCheck::CommandLimit,
                 behavior,
                 violation,
                 detail: format!("command value {value} outside [{minimum}, {maximum}]"),
-                command_modified: false,
-                command_rejected: true,
             });
         }
     }
@@ -138,7 +127,7 @@ pub(crate) fn check_command(
         let delta = command.position - reference_position;
         if delta.abs() > motor.command_policy.maximum_position_step {
             let behavior = motor.command_policy.position_step;
-            issues.push(CommandPolicyIssue {
+            return Some(CommandPolicyIssue {
                 check: CommandPolicyCheck::PositionStep,
                 behavior,
                 violation: SafetyViolation::PositionStep,
@@ -147,13 +136,11 @@ pub(crate) fn check_command(
                     reference.description(),
                     motor.command_policy.maximum_position_step
                 ),
-                command_modified: false,
-                command_rejected: true,
             });
         }
     }
 
-    issues
+    None
 }
 
 #[cfg(test)]
@@ -177,7 +164,7 @@ command_policy: { limit: reject }
     }
 
     #[test]
-    fn position_limit_rejects_without_modification() {
+    fn position_limit_rejects() {
         let motor = motor();
         let report = check_command(
             ImpedanceCommand {
@@ -186,13 +173,14 @@ command_policy: { limit: reject }
             },
             None,
             &motor,
-        );
-        assert!(!report[0].command_modified);
-        assert!(report[0].command_rejected);
+        )
+        .unwrap();
+        assert_eq!(report.violation, SafetyViolation::PositionLimit);
+        assert_eq!(report.behavior, CommandBehavior::Reject);
     }
 
     #[test]
-    fn feedforward_torque_rejects_without_modification() {
+    fn feedforward_torque_limit_rejects() {
         let motor = motor();
         let report = check_command(
             ImpedanceCommand {
@@ -201,10 +189,27 @@ command_policy: { limit: reject }
             },
             None,
             &motor,
-        );
-        assert_eq!(report[0].violation, SafetyViolation::TorqueLimit);
-        assert!(!report[0].command_modified);
-        assert!(report[0].command_rejected);
+        )
+        .unwrap();
+        assert_eq!(report.violation, SafetyViolation::TorqueLimit);
+        assert_eq!(report.behavior, CommandBehavior::Reject);
+    }
+
+    #[test]
+    fn non_finite_gains_fault_even_with_other_limit_violations() {
+        let motor = motor();
+        let report = check_command(
+            ImpedanceCommand {
+                position: motor.limits.position_max + 1.0,
+                kp: f64::NAN,
+                ..Default::default()
+            },
+            None,
+            &motor,
+        )
+        .unwrap();
+        assert_eq!(report.violation, SafetyViolation::NonFinite { field: "kp" });
+        assert_eq!(report.behavior, CommandBehavior::Fault);
     }
 
     #[test]
@@ -232,7 +237,7 @@ command_policy: { limit: reject }
             ..Default::default()
         };
         let report = check_command(command, None, &motor);
-        assert!(report.is_empty());
+        assert!(report.is_none());
     }
 
     #[test]
@@ -246,9 +251,10 @@ command_policy: { limit: reject }
             },
             Some(PositionReference::Measured(0.0)),
             &motor,
-        );
-        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
-        assert!(report[0].detail.contains("measured position"));
+        )
+        .unwrap();
+        assert_eq!(report.check, CommandPolicyCheck::PositionStep);
+        assert!(report.detail.contains("measured position"));
 
         let report = check_command(
             ImpedanceCommand {
@@ -257,9 +263,10 @@ command_policy: { limit: reject }
             },
             Some(PositionReference::PreviousTarget(0.25)),
             &motor,
-        );
-        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
-        assert!(report[0].detail.contains("previous accepted target"));
+        )
+        .unwrap();
+        assert_eq!(report.check, CommandPolicyCheck::PositionStep);
+        assert!(report.detail.contains("previous accepted target"));
     }
 
     #[test]
@@ -269,13 +276,12 @@ command_policy: { limit: reject }
         motor.command_policy.position_step = CommandBehavior::Reject;
         let command = ImpedanceCommand::default();
         let at_limit = check_command(command, Some(PositionReference::Measured(-0.75)), &motor);
-        assert!(at_limit.is_empty());
+        assert!(at_limit.is_none());
 
-        let report = check_command(command, Some(PositionReference::Measured(-0.76)), &motor);
-        assert_eq!(report.len(), 1);
-        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
-        assert_eq!(report[0].behavior, CommandBehavior::Reject);
-        assert!(report[0].command_rejected);
+        let report =
+            check_command(command, Some(PositionReference::Measured(-0.76)), &motor).unwrap();
+        assert_eq!(report.check, CommandPolicyCheck::PositionStep);
+        assert_eq!(report.behavior, CommandBehavior::Reject);
     }
 
     #[test]

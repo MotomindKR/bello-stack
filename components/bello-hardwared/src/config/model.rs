@@ -444,9 +444,6 @@ fn default_fault_damping_kd() -> f64 {
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommandBehavior {
-    /// Outcome of coupled projection; scalar policies accept only reject or fault.
-    #[serde(skip)]
-    Clamp,
     Reject,
     Fault,
 }
@@ -485,13 +482,6 @@ pub enum CommandTransmission {
     Periodic,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DualCrankCommandDomain {
-    pub pitch: [f64; 2],
-    pub roll: [f64; 2],
-}
-
 #[derive(Clone, Debug, Deserialize, Validate)]
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
@@ -503,8 +493,6 @@ pub struct GroupConfig {
     #[serde(default = "default_parallel_feedback_position_tolerance")]
     #[garde(custom(finite), range(min = 0.0_f64.next_up(), max = 0.4))]
     pub parallel_feedback_position_tolerance: f64,
-    #[serde(default)]
-    pub dual_crank_clamp_domain: Option<DualCrankCommandDomain>,
     #[serde(default = "default_control_rate")]
     #[garde(custom(finite), range(min = 1.0, max = 2_000.0))]
     pub control_rate_hz: f64,

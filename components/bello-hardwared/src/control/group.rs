@@ -11,7 +11,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::config::{CommandBehavior, CommandTransmission, FaultCause, FaultResponse};
 use crate::domain::{
     CommandBatch, CommandError, CommandPolicyTelemetry, GroupTelemetry, ImpedanceCommand,
-    SafetyViolation, TelemetryPayload,
+    TelemetryPayload,
 };
 use crate::hardware::can::PeriodicControl;
 use crate::hardware::robstride::{MotorController, MotorFaultCause};
@@ -715,12 +715,9 @@ impl GroupController {
         {
             return Err(CommandError::IncompleteGroup);
         }
-        let projection = self.spec.mechanical.resolve_targets(&supplied);
-        let changes = projection.as_deref().unwrap_or(&[]);
         for motor in &self.motors {
-            let name = &motor.controller.spec.name;
-            let command = supplied[name];
-            let updated = changes.iter().find(|(motor, _)| motor == name);
+            let spec = &motor.controller.spec;
+            let command = supplied[&spec.name];
             let position_reference = select_position_reference(
                 same_generation,
                 motor.command.map(|previous| previous.position),
@@ -729,78 +726,31 @@ impl GroupController {
                     .feedback()
                     .map(|feedback| feedback.value.position),
             );
-            // Raw targets still obey the shaft limits. Check the position step on
-            // the final target that we will retain and send to CAN.
-            let spec = &motor.controller.spec;
-            let report = if let Some((_, target)) = updated {
-                let raw = check_command(command, None, spec);
-                if raw.is_empty() {
-                    check_command(*target, position_reference, spec)
-                } else {
-                    raw
-                }
-            } else {
-                check_command(command, position_reference, spec)
-            };
-            let motor_name = motor.controller.spec.name.clone();
-            for issue in &report {
+            if let Some(issue) = check_command(command, position_reference, spec) {
+                let motor_name = spec.name.clone();
                 let cause = self.command_fault_cause(issue.check);
                 let response =
                     (issue.behavior == CommandBehavior::Fault).then(|| self.response(cause));
-                self.publish_command_policy_event(&motor_name, issue, response);
+                self.publish_command_policy_event(&motor_name, &issue, response);
                 if issue.behavior == CommandBehavior::Fault {
-                    let violation = issue.violation.clone();
                     self.enter_fault(
                         cause,
                         format!("{} {}: {}", motor_name, issue.check.as_str(), issue.detail),
                     );
                     self.update_snapshot(0);
-                    return Err(CommandError::Unsafe {
-                        motor: motor_name,
-                        violation,
-                    });
                 }
-                if matches!(issue.behavior, CommandBehavior::Reject) {
-                    return Err(CommandError::Unsafe {
-                        motor: motor_name,
-                        violation: issue.violation.clone(),
-                    });
-                }
+                return Err(CommandError::Unsafe {
+                    motor: motor_name,
+                    violation: issue.violation,
+                });
             }
         }
+        let mechanical_check = self.spec.mechanical.validate_targets(&supplied);
         if command_deadline <= Instant::now() {
             return Err(CommandError::Expired);
         }
-        match projection {
-            Ok(changes) => {
-                for (name, target) in changes {
-                    let requested = supplied.insert(name.clone(), target).unwrap();
-                    if requested == target {
-                        continue;
-                    }
-                    let position_changed = (target.position - requested.position).abs() > 1e-8;
-                    let issue = CommandPolicyIssue {
-                        check: CommandPolicyCheck::CommandLimit,
-                        behavior: CommandBehavior::Clamp,
-                        violation: if position_changed {
-                            SafetyViolation::PositionLimit
-                        } else {
-                            SafetyViolation::VelocityLimit
-                        },
-                        detail: format!(
-                            "dual-crank joint stop: shaft target ({:.6}, {:.6}) applied ({:.6}, {:.6})",
-                            requested.position,
-                            requested.velocity,
-                            target.position,
-                            target.velocity
-                        ),
-                        command_modified: true,
-                        command_rejected: false,
-                    };
-                    self.publish_command_policy_event(&name, &issue, None);
-                }
-            }
-            Err(violation) => self.handle_mechanical_command(violation)?,
+        if let Err(violation) = mechanical_check {
+            self.handle_mechanical_command(violation)?;
         }
         for motor in &mut self.motors {
             motor.command = supplied.remove(&motor.controller.spec.name);
@@ -933,8 +883,6 @@ impl GroupController {
             behavior,
             violation: violation.violation.clone(),
             detail: violation.detail.clone(),
-            command_modified: false,
-            command_rejected: true,
         };
         self.publish_command_policy_event(
             &violation.motor,
@@ -1071,8 +1019,6 @@ impl GroupController {
                 check: issue.check,
                 behavior: issue.behavior,
                 detail: issue.detail.clone(),
-                command_modified: issue.command_modified,
-                command_rejected: issue.command_rejected,
                 response,
             }));
     }

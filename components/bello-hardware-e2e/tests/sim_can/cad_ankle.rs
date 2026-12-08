@@ -5,15 +5,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseResponse, CommandBehavior, CommandResult, GroupCause, GroupState, MotorCommand,
-    StreamCommandsRequest, WatchTelemetryRequest,
+    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorCommand,
+    StreamCommandsRequest,
 };
 use bello_robot_description::{CoordinateState, KinematicModel};
 use bello_sim_can::SimBus;
 use robstride_emulator::emulator::{Emulator, MotorState};
-use robstride_protocol::feedback_motor_id;
+use robstride_protocol::{ControlCommand, feedback_motor_id};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
@@ -39,7 +38,9 @@ const SUPPORT: [[f64; 3]; 2] = [
     [0.0551681295, 0.1357597469, -0.3243221380],
     [0.0409770149, -0.1342964633, -0.3334220423],
 ];
+const LEFT_ROLL_20_DEG: [f64; 4] = [0.4406771354, 0.4361267397, MIXED[2], MIXED[3]];
 const UNREACHABLE: [f64; 4] = [1.2, 1.2, MIXED[2], MIXED[3]];
+const REFERENCE_VELOCITY: f64 = 1.0;
 
 #[derive(Clone, Copy, Default)]
 struct FixtureFeedback {
@@ -48,7 +49,7 @@ struct FixtureFeedback {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback() -> Result<()> {
+async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<()> {
     let buses = [super::sim::bus(22441, 22442), super::sim::bus(22443, 22444)];
     let ports = buses.map(super::sim::ports);
     let listen = config::loopback(22440);
@@ -78,17 +79,14 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
         mini.display(),
     );
     for (index, (name, id)) in MOTORS.into_iter().enumerate() {
-        // The second shaft can step to the projected stop and back, but the raw
-        // 20 degree request would exceed this step from MIXED.
-        let max_step = if index == 1 { 0.30 } else { 2.0 };
         hardware_yaml.push_str(&format!(
-            "  - {{name: {name}, coordinate: {name}, bus: can{}, id: {id}, model: RS_02, direction: -1, command_policy: {{maximum_position_step: {max_step}, limit: reject, position_step: reject}}}}\n",
+            "  - {{name: {name}, coordinate: {name}, bus: can{}, id: {id}, model: RS_02, direction: -1, command_policy: {{maximum_position_step: 2.0, limit: reject, position_step: reject}}}}\n",
             index / 2,
         ));
     }
     let motor_names = MOTORS.map(|(name, _)| name).join(", ");
     hardware_yaml.push_str(&format!(
-        "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    dual_crank_clamp_domain: {{pitch: [-0.7853981633974483, 0.7853981633974483], roll: [-0.6108652381980153, 0.6108652381980153]}}\n    control_rate_hz: 300\n    command_transmission: periodic\n    periodic_feedback_during_control: false\n",
+        "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    command_transmission: periodic\n    periodic_feedback_during_control: false\n",
     ));
     fs::write(&hardware, hardware_yaml)?;
 
@@ -111,15 +109,9 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
         [&deployment],
     )?;
     let mut client = connect(&mut hardwared, &endpoint).await?;
-    let mut telemetry = client
-        .watch_telemetry(WatchTelemetryRequest {
-            groups: vec![GROUP.into()],
-            include_command_policy_events: true,
-            ..Default::default()
-        })
-        .await?
-        .into_inner();
-    let lease = start(&client, [0.0; 4]).await?;
+    let lease = start(&client, LEFT_ROLL_20_DEG).await?;
+    let ids = MOTORS.map(|(_, id)| id);
+    expect_can_references(&mut observed_commands, &ids, &LEFT_ROLL_20_DEG).await?;
     let (submit, commands) = mpsc::channel(1);
     let mut replies = client
         .stream_commands(ReceiverStream::new(commands))
@@ -134,45 +126,11 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
             commands: targets(position),
         })
     };
-    send(2, MIXED).await?;
+    send(2, UNREACHABLE).await?;
     scenario::require_accepted(&mut replies, 2).await?;
-    expect_can_positions(&mut observed_commands, &MOTORS.map(|(_, id)| id), &MIXED).await?;
-    // CAD targets for 20 degrees roll and the new 15 degree stop.
-    send(3, [0.4406771354, 0.4361267397, MIXED[2], MIXED[3]]).await?;
-    scenario::require_accepted(&mut replies, 3).await?;
-    expect_can_positions(
-        &mut observed_commands,
-        &[65, 66],
-        &[0.3279994078, 0.3266054860],
-    )
-    .await?;
-    timeout(Duration::from_millis(250), async {
-        let mut shafts = std::collections::HashSet::new();
-        while shafts.len() < 2 {
-            let event = telemetry
-                .message()
-                .await?
-                .context("telemetry stream ended")?;
-            if let Some(Payload::CommandPolicy(issue)) = event.payload {
-                assert_eq!(issue.behavior(), CommandBehavior::Clamp);
-                assert!(issue.command_modified && !issue.command_rejected);
-                assert!(
-                    MOTORS[..2]
-                        .iter()
-                        .any(|(name, _)| *name == issue.motor_name)
-                );
-                shafts.insert(issue.motor_name);
-            }
-        }
-        Ok::<_, anyhow::Error>(())
-    })
-    .await
-    .context("waiting for applied clamp events")??;
-    send(4, MIXED).await?;
-    scenario::require_accepted(&mut replies, 4).await?;
-    expect_can_positions(&mut observed_commands, &[65, 66], &MIXED[..2]).await?;
-    send(5, UNREACHABLE).await?;
-    scenario::require_command_result(&mut replies, 5, CommandResult::Unsafe).await?;
+    expect_can_references(&mut observed_commands, &ids[..2], &UNREACHABLE[..2]).await?;
+    send(3, [-1.2, UNREACHABLE[1], MIXED[2], MIXED[3]]).await?;
+    scenario::require_command_result(&mut replies, 3, CommandResult::Unsafe).await?;
     feedback.send(FixtureFeedback {
         position: MIXED,
         missing: None,
@@ -196,15 +154,15 @@ async fn accepts_mixed_cad_ankle_targets_and_requires_fresh_reachable_feedback()
     start(&client, MIXED).await?;
     verify_feet(&client, &kinematics).await?;
     feedback.send(FixtureFeedback {
-        position: UNREACHABLE,
+        position: LEFT_ROLL_20_DEG,
         missing: None,
     })?;
     wait_for_fault(&client, GroupCause::SafePosition).await?;
     Ok(())
 }
 
-async fn expect_can_positions(
-    observed: &mut mpsc::UnboundedReceiver<(u8, f64)>,
+async fn expect_can_references(
+    observed: &mut mpsc::UnboundedReceiver<ControlCommand>,
     ids: &[u8],
     expected: &[f64],
 ) -> Result<()> {
@@ -215,15 +173,19 @@ async fn expect_can_positions(
         .collect::<BTreeMap<_, _>>();
     timeout(Duration::from_millis(250), async {
         while !pending.is_empty() {
-            let (id, position) = observed
+            let command = observed
                 .recv()
                 .await
                 .context("CAN command observation ended")?;
             if pending
-                .get(&id)
-                .is_some_and(|goal| (position - goal).abs() < 0.0004)
+                .get(&command.motor_id)
+                .is_some_and(|goal| (command.position - goal).abs() < 0.0004)
             {
-                pending.remove(&id);
+                assert!(
+                    (command.velocity - REFERENCE_VELOCITY).abs() < 0.002,
+                    "{command:?}"
+                );
+                pending.remove(&command.motor_id);
             }
         }
         Ok::<_, anyhow::Error>(())
@@ -237,7 +199,7 @@ async fn emulate_ankles(
     mut emulator: Emulator,
     first: usize,
     state: watch::Receiver<FixtureFeedback>,
-    applied: mpsc::UnboundedSender<(u8, f64)>,
+    applied: mpsc::UnboundedSender<ControlCommand>,
 ) -> Result<()> {
     let socket = bus.open_simulator()?;
     socket.set_nonblocking(true)?;
@@ -267,10 +229,10 @@ async fn emulate_ankles(
         }
         for (index, (_, id)) in MOTORS[first..first + 2].iter().enumerate() {
             if let Some(command) = emulator.command(*id)?
-                && reported[index] != Some(command.position)
+                && reported[index] != Some(command)
             {
-                applied.send((*id, command.position))?;
-                reported[index] = Some(command.position);
+                applied.send(command)?;
+                reported[index] = Some(command);
             }
         }
         let now = Instant::now();
@@ -314,6 +276,9 @@ fn targets(position: [f64; 4]) -> Vec<MotorCommand> {
         .map(|((name, _), position)| MotorCommand {
             motor_name: name.into(),
             position,
+            velocity: REFERENCE_VELOCITY,
+            kp: 20.0,
+            kd: 1.0,
             ..Default::default()
         })
         .collect()

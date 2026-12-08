@@ -355,7 +355,6 @@ fault remains latched until explicit recovery.
 
 Scalar `limit` and `position_step` policy behavior values are `reject` and
 `fault`. Scalar limits apply to position, velocity, and feedforward torque.
-The position-step policy uses the shaft target that the daemon will send.
 Finite `kp` and `kd` values are passed through without a hardwared gain guard;
 the Type-1 encoder saturates them to the model's representable range.
 
@@ -366,19 +365,12 @@ Type-1 encoder applies only its physical gain encoding range.
 with fresh measured feedback and subsequent targets with the previously
 accepted target.
 
-Direct joints use their URDF limits directly. Differential actuator
-coordinates receive conservative independent ranges for inventory and scalar
-admission, then every complete group command is transformed into joint space
-and checked against the exact coupled position and velocity limits. Hardwared
-does not compute impedance-derived torque or enforce a coupled differential
-effort envelope. Each actuator's scalar policy enforces its feedforward torque limit.
+Direct joints use their URDF limits. For linear differentials, hardwared also
+checks the joint positions and velocities implied by the motor targets. Dual-crank
+ankles accept motor impedance references within each shaft's command limits.
+Hardwared checks ankle joint travel using measured shaft positions.
 
 ### Hardware-description `motor_groups`
-
-`dual_crank_clamp_domain` enables joint-stop clamping for the group's dual cranks.
-Its `pitch` and `roll` pairs give the lower and upper angles in radians in which
-shaft targets can be decoded on the characterized assembly branch. Each range
-must contain the corresponding URDF stops. See [command admission](control-and-safety.md#validation-boundaries).
 
 A group is an arbitrary synchronized control and ownership unit. It is not tied
 to body regions or to a single CAN interface. Groups may span buses, and
