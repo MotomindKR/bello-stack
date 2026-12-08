@@ -751,16 +751,18 @@ class StartControlResponse(_message.Message):
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class StartJointControlRequest(_message.Message):
-    __slots__ = ("group", "lease_token", "valid_for_ms", "commands")
+    __slots__ = ("group", "lease_token", "valid_for_ms", "commands", "motor_gains")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
     COMMANDS_FIELD_NUMBER: _ClassVar[int]
+    MOTOR_GAINS_FIELD_NUMBER: _ClassVar[int]
     group: str
     lease_token: str
     valid_for_ms: int
     commands: _containers.RepeatedCompositeFieldContainer[JointCommand]
-    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[JointCommand, _Mapping]]] = ...) -> None: ...
+    motor_gains: _containers.RepeatedCompositeFieldContainer[MotorGains]
+    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[JointCommand, _Mapping]]] = ..., motor_gains: _Optional[_Iterable[_Union[MotorGains, _Mapping]]] = ...) -> None: ...
 
 class StopControlRequest(_message.Message):
     __slots__ = ("group", "lease_token")
@@ -821,20 +823,26 @@ class MotorCommand(_message.Message):
     def __init__(self, motor_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque_feedforward: _Optional[float] = ..., kp: _Optional[float] = ..., kd: _Optional[float] = ...) -> None: ...
 
 class JointCommand(_message.Message):
-    __slots__ = ("joint_name", "position", "velocity", "torque_feedforward", "kp", "kd")
+    __slots__ = ("joint_name", "position", "velocity", "torque_feedforward")
     JOINT_NAME_FIELD_NUMBER: _ClassVar[int]
     POSITION_FIELD_NUMBER: _ClassVar[int]
     VELOCITY_FIELD_NUMBER: _ClassVar[int]
     TORQUE_FEEDFORWARD_FIELD_NUMBER: _ClassVar[int]
-    KP_FIELD_NUMBER: _ClassVar[int]
-    KD_FIELD_NUMBER: _ClassVar[int]
     joint_name: str
     position: float
     velocity: float
     torque_feedforward: float
+    def __init__(self, joint_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque_feedforward: _Optional[float] = ...) -> None: ...
+
+class MotorGains(_message.Message):
+    __slots__ = ("motor_name", "kp", "kd")
+    MOTOR_NAME_FIELD_NUMBER: _ClassVar[int]
+    KP_FIELD_NUMBER: _ClassVar[int]
+    KD_FIELD_NUMBER: _ClassVar[int]
+    motor_name: str
     kp: float
     kd: float
-    def __init__(self, joint_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque_feedforward: _Optional[float] = ..., kp: _Optional[float] = ..., kd: _Optional[float] = ...) -> None: ...
+    def __init__(self, motor_name: _Optional[str] = ..., kp: _Optional[float] = ..., kd: _Optional[float] = ...) -> None: ...
 
 class StreamCommandsRequest(_message.Message):
     __slots__ = ("group", "lease_token", "sequence", "valid_for_ms", "commands")
@@ -851,18 +859,20 @@ class StreamCommandsRequest(_message.Message):
     def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[MotorCommand, _Mapping]]] = ...) -> None: ...
 
 class StreamJointCommandsRequest(_message.Message):
-    __slots__ = ("group", "lease_token", "sequence", "valid_for_ms", "commands")
+    __slots__ = ("group", "lease_token", "sequence", "valid_for_ms", "commands", "motor_gains")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
     COMMANDS_FIELD_NUMBER: _ClassVar[int]
+    MOTOR_GAINS_FIELD_NUMBER: _ClassVar[int]
     group: str
     lease_token: str
     sequence: int
     valid_for_ms: int
     commands: _containers.RepeatedCompositeFieldContainer[JointCommand]
-    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[JointCommand, _Mapping]]] = ...) -> None: ...
+    motor_gains: _containers.RepeatedCompositeFieldContainer[MotorGains]
+    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[JointCommand, _Mapping]]] = ..., motor_gains: _Optional[_Iterable[_Union[MotorGains, _Mapping]]] = ...) -> None: ...
 
 class StreamCommandsResponse(_message.Message):
     __slots__ = ("group", "sequence", "result", "detail", "state")

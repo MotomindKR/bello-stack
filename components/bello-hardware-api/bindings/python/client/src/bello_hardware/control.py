@@ -23,17 +23,19 @@ from .errors import (
     ControlError,
     ControlRequestError,
     InvalidSessionStateError,
+    InvalidTargetError,
     LeaseLostError,
     ProtocolError,
     control_rpc_error,
 )
-from .types import ControlState, CoordinateTarget
+from .types import ControlState, CoordinateTarget, JointTarget, MotorGains
 
 if TYPE_CHECKING:
     from ._inventory import MotorGroup
 
 _StartRequest = proto.StartControlRequest | proto.StartJointControlRequest
 _StreamRequest = proto.StreamCommandsRequest | proto.StreamJointCommandsRequest
+_Targets = Mapping[str, CoordinateTarget | JointTarget]
 
 
 def _milliseconds(seconds: float | None, field: str) -> int:
@@ -326,8 +328,11 @@ class ControlSession:
         with self._state_lock:
             return self._state
 
-    def start(self, targets: Mapping[str, CoordinateTarget]) -> None:
-        request = self._start_request(targets)
+    def start(
+        self, targets: _Targets, *, motor_gains: Mapping[str, MotorGains] | None = None
+    ) -> None:
+        """Start control. Joint targets require a gain pair for each motor name."""
+        request = self._start_request(targets, motor_gains)
         with self._operation_lock:
             self._require(ControlState.READY, "start")
             self._check_renewal()
@@ -341,21 +346,28 @@ class ControlSession:
             self._set_state(ControlState.DAMPED)
             self._start_control("start", request)
 
-    def resume(self, targets: Mapping[str, CoordinateTarget]) -> None:
-        request = self._start_request(targets)
+    def resume(
+        self, targets: _Targets, *, motor_gains: Mapping[str, MotorGains] | None = None
+    ) -> None:
+        request = self._start_request(targets, motor_gains)
         with self._operation_lock:
             self._require(ControlState.DAMPED, "resume")
             self._check_renewal()
             self._start_control("resume", request)
 
-    def _start_request(self, targets: Mapping[str, CoordinateTarget]) -> _StartRequest:
+    def _start_request(
+        self, targets: _Targets, motor_gains: Mapping[str, MotorGains] | None
+    ) -> _StartRequest:
         if self._joint_control:
             return proto.StartJointControlRequest(
                 group=self._group.name,
                 lease_token=self._token,
                 valid_for_ms=self._command_validity_ms,
                 commands=self._group._joint_commands(targets),
+                motor_gains=self._group._motor_gains(motor_gains),
             )
+        if motor_gains is not None:
+            raise InvalidTargetError("motor_gains applies to joint commands")
         return proto.StartControlRequest(
             group=self._group.name,
             lease_token=self._token,
@@ -379,9 +391,11 @@ class ControlSession:
                 raise CleanupError((primary, cleanup)) from primary
             raise
 
-    def send(self, targets: Mapping[str, CoordinateTarget]) -> None:
+    def send(
+        self, targets: _Targets, *, motor_gains: Mapping[str, MotorGains] | None = None
+    ) -> None:
         """Wait for queue space and the daemon's acknowledgement."""
-        self._submit(targets, wait=True).result()
+        self._submit(targets, motor_gains, wait=True).result()
 
     def set_hand_positions(self, name: str, positions: bytes, *, valid_for: float) -> None:
         """Send one target in inventory axis order. The validity is in seconds."""
@@ -399,9 +413,11 @@ class ControlSession:
                 ),
             )
 
-    def try_submit(self, targets: Mapping[str, CoordinateTarget]) -> CommandReceipt:
+    def try_submit(
+        self, targets: _Targets, *, motor_gains: Mapping[str, MotorGains] | None = None
+    ) -> CommandReceipt:
         """Submit immediately or raise CommandQueueFullError when all slots are occupied."""
-        return self._submit(targets, wait=False)
+        return self._submit(targets, motor_gains, wait=False)
 
     def stop(self) -> None:
         with self._operation_lock:
@@ -509,7 +525,9 @@ class ControlSession:
                 warnings.warn(str(cleanup), RuntimeWarning, stacklevel=2)
         return False
 
-    def _submit(self, targets: Mapping[str, CoordinateTarget], *, wait: bool) -> CommandReceipt:
+    def _submit(
+        self, targets: _Targets, motor_gains: Mapping[str, MotorGains] | None, *, wait: bool
+    ) -> CommandReceipt:
         request: _StreamRequest
         if self._joint_control:
             request = proto.StreamJointCommandsRequest(
@@ -517,8 +535,11 @@ class ControlSession:
                 lease_token=self._token,
                 valid_for_ms=self._command_validity_ms,
                 commands=self._group._joint_commands(targets),
+                motor_gains=self._group._motor_gains(motor_gains),
             )
         else:
+            if motor_gains is not None:
+                raise InvalidTargetError("motor_gains applies to joint commands")
             request = proto.StreamCommandsRequest(
                 group=self._group.name,
                 lease_token=self._token,

@@ -494,6 +494,8 @@ message StartJointControlRequest {
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
   uint64 valid_for_ms = 3;
   repeated JointCommand commands = 4;
+  // One entry for every motor in the group, keyed by its inventory motor name.
+  repeated MotorGains motor_gains = 5;
 }
 
 message StopControlRequest {
@@ -532,14 +534,23 @@ message MotorCommand {
   double kd = 6;
 }
 
-// Joint-space hybrid impedance in radians, radians per second, and newton-metres.
+// Joint references in radians, radians per second, and newton-metres.
 message JointCommand {
+  reserved 5, 6;
+  reserved "kp", "kd";
+
   string joint_name = 1;
   double position = 2;
   double velocity = 3;
+  // Omitted feed-forward torque defaults to zero.
   double torque_feedforward = 4;
-  double kp = 5;
-  double kd = 6;
+}
+
+// Motor-shaft position and velocity feedback gains.
+message MotorGains {
+  string motor_name = 1;
+  double kp = 2;
+  double kd = 3;
 }
 
 message StreamCommandsRequest {
@@ -558,6 +569,8 @@ message StreamJointCommandsRequest {
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
   uint64 valid_for_ms = 4;
   repeated JointCommand commands = 5;
+  // One entry for every motor in the group, keyed by its inventory motor name.
+  repeated MotorGains motor_gains = 6;
 }
 
 message StreamCommandsResponse {

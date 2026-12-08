@@ -79,11 +79,22 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 }
 ```
 
-For joint control, use `group.commandable_joints()` and construct the initial
-and subsequent frames with `group.joint_frame(...)`. The initial frame selects
-the command space for that running session. Joint gains act on measured joint
-position and velocity. Motor frames use the same lease and session API.
+For joint control, use `group.joint_frame` for the initial and subsequent
+frames. Every frame supplies a reference for each commandable joint and a
+gain pair for each motor, keyed by its inventory name. The motor firmware
+applies the gains at the shaft. The initial frame selects the command space
+for the running session.
 
+```rust
+use bello_hardware_client::{JointTarget, MotorGains};
+
+let frame = group.joint_frame(
+    group.commandable_joints().iter().map(|joint| (joint, JointTarget::position(0.0))),
+    group.motors().iter().map(|motor| (motor.name(), MotorGains::new(0.0, 1.0))),
+)?;
+control.start(frame.clone()).await?;
+control.send(frame).await?;
+```
 
 | Operation | Behavior |
 | --- | --- |

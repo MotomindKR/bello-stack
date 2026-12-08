@@ -33,6 +33,13 @@ impl SimpleTransmission {
         }
     }
 
+    pub fn motor_state(&self, joint: JointState) -> CoordinateState {
+        CoordinateState {
+            position: self.reduction * (joint.position - self.offset),
+            velocity: self.reduction * joint.velocity,
+        }
+    }
+
     pub fn joint_torque(&self, motor_torque: f64) -> f64 {
         self.reduction * motor_torque
     }

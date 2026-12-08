@@ -1,9 +1,10 @@
-use bello_robot_description::{DualCrankPose, RobotDescription};
-use nalgebra::Vector2;
+use std::path::Path;
+
+use bello_robot_description::RobotDescription;
 
 use super::*;
 use crate::config::MotorConfig;
-use crate::hardware::robstride::MotorSpec;
+use crate::hardware::robstride::{Feedback, MotorSpec};
 
 const TRANSMISSIONS: &str = include_str!("../../../tests/fixtures/transmissions.urdf");
 const ANKLES: &str =
@@ -15,13 +16,18 @@ fn robot(xml: &str) -> RobotDescription {
     RobotDescription::load(file.path()).unwrap()
 }
 
+fn motor_name(coordinate: &str) -> MotorName {
+    MotorName::from(format!("motor_{coordinate}"))
+}
+
 fn envelope(description: &RobotDescription, coordinates: &[&str]) -> MechanicalEnvelope {
     let specs: HashMap<_, _> = coordinates
         .iter()
         .enumerate()
         .map(|(index, coordinate)| {
             let config: MotorConfig = serde_yaml::from_str(&format!(
-                "name: {coordinate}\ncoordinate: {coordinate}\nbus: bus\nid: {}\nmodel: RS_02",
+                "name: {}\ncoordinate: {coordinate}\nbus: bus\nid: {}\nmodel: RS_02",
+                motor_name(coordinate),
                 index + 1,
             ))
             .unwrap();
@@ -29,7 +35,7 @@ fn envelope(description: &RobotDescription, coordinates: &[&str]) -> MechanicalE
             (spec.name.clone(), spec)
         })
         .collect();
-    let names: Vec<_> = coordinates.iter().copied().map(MotorName::from).collect();
+    let names: Vec<_> = coordinates.iter().copied().map(motor_name).collect();
     MechanicalEnvelope::build(description, &names, &specs, 0.1).unwrap()
 }
 
@@ -39,6 +45,43 @@ fn feedback(position: f64, velocity: f64) -> Feedback {
         velocity,
         ..Feedback::default()
     }
+}
+
+fn target(joint: &str, position: f64, velocity: f64, torque: f64) -> (String, JointCommand) {
+    (
+        joint.into(),
+        JointCommand {
+            joint: joint.into(),
+            position,
+            velocity,
+            torque_feedforward: torque,
+        },
+    )
+}
+
+fn gains(motors: impl IntoIterator<Item = MotorName>) -> HashMap<MotorName, MotorGains> {
+    motors
+        .into_iter()
+        .enumerate()
+        .map(|(index, motor)| {
+            let gains = MotorGains {
+                motor: motor.clone(),
+                kp: 10.0 + index as f64,
+                kd: 0.5 + index as f64,
+            };
+            (motor, gains)
+        })
+        .collect()
+}
+
+fn assert_command(actual: ImpedanceCommand, reference: [f64; 3], gains: &MotorGains) {
+    for (actual, expected) in [actual.position, actual.velocity, actual.torque]
+        .into_iter()
+        .zip(reference)
+    {
+        near(actual, expected);
+    }
+    assert_eq!((actual.kp, actual.kd), (gains.kp, gains.kd));
 }
 
 fn near(actual: f64, expected: f64) {
@@ -75,50 +118,21 @@ fn capability_lists_joints_in_stable_order_only_for_the_whole_group() {
 }
 
 #[test]
-fn direct_impedance_uses_an_unclamped_equilibrium_and_zero_wire_gains() {
+fn direct_reference_preserves_requested_position_velocity_torque_and_motor_gains() {
     let envelope = envelope(&robot(TRANSMISSIONS), &["direct_joint"]);
-    let motor = MotorName::from("direct_joint");
-    let measured = feedback(0.5, 0.2);
-    let mut targets = HashMap::from([(
-        "direct_joint".into(),
-        ImpedanceCommand {
-            position: 2.0,
-            velocity: -0.8,
-            torque: 1.0,
-            kp: 2.0,
-            kd: 0.5,
-        },
-    )]);
-    let mut cache = DualCrankFeedbackState::default();
-    let commands = envelope
-        .joint_efforts(&targets, |_| Some(measured), &mut cache)
-        .unwrap();
-    assert_eq!(
-        commands[&motor],
-        ImpedanceCommand {
-            position: 0.5,
-            torque: 3.5,
-            ..ImpedanceCommand::default()
-        },
-    );
-
-    *targets.get_mut("direct_joint").unwrap() = ImpedanceCommand {
-        position: f64::MAX,
-        velocity: -f64::MAX,
-        torque: -2.5,
-        ..ImpedanceCommand::default()
-    };
-    assert_eq!(
-        envelope
-            .joint_efforts(&targets, |_| Some(measured), &mut cache)
-            .unwrap()[&motor]
-            .torque,
-        -2.5,
-    );
+    let motor = motor_name("direct_joint");
+    let gains = gains([motor.clone()]);
+    let targets = HashMap::from([target("direct_joint", 1.2, -0.8, 1.0)]);
+    let JointMotorCommands {
+        commands,
+        ankle_feedforward,
+    } = envelope.joint_motor_commands(&targets, &gains).unwrap();
+    assert_command(commands[&motor], [1.2, -0.8, 1.0], &gains[&motor]);
+    assert!(ankle_feedforward.is_empty());
 }
 
 #[test]
-fn parallel_drives_share_joint_effort_and_reconstruct_shifted_feedback() {
+fn parallel_references_apply_signed_reductions_offsets_and_equal_torque_shares() {
     let description = robot(
         &TRANSMISSIONS
             .replacen(
@@ -132,34 +146,28 @@ fn parallel_drives_share_joint_effort_and_reconstruct_shifted_feedback() {
             ),
     );
     let envelope = envelope(&description, &["parallel_a", "parallel_b"]);
-    let first = MotorName::from("parallel_a");
-    let second = MotorName::from("parallel_b");
-    let samples = HashMap::from([
+    let first = motor_name("parallel_a");
+    let second = motor_name("parallel_b");
+    let gains = gains([second.clone(), first.clone()]);
+    let mut samples = HashMap::from([
         (first.clone(), feedback(-0.1, -0.4)),
         (second.clone(), feedback(0.84, 1.8)),
     ]);
+    let targets = HashMap::from([target("shared_joint", 0.6, 0.2, 4.0)]);
     let commands = envelope
-        .joint_efforts(
-            &HashMap::from([(
-                "shared_joint".into(),
-                ImpedanceCommand {
-                    position: 0.6,
-                    velocity: 0.2,
-                    torque: 3.56,
-                    kp: 10.0,
-                    kd: 5.0,
-                },
-            )]),
-            |motor| samples.get(motor).copied(),
-            &mut DualCrankFeedbackState::default(),
-        )
-        .unwrap();
-    near(commands[&first].torque, -2.0);
-    near(commands[&second].torque, 1.0);
+        .joint_motor_commands(&targets, &gains)
+        .unwrap()
+        .commands;
+    assert_command(commands[&first], [-0.5, -0.2, -2.0], &gains[&first]);
+    assert_command(commands[&second], [1.5, 0.4, 1.0], &gains[&second]);
+
+    envelope.validate_feedback_positions(&samples).unwrap();
+    samples.get_mut(&second).unwrap().position += 0.4;
+    assert!(envelope.validate_feedback_positions(&samples).is_err());
 }
 
 #[test]
-fn differential_preserves_virtual_work_with_nonunit_signed_reductions() {
+fn differential_references_apply_signed_reductions_offsets_and_torque_mapping() {
     let description = robot(
         &TRANSMISSIONS
             .replace("<joint name=\"roll_joint\"/>", "<joint name=\"roll_joint\"><mechanicalReduction>0.5</mechanicalReduction><offset>0.1</offset></joint>")
@@ -168,153 +176,197 @@ fn differential_preserves_virtual_work_with_nonunit_signed_reductions() {
             .replace("<actuator name=\"diff_b\"/>", "<actuator name=\"diff_b\"><mechanicalReduction>4</mechanicalReduction></actuator>"),
     );
     let envelope = envelope(&description, &["diff_a", "diff_b"]);
-    let first = MotorName::from("diff_a");
-    let second = MotorName::from("diff_b");
-    let samples = HashMap::from([
+    let first = motor_name("diff_a");
+    let second = motor_name("diff_b");
+    let gains = gains([second.clone(), first.clone()]);
+    let mut samples = HashMap::from([
         (first.clone(), feedback(0.8, -2.9)),
         (second.clone(), feedback(2.0, -3.8)),
     ]);
     let targets = HashMap::from([
-        (
-            "roll_joint".into(),
-            ImpedanceCommand {
-                position: 0.5,
-                velocity: 0.1,
-                torque: 2.0,
-                kp: 4.0,
-                kd: 2.0,
-            },
-        ),
-        (
-            "pitch_joint".into(),
-            ImpedanceCommand {
-                position: 0.25,
-                velocity: 0.2,
-                torque: -1.0,
-                kp: 6.0,
-                kd: 3.0,
-            },
-        ),
+        target("roll_joint", 0.18, 0.12, 2.0),
+        target("pitch_joint", 0.25, 0.2, -1.0),
     ]);
     let commands = envelope
-        .joint_efforts(
-            &targets,
-            |motor| samples.get(motor).copied(),
-            &mut DualCrankFeedbackState::default(),
-        )
-        .unwrap();
-    let [(_, roll), (_, pitch)] = description.transmissions()[0]
-        .resolve_torques(
-            &[(&first, commands[&first]), (&second, commands[&second])]
-                .into_iter()
-                .map(|(name, command)| (name.to_string(), command.torque))
-                .collect(),
-        )
-        .unwrap();
-    near(roll, 2.4);
-    near(pitch, 2.9);
+        .joint_motor_commands(&targets, &gains)
+        .unwrap()
+        .commands;
+    assert_command(commands[&first], [2.92, 1.08, -13.0 / 12.0], &gains[&first]);
+    assert_command(
+        commands[&second],
+        [6.16, 2.64, 11.0 / 24.0],
+        &gains[&second],
+    );
+
+    envelope.validate_feedback_positions(&samples).unwrap();
+    samples.get_mut(&second).unwrap().position += 2.0;
+    assert!(envelope.validate_feedback_positions(&samples).is_err());
 }
 
 #[test]
-fn dual_crank_uses_the_jacobian_at_each_measured_pose() {
+fn dual_crank_velocity_follows_the_reference_trajectory_and_torque_follows_measured_pose() {
     let description = robot(ANKLES);
+    for linkage in description.dual_cranks() {
+        let coordinates = linkage.rods.each_ref().map(|rod| rod.coordinate.as_str());
+        let envelope = envelope(&description, &coordinates);
+        let motors = coordinates.map(motor_name);
+        let gains = gains(motors.iter().rev().cloned());
+        let [pitch, roll] = &linkage.joints;
+        let pose = DualCrankPose {
+            pitch: 0.4,
+            roll: -0.1,
+        };
+        let targets = HashMap::from([
+            target(pitch, pose.pitch, 0.2, 1.0),
+            target(roll, pose.roll, -0.04, -1.5),
+        ]);
+        let JointMotorCommands {
+            mut commands,
+            ankle_feedforward,
+        } = envelope.joint_motor_commands(&targets, &gains).unwrap();
+        let shafts = motors.each_ref().map(|motor| commands[motor].position);
+        let reconstructed = linkage.solve(shafts, None).unwrap().pose;
+        near(reconstructed.pitch, pose.pitch);
+        near(reconstructed.roll, pose.roll);
+        let step = |dt| {
+            linkage
+                .motors(DualCrankPose {
+                    pitch: pose.pitch + 0.2 * dt,
+                    roll: pose.roll - 0.04 * dt,
+                })
+                .unwrap()
+                .motors
+        };
+        let dt = 1e-5;
+        let before = step(-dt);
+        let after = step(dt);
+        for (index, motor) in motors.iter().enumerate() {
+            near(
+                commands[motor].velocity,
+                (after[index] - before[index]) / (2.0 * dt),
+            );
+            assert_eq!(
+                (commands[motor].kp, commands[motor].kd),
+                (gains[motor].kp, gains[motor].kd)
+            );
+        }
+        let mut cache = DualCrankFeedbackState::default();
+        assert_eq!(
+            envelope.dual_crank_feedforward(&ankle_feedforward, &cache, |_, _| {}),
+            Err(CommandError::StaleJointFeedback)
+        );
+        let mut previous_torque = None::<f64>;
+        for measured in [
+            DualCrankPose {
+                pitch: 0.0,
+                roll: 0.1,
+            },
+            DualCrankPose {
+                pitch: 0.3,
+                roll: -0.2,
+            },
+        ] {
+            let measured = linkage.motors(measured).unwrap();
+            let samples: HashMap<_, _> = motors
+                .iter()
+                .cloned()
+                .zip(measured.motors.map(|position| feedback(position, 0.35)))
+                .collect();
+            let read = |motor: &MotorName| samples.get(motor).copied();
+            envelope.track_feedback_positions(read, &mut cache).unwrap();
+            envelope
+                .dual_crank_feedforward(&ankle_feedforward, &cache, |motor, torque| {
+                    commands.get_mut(motor).unwrap().torque = torque;
+                })
+                .unwrap();
+            let torque = motors.each_ref().map(|motor| commands[motor].torque);
+            let [pitch_effort, roll_effort] = measured.joint_torque(torque);
+            near(pitch_effort, 1.0);
+            near(roll_effort, -1.5);
+            if let Some(previous_torque) = previous_torque {
+                assert!((previous_torque - torque[0]).abs() > 0.01);
+            }
+            previous_torque = Some(torque[0]);
+        }
+    }
+}
+
+#[test]
+fn dual_crank_accepts_a_reachable_equilibrium_beyond_joint_stops_and_rejects_unreachable_references()
+ {
+    let description = RobotDescription::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../descriptions/bello_mini/urdf/bello_mini.urdf"),
+    )
+    .unwrap();
     let linkage = &description.dual_cranks()[0];
     let coordinates = linkage.rods.each_ref().map(|rod| rod.coordinate.as_str());
     let envelope = envelope(&description, &coordinates);
-    let motors = coordinates.map(MotorName::from);
+    let motors = coordinates.map(motor_name);
+    let gains = gains(motors.clone());
     let [pitch, roll] = &linkage.joints;
+    let beyond_stop = 18_f64.to_radians();
+    let pose = DualCrankPose {
+        pitch: 0.0,
+        roll: beyond_stop,
+    };
+    assert!(!linkage.contains_pose(pose));
     let targets = HashMap::from([
-        (
-            pitch.clone(),
-            ImpedanceCommand {
-                position: 0.4,
-                velocity: 0.2,
-                torque: 1.0,
-                kp: 3.0,
-                kd: 2.0,
-            },
-        ),
-        (
-            roll.clone(),
-            ImpedanceCommand {
-                torque: -1.5,
-                ..ImpedanceCommand::default()
-            },
-        ),
+        target(pitch, 0.0, 0.0, 0.0),
+        target(roll, beyond_stop, 0.0, 0.0),
     ]);
-    let mut cache = DualCrankFeedbackState::default();
-    for (pitch, roll) in [(0.0, 0.1), (0.3, -0.2)] {
-        let pose = DualCrankPose { pitch, roll };
-        let measured = linkage.motors(pose).unwrap();
-        let velocities: [f64; 2] = (measured.jacobian * Vector2::new(0.6, -0.3)).into();
-        let samples = motors
-            .iter()
-            .cloned()
-            .zip(measured.motors.into_iter().zip(velocities))
-            .map(|(motor, (position, velocity))| (motor, feedback(position, velocity)))
-            .collect::<HashMap<_, _>>();
-        let read = |motor: &MotorName| samples.get(motor).copied();
-        envelope.track_feedback_positions(read, &mut cache).unwrap();
-        let commands = envelope.joint_efforts(&targets, read, &mut cache).unwrap();
-        let [pitch_effort, roll_effort] =
-            measured.joint_torque(motors.each_ref().map(|motor| commands[motor].torque));
-        near(pitch_effort, 1.4 - 3.0 * pitch);
-        near(roll_effort, -1.5);
+    let commands = envelope
+        .joint_motor_commands(&targets, &gains)
+        .unwrap()
+        .commands;
+    let wide = robot(ANKLES);
+    let expected = wide.dual_cranks()[0].motors(pose).unwrap().motors;
+    for (motor, position) in motors.iter().zip(expected) {
+        assert_command(commands[motor], [position, 0.0, 0.0], &gains[motor]);
     }
-    assert!(matches!(
-        envelope.joint_efforts(&targets, |_| Some(feedback(10.0, 0.0)), &mut cache),
-        Err(CommandError::InvalidJointFeedback(_))
-    ));
-    let toggle_motors = [0.09903740758730706, 1.8835690584202416];
-    let samples = HashMap::from([
-        (motors[0].clone(), feedback(toggle_motors[0], 0.0)),
-        (motors[1].clone(), feedback(toggle_motors[1], 0.0)),
-    ]);
-    assert!(matches!(
-        envelope.joint_efforts(
-            &targets,
-            |motor| samples.get(motor).copied(),
-            &mut DualCrankFeedbackState::default(),
-        ),
-        Err(CommandError::InvalidJointFeedback(_))
-    ));
+
+    for (pitch_position, roll_position) in [
+        (0.0, std::f64::consts::TAU),
+        (30_f64.to_radians(), 0.5806553497051826),
+    ] {
+        let targets = HashMap::from([
+            target(pitch, pitch_position, 0.0, 0.0),
+            target(roll, roll_position, 0.0, 0.0),
+        ]);
+        assert!(matches!(
+            envelope.joint_motor_commands(&targets, &gains),
+            Err(CommandError::InvalidJointCommand(_))
+        ));
+    }
+
+    assert!(
+        envelope
+            .track_feedback_positions(
+                |_| Some(feedback(10.0, 0.0)),
+                &mut DualCrankFeedbackState::default(),
+            )
+            .is_err()
+    );
 }
 
 #[test]
-fn rejects_unknown_incomplete_nonfinite_and_unavailable_inputs() {
+fn rejects_unknown_incomplete_and_nonfinite_joint_targets() {
     let envelope = envelope(&robot(TRANSMISSIONS), &["direct_joint"]);
-    let mut cache = DualCrankFeedbackState::default();
-    assert_eq!(
-        envelope.validate_joint_targets(&HashMap::new()),
+    let motor = motor_name("direct_joint");
+    let gains = gains([motor]);
+
+    assert!(matches!(
+        envelope.joint_motor_commands(&HashMap::new(), &gains),
         Err(CommandError::IncompleteGroup)
-    );
-    assert!(matches!(
-        envelope.validate_joint_targets(&HashMap::from([(
-            "wrong".into(),
-            ImpedanceCommand::default()
-        )])),
-        Err(CommandError::InvalidJointCommand(_))
     ));
-    let targets = HashMap::from([("direct_joint".into(), ImpedanceCommand::default())]);
-    assert_eq!(
-        envelope.joint_efforts(&targets, |_| None, &mut cache),
-        Err(CommandError::StaleJointFeedback)
-    );
-    assert!(matches!(
-        envelope.joint_efforts(&targets, |_| Some(feedback(0.0, f64::NAN)), &mut cache),
-        Err(CommandError::InvalidJointFeedback(_))
-    ));
-    for (kp, position) in [(f64::NAN, 0.0), (-1.0, 0.0), (2.0, f64::MAX)] {
-        let targets = HashMap::from([(
-            "direct_joint".into(),
-            ImpedanceCommand {
-                position,
-                kp,
-                ..ImpedanceCommand::default()
-            },
-        )]);
+    for targets in [
+        HashMap::from([target("wrong", 0.0, 0.0, 0.0)]),
+        HashMap::from([target("direct_joint", f64::NAN, 0.0, 0.0)]),
+        HashMap::from([target("direct_joint", 0.0, f64::INFINITY, 0.0)]),
+        HashMap::from([target("direct_joint", 0.0, 0.0, f64::NEG_INFINITY)]),
+    ] {
         assert!(matches!(
-            envelope.joint_efforts(&targets, |_| Some(Feedback::default()), &mut cache),
+            envelope.joint_motor_commands(&targets, &gains),
             Err(CommandError::InvalidJointCommand(_))
         ));
     }

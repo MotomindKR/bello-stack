@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bello_hardware_api::{
-    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, JointCommand,
+    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, JointCommand, MotorGains,
     StartJointControlRequest, StreamCommandsRequest, StreamJointCommandsRequest,
 };
 use robstride_protocol::ControlCommand;
@@ -33,14 +33,30 @@ const MOVED_FEEDBACK: FixtureFeedback = FixtureFeedback {
     velocity: [0.70834949, 0.11339774, -0.32506217, 0.07631531],
     missing: None,
 };
-// The shaft references come from finite differences of the CAD rod-length closure.
-// Initial pitch/roll poses are [-0.15, 0.17] and [0.23, -0.13], with joint velocities
-// [0.21, -0.19] and [-0.13, 0.20]. Moved poses are [0.10, 0.08] and [0.04, -0.05],
-// with velocities [-0.30, 0.33] and [0.20, -0.10]. At each pose, applying J^-T to
-// the corresponding joint impedance effort and the CAN direction of -1 gives:
-const START_EFFORT: [f64; 4] = [1.0956, -0.2954, 0.0496, -0.6562];
-const STREAM_EFFORT: [f64; 4] = [1.6233, -0.8620, -1.9615, 0.0928];
-const MOVED_EFFORT: [f64; 4] = [1.0350, -0.1417, -1.0981, -0.6665];
+// CAD closure in wire polarity (all four drive directions are -1). Position and
+// velocity follow the target pose. Only feedforward changes with measured pose.
+#[derive(Clone, Copy, Debug)]
+struct ShaftTargets {
+    position: [f64; 4],
+    velocity: [f64; 4],
+    torque: [f64; 4],
+}
+const START: ShaftTargets = ShaftTargets {
+    position: [-0.225205, -0.023610, 0.260294, -0.061295],
+    velocity: [0.214354, -0.089646, -0.186503, 0.037000],
+    torque: [0.836626, -0.237155, 0.464797, -0.916326],
+};
+const STREAM: ShaftTargets = ShaftTargets {
+    position: [-0.084103, -0.164694, -0.258044, -0.015720],
+    velocity: [0.213184, -0.088588, -0.187238, 0.037479],
+    ..START
+};
+const MOVED: ShaftTargets = ShaftTargets {
+    torque: [0.873896, -0.220674, 0.495945, -0.901352],
+    ..STREAM
+};
+const KP: [f64; 4] = [8.0, 6.0, 10.0, 9.0];
+const KD: [f64; 4] = [1.25, 1.1, 0.75, 1.6];
 const START_VALID_FOR_MS: u64 = 1_800;
 const STREAM_VALID_FOR_MS: u64 = 1_000;
 const CAN_WAIT: Duration = Duration::from_millis(300);
@@ -69,7 +85,7 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
     assert_eq!(scenario::enable(&client, &lease).await?, GroupState::Damped);
     start_joints(&mut client, &lease, START_VALID_FOR_MS).await?;
     let observed = &mut fixture.observed_commands;
-    expect_shaft_effort(observed, START_EFFORT).await?;
+    expect_shaft_commands(observed, Some(START)).await?;
     reject_motor_stream(&mut client, &lease).await?;
 
     let (submit, commands) = mpsc::channel(1);
@@ -84,13 +100,14 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
             sequence,
             valid_for_ms,
             commands,
+            motor_gains: motor_gains(),
         })
     };
     let sent_at = Instant::now();
     send(2, STREAM_VALID_FOR_MS, joint_targets(STREAM_POSITION)).await?;
     scenario::require_accepted(&mut replies, 2).await?;
     let accepted_at = Instant::now();
-    expect_shaft_effort(observed, STREAM_EFFORT).await?;
+    expect_shaft_commands(observed, Some(STREAM)).await?;
 
     // 13 Nm is within the joint effort limit and requires more than 6 Nm from each
     // left shaft at this pose. The fixture limits each shaft to 4 Nm.
@@ -103,12 +120,24 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
         .into();
     send(3, 2_000, excessive_effort).await?;
     scenario::require_command_result(&mut replies, 3, CommandResult::Unsafe).await?;
-    expect_shaft_effort(observed, STREAM_EFFORT).await?;
+    // A joint target cannot silently fall back to host PD or change a shaft's gains.
+    submit
+        .send(StreamJointCommandsRequest {
+            group: GROUP.into(),
+            lease_token: lease.token.clone(),
+            sequence: 4,
+            valid_for_ms: STREAM_VALID_FOR_MS,
+            commands: joint_targets(START_POSITION),
+            motor_gains: Vec::new(),
+        })
+        .await?;
+    scenario::require_command_result(&mut replies, 4, CommandResult::IncompleteGroup).await?;
+    expect_shaft_commands(observed, Some(STREAM)).await?;
 
     let validity = Duration::from_millis(STREAM_VALID_FOR_MS);
     sleep_until(sent_at + validity / 2).await;
     fixture.feedback.send(MOVED_FEEDBACK)?;
-    expect_shaft_effort(observed, MOVED_EFFORT).await?;
+    expect_shaft_commands(observed, Some(MOVED)).await?;
     let expiry_observation = accepted_at + validity + CAN_WAIT;
     let expired = scenario::state_frame_when(
         &client,
@@ -120,7 +149,7 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
     assert!(Instant::now() >= sent_at + validity);
     assert_eq!(expired.groups[0].state(), GroupState::Damped);
     assert_eq!(expired.groups[0].cause(), GroupCause::CommandTimeout);
-    expect_shaft_effort(observed, [0.0; 4]).await?;
+    expect_shaft_commands(observed, None).await?;
 
     fixture.feedback.send(INITIAL_FEEDBACK)?;
     scenario::state_frame_when(&client, CAN_WAIT, |frame| {
@@ -148,13 +177,13 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
     drop(submit);
     drop(replies);
     start_joints(&mut client, &lease, START_VALID_FOR_MS).await?;
-    expect_shaft_effort(observed, START_EFFORT).await?;
+    expect_shaft_commands(observed, Some(START)).await?;
     fixture.feedback.send(FixtureFeedback {
         missing: Some(66),
         ..INITIAL_FEEDBACK
     })?;
     super::wait_for_fault(&client, GroupCause::StaleFeedback).await?;
-    expect_shaft_effort(observed, [0.0; 4]).await?;
+    expect_shaft_commands(observed, None).await?;
     Ok(())
 }
 
@@ -172,7 +201,7 @@ async fn on_update_joint_control_expires_and_faults_before_sending_excess_effort
     start_joints(&mut client, &lease, valid_for_ms).await?;
     let accepted_at = Instant::now();
     let observed = &mut fixture.observed_commands;
-    expect_shaft_effort(observed, START_EFFORT).await?;
+    expect_shaft_commands(observed, Some(START)).await?;
     let deadline = accepted_at + validity + CAN_WAIT;
     let state = scenario::state_frame_when(
         &client,
@@ -184,7 +213,7 @@ async fn on_update_joint_control_expires_and_faults_before_sending_excess_effort
     assert!(Instant::now() >= sent_at + validity);
     assert_eq!(state.groups[0].state(), GroupState::Damped);
     assert_eq!(state.groups[0].cause(), GroupCause::CommandTimeout);
-    expect_shaft_effort(observed, [0.0; 4]).await?;
+    expect_shaft_commands(observed, None).await?;
 
     start_joints(&mut client, &lease, START_VALID_FOR_MS).await?;
     let (submit, commands) = mpsc::channel(1);
@@ -192,27 +221,29 @@ async fn on_update_joint_control_expires_and_faults_before_sending_excess_effort
         .stream_joint_commands(ReceiverStream::new(commands))
         .await?
         .into_inner();
+    let mut targets = joint_targets(STREAM_POSITION);
+    targets[0].torque_feedforward = 7.0;
+    targets[1].torque_feedforward = -1.6;
     submit
         .send(StreamJointCommandsRequest {
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             sequence: 2,
             valid_for_ms: STREAM_VALID_FOR_MS,
-            commands: joint_targets(STREAM_POSITION),
+            commands: targets,
+            motor_gains: motor_gains(),
         })
         .await?;
     scenario::require_accepted(&mut replies, 2).await?;
-    expect_shaft_effort(observed, STREAM_EFFORT).await?;
-    // With both shaft positions held, this changes the left joint velocities
-    // to approximately 12.6 and -11.4 rad/s. The retained impedance request
-    // then needs more than 4 Nm at a shaft.
-    let mut feedback = INITIAL_FEEDBACK;
-    for velocity in &mut feedback.velocity[..2] {
-        *velocity *= 60.0;
-    }
-    fixture.feedback.send(feedback)?;
+    let near_limit = ShaftTargets {
+        torque: [3.93471, -2.90279, STREAM.torque[2], STREAM.torque[3]],
+        ..STREAM
+    };
+    expect_shaft_commands(observed, Some(near_limit)).await?;
+    // The new lever arm raises the held feedforward on shaft 1 above 4 N·m.
+    fixture.feedback.send(MOVED_FEEDBACK)?;
     super::wait_for_fault(&client, GroupCause::CommandLimit).await?;
-    expect_shaft_effort(observed, [0.0; 4]).await?;
+    expect_shaft_commands(observed, None).await?;
     let until = Instant::now() + Duration::from_millis(40);
     while let Ok(Some(command)) = timeout_at(until, observed.recv()).await {
         assert!(
@@ -230,8 +261,19 @@ fn joint_targets(positions: [f64; 4]) -> Vec<JointCommand> {
             position: positions[i],
             velocity: [0.15, -0.05, -0.11, 0.06][i],
             torque_feedforward: [1.1, -0.8, 1.4, 0.5][i],
-            kp: [8.0, 6.0, 10.0, 9.0][i],
-            kd: [1.25, 1.1, 0.75, 1.6][i],
+        })
+        .collect()
+}
+
+fn motor_gains() -> Vec<MotorGains> {
+    MOTORS
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(i, (name, _))| MotorGains {
+            motor_name: (*name).into(),
+            kp: KP[i],
+            kd: KD[i],
         })
         .collect()
 }
@@ -247,6 +289,7 @@ async fn start_joints(
             lease_token: lease.token.clone(),
             valid_for_ms,
             commands: joint_targets(START_POSITION),
+            motor_gains: motor_gains(),
         })
         .await?
         .into_inner()
@@ -276,43 +319,38 @@ async fn reject_motor_stream(
     scenario::require_command_result(&mut replies, 100, CommandResult::InvalidState).await
 }
 
-async fn expect_shaft_effort(
+async fn expect_shaft_commands(
     observed: &mut mpsc::UnboundedReceiver<ControlCommand>,
-    expected: [f64; 4],
+    expected: Option<ShaftTargets>,
 ) -> Result<()> {
-    let mut remaining = MOTORS
-        .map(|(_, id)| id)
-        .into_iter()
-        .zip(expected)
-        .collect::<Vec<_>>();
+    let mut remaining = BTreeSet::from([0, 1, 2, 3]);
     timeout(CAN_WAIT, async {
         while !remaining.is_empty() {
             let command = observed.recv().await.context("CAN observation ended")?;
-            assert_eq!(command.kp, 0.0, "shaft position gain: {command:?}");
-            assert!(
-                command.velocity.abs() < 0.002,
-                "shaft velocity target: {command:?}"
-            );
             assert!(
                 command.torque.abs() <= 4.002,
                 "shaft torque limit: {command:?}"
             );
-            if let Some(index) = remaining.iter().position(|&(id, effort)| {
-                id == command.motor_id && (command.torque - effort).abs() < 0.008
-            }) {
-                let (_, effort) = remaining.swap_remove(index);
-                if effort == 0.0 {
-                    assert!(command.kd > 0.0, "missing shaft damping: {command:?}");
-                } else {
-                    assert_eq!(
-                        command.kd, 0.0,
-                        "duplicate shaft velocity feedback: {command:?}"
-                    );
+            let i = MOTORS
+                .iter()
+                .position(|(_, id)| *id == command.motor_id)
+                .unwrap();
+            let matches = match expected {
+                Some(target) => {
+                    (command.position - target.position[i]).abs() < 0.001
+                        && (command.velocity - target.velocity[i]).abs() < 0.002
+                        && (command.torque - target.torque[i]).abs() < 0.008
+                        && (command.kp - KP[i]).abs() < 0.01
+                        && (command.kd - KD[i]).abs() < 0.001
                 }
+                None => command.kp == 0.0 && command.kd > 0.0 && command.torque.abs() < 0.002,
+            };
+            if matches {
+                remaining.remove(&i);
             }
         }
         Ok::<_, anyhow::Error>(())
     })
     .await
-    .with_context(|| format!("waiting for shaft efforts {remaining:?} on simulated CAN"))?
+    .with_context(|| format!("waiting for shaft commands {expected:?} on motors {remaining:?}"))?
 }

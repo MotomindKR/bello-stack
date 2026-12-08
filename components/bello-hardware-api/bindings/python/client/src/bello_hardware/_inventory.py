@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from bello_hardware_api import hardware_pb2 as proto
 
@@ -13,7 +13,9 @@ from .types import (
     DeviceStatus,
     HandInfo,
     Imu,
+    JointTarget,
     Motor,
+    MotorGains,
     MotorLimits,
     PowerBoard,
     SerialDevice,
@@ -22,6 +24,8 @@ from .types import (
 if TYPE_CHECKING:
     from .control import ControlSession
     from .robot import Robot
+
+_Target = TypeVar("_Target")
 
 
 def _status(message: proto.DeviceStatus) -> DeviceStatus:
@@ -228,43 +232,50 @@ class MotorGroup:
             rpc_timeout=rpc_timeout,
         )
 
-    def _commands(self, targets: Mapping[str, CoordinateTarget]) -> list[proto.MotorCommand]:
-        self._validate_targets(targets, self.coordinates, "coordinate")
-        commands = []
-        for motor in self.motors:
-            target = targets[motor.coordinate]
-            commands.append(
-                proto.MotorCommand(
-                    motor_name=motor.name,
-                    position=target.position_radians,
-                    velocity=target.velocity_radians_per_second,
-                    torque_feedforward=target.torque_feedforward_newton_metres,
-                    kp=target.kp,
-                    kd=target.kd,
-                )
+    def _commands(self, targets: Mapping[str, object]) -> list[proto.MotorCommand]:
+        ordered = self._named_targets(targets, self.coordinates, "coordinate", CoordinateTarget)
+        return [
+            proto.MotorCommand(
+                motor_name=motor.name,
+                position=target.position_radians,
+                velocity=target.velocity_radians_per_second,
+                torque_feedforward=target.torque_feedforward_newton_metres,
+                kp=target.kp,
+                kd=target.kd,
             )
-        return commands
+            for motor, (_, target) in zip(self.motors, ordered, strict=True)
+        ]
 
-    def _joint_commands(self, targets: Mapping[str, CoordinateTarget]) -> list[proto.JointCommand]:
-        self._validate_targets(targets, self.commandable_joints, "joint")
-        commands = []
-        for joint in self.commandable_joints:
-            target = targets[joint]
-            commands.append(
-                proto.JointCommand(
-                    joint_name=joint,
-                    position=target.position_radians,
-                    velocity=target.velocity_radians_per_second,
-                    torque_feedforward=target.torque_feedforward_newton_metres,
-                    kp=target.kp,
-                    kd=target.kd,
-                )
+    def _joint_commands(self, targets: Mapping[str, object]) -> list[proto.JointCommand]:
+        return [
+            proto.JointCommand(
+                joint_name=joint,
+                position=target.position_radians,
+                velocity=target.velocity_radians_per_second,
+                torque_feedforward=target.torque_feedforward_newton_metres,
             )
-        return commands
+            for joint, target in self._named_targets(
+                targets, self.commandable_joints, "joint", JointTarget
+            )
+        ]
 
-    def _validate_targets(
-        self, targets: Mapping[str, CoordinateTarget], names: tuple[str, ...], kind: str
-    ) -> None:
+    def _motor_gains(self, gains: Mapping[str, MotorGains] | None) -> list[proto.MotorGains]:
+        if gains is None:
+            raise InvalidTargetError("joint commands require motor_gains keyed by motor name")
+        return [
+            proto.MotorGains(motor_name=name, kp=target.kp, kd=target.kd)
+            for name, target in self._named_targets(
+                gains, tuple(motor.name for motor in self.motors), "motor", MotorGains
+            )
+        ]
+
+    def _named_targets(
+        self,
+        targets: Mapping[str, object],
+        names: tuple[str, ...],
+        kind: str,
+        target_type: type[_Target],
+    ) -> Iterator[tuple[str, _Target]]:
         expected = set(names)
         actual = set(targets)
         unknown = sorted(actual - expected)
@@ -275,5 +286,9 @@ class MotorGroup:
             raise InvalidTargetError(f"incomplete frame for group {self.name!r}: missing {missing}")
 
         for name in names:
-            if not isinstance(targets[name], CoordinateTarget):
-                raise InvalidTargetError(f"target for {kind} {name!r} is not a CoordinateTarget")
+            target = targets[name]
+            if not isinstance(target, target_type):
+                raise InvalidTargetError(
+                    f"target for {kind} {name!r} is not a {target_type.__name__}"
+                )
+            yield name, target

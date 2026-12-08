@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use bello_hardware_api::{JointCommand, MotorCommand};
+use bello_hardware_api::{JointCommand, MotorCommand, MotorGains as ProtoMotorGains};
 
 use crate::inventory::{GroupDefinition, Motor};
 use crate::{Error, MotorGroup};
@@ -57,20 +57,16 @@ impl CoordinateTarget {
     }
 
     fn validate(self, coordinate: &str) -> Result<Self, Error> {
-        for (field, value) in [
-            ("position", self.position),
-            ("velocity", self.velocity),
-            ("torque feed-forward", self.torque_feedforward),
-            ("kp", self.kp),
-            ("kd", self.kd),
-        ] {
-            if !value.is_finite() {
-                return Err(Error::InvalidTarget {
-                    coordinate: coordinate.into(),
-                    detail: format!("{field} must be finite"),
-                });
-            }
-        }
+        validate_finite(
+            coordinate,
+            [
+                ("position", self.position),
+                ("velocity", self.velocity),
+                ("torque feed-forward", self.torque_feedforward),
+                ("kp", self.kp),
+                ("kd", self.kd),
+            ],
+        )?;
         if self.kp < 0.0 || self.kd < 0.0 {
             return Err(Error::InvalidTarget {
                 coordinate: coordinate.into(),
@@ -90,17 +86,93 @@ impl CoordinateTarget {
             kd: self.kd,
         }
     }
+}
 
-    fn into_joint_command(self, name: &str) -> JointCommand {
-        JointCommand {
+/// A joint reference in radians, radians per second, and newton-metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointTarget {
+    position: f64,
+    velocity: f64,
+    torque_feedforward: f64,
+}
+
+impl JointTarget {
+    /// Creates a position reference with zero velocity and feed-forward torque.
+    pub fn position(position_radians: f64) -> Self {
+        Self {
+            position: position_radians,
+            velocity: 0.0,
+            torque_feedforward: 0.0,
+        }
+    }
+
+    pub fn velocity(mut self, velocity_radians_per_second: f64) -> Self {
+        self.velocity = velocity_radians_per_second;
+        self
+    }
+
+    pub fn torque_feedforward(mut self, torque_newton_metres: f64) -> Self {
+        self.torque_feedforward = torque_newton_metres;
+        self
+    }
+
+    fn into_command(self, name: &str) -> Result<JointCommand, Error> {
+        validate_finite(
+            name,
+            [
+                ("position", self.position),
+                ("velocity", self.velocity),
+                ("torque feed-forward", self.torque_feedforward),
+            ],
+        )?;
+        Ok(JointCommand {
             joint_name: name.into(),
             position: self.position,
             velocity: self.velocity,
             torque_feedforward: self.torque_feedforward,
+        })
+    }
+}
+
+/// Position and velocity feedback gains for one physical motor shaft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotorGains {
+    pub kp: f64,
+    pub kd: f64,
+}
+
+impl MotorGains {
+    pub fn new(kp: f64, kd: f64) -> Self {
+        Self { kp, kd }
+    }
+
+    fn into_proto(self, motor: &str) -> Result<ProtoMotorGains, Error> {
+        if !self.kp.is_finite() || !self.kd.is_finite() || self.kp < 0.0 || self.kd < 0.0 {
+            return Err(Error::InvalidArgument(format!(
+                "gains for motor {motor:?} must be finite and non-negative"
+            )));
+        }
+        Ok(ProtoMotorGains {
+            motor_name: motor.into(),
             kp: self.kp,
             kd: self.kd,
+        })
+    }
+}
+
+fn validate_finite<'a>(
+    coordinate: &str,
+    values: impl IntoIterator<Item = (&'a str, f64)>,
+) -> Result<(), Error> {
+    for (field, value) in values {
+        if !value.is_finite() {
+            return Err(Error::InvalidTarget {
+                coordinate: coordinate.into(),
+                detail: format!("{field} must be finite"),
+            });
         }
     }
+    Ok(())
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -112,12 +184,15 @@ pub struct CommandFrame {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum CommandTargets {
     Motors(Vec<MotorCommand>),
-    Joints(Vec<JointCommand>),
+    Joints {
+        commands: Vec<JointCommand>,
+        motor_gains: Vec<ProtoMotorGains>,
+    },
 }
 
 impl CommandTargets {
     pub(crate) fn is_joint(&self) -> bool {
-        matches!(self, Self::Joints(_))
+        matches!(self, Self::Joints { .. })
     }
 }
 
@@ -131,7 +206,11 @@ impl CommandFrame {
             &group.coordinate_indices,
             group.motors.iter().map(Motor::coordinate),
             targets,
-            |index, _, target| target.into_motor_command(&group.motors[index]),
+            |index, coordinate, target| {
+                Ok(target
+                    .validate(coordinate)?
+                    .into_motor_command(&group.motors[index]))
+            },
         )?;
         Ok(Self {
             group: group.name.clone(),
@@ -146,7 +225,7 @@ impl CommandFrame {
     pub fn len(&self) -> usize {
         match &self.commands {
             CommandTargets::Motors(commands) => commands.len(),
-            CommandTargets::Joints(commands) => commands.len(),
+            CommandTargets::Joints { commands, .. } => commands.len(),
         }
     }
 
@@ -165,12 +244,12 @@ impl CommandFrame {
     }
 }
 
-fn resolve_commands<'a, C>(
+fn resolve_commands<'a, T, C>(
     group: &str,
     indices: &BTreeMap<String, usize>,
     expected_names: impl Iterator<Item = &'a str>,
-    targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
-    make_command: impl Fn(usize, &str, CoordinateTarget) -> C,
+    targets: impl IntoIterator<Item = (impl AsRef<str>, T)>,
+    make_command: impl Fn(usize, &str, T) -> Result<C, Error>,
 ) -> Result<Vec<C>, Error> {
     let mut commands = Vec::with_capacity(indices.len());
     commands.resize_with(indices.len(), || None);
@@ -188,11 +267,7 @@ fn resolve_commands<'a, C>(
                 coordinate: coordinate.into(),
             });
         }
-        commands[index] = Some(make_command(
-            index,
-            coordinate,
-            target.validate(coordinate)?,
-        ));
+        commands[index] = Some(make_command(index, coordinate, target)?);
     }
     let missing = expected_names
         .zip(&commands)
@@ -217,10 +292,11 @@ impl MotorGroup {
         CommandFrame::new(&self.definition, targets)
     }
 
-    /// Creates a joint-space command frame with one target per commandable joint.
+    /// Creates a frame with one target per commandable joint and one gain pair per motor name.
     pub fn joint_frame(
         &self,
-        targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
+        targets: impl IntoIterator<Item = (impl AsRef<str>, JointTarget)>,
+        motor_gains: impl IntoIterator<Item = (impl AsRef<str>, MotorGains)>,
     ) -> Result<CommandFrame, Error> {
         let joints = self.commandable_joints();
         if joints.is_empty() {
@@ -234,11 +310,21 @@ impl MotorGroup {
             &self.definition.joint_indices,
             joints.iter().map(String::as_str),
             targets,
-            |_, joint, target| target.into_joint_command(joint),
+            |_, joint, target| target.into_command(joint),
+        )?;
+        let motor_gains = resolve_commands(
+            self.name(),
+            &self.definition.motor_indices,
+            self.motors().iter().map(Motor::name),
+            motor_gains,
+            |_, motor, gains| gains.into_proto(motor),
         )?;
         Ok(CommandFrame {
             group: self.name().into(),
-            commands: CommandTargets::Joints(commands),
+            commands: CommandTargets::Joints {
+                commands,
+                motor_gains,
+            },
         })
     }
 }
@@ -300,6 +386,7 @@ mod tests {
             initial_state: crate::EnumValue::Known(GroupState::Idle),
             commandable_joints: Vec::new(),
             joint_indices: BTreeMap::new(),
+            motor_indices: BTreeMap::new(),
             coordinate_indices: motors
                 .iter()
                 .enumerate()

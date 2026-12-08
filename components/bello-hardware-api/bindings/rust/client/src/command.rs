@@ -147,7 +147,13 @@ impl CommandStream {
                 sequence,
                 timeout,
             ),
-            (CommandSender::Joints(sender), CommandTargets::Joints(commands)) => self.enqueue(
+            (
+                CommandSender::Joints(sender),
+                CommandTargets::Joints {
+                    commands,
+                    motor_gains,
+                },
+            ) => self.enqueue(
                 slot,
                 sender,
                 StreamJointCommandsRequest {
@@ -156,6 +162,7 @@ impl CommandStream {
                     sequence,
                     valid_for_ms,
                     commands,
+                    motor_gains,
                 },
                 sequence,
                 timeout,

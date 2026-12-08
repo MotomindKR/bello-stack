@@ -76,6 +76,10 @@ pub struct DualCrankSolution {
 }
 
 impl DualCrankSolution {
+    pub fn motor_velocity(&self, joint_velocity: [f64; 2]) -> [f64; 2] {
+        (self.jacobian * Vector2::from(joint_velocity)).into()
+    }
+
     pub fn joint_velocity(&self, motor_velocity: [f64; 2]) -> [f64; 2] {
         (self.inverse * Vector2::from(motor_velocity)).into()
     }
@@ -207,6 +211,26 @@ impl DualCrank {
         if !self.contains_pose(pose) {
             return Err(DualCrankError::Unreachable);
         }
+        self.motors_on_branch(pose)
+    }
+
+    /// Shaft equilibrium for a reference pose within one turn around CAD neutral.
+    /// The configured shaft bounds and assembly branch apply beyond the joint stops.
+    pub fn reference_motors(
+        &self,
+        pose: DualCrankPose,
+    ) -> Result<DualCrankSolution, DualCrankError> {
+        let angles = pose.vector();
+        if !angles.iter().all(|q| q.is_finite()) {
+            return Err(DualCrankError::NonFinite);
+        }
+        if !angles.iter().all(|q| (-PI..=PI).contains(q)) {
+            return Err(DualCrankError::Unreachable);
+        }
+        self.motors_on_branch(pose)
+    }
+
+    fn motors_on_branch(&self, pose: DualCrankPose) -> Result<DualCrankSolution, DualCrankError> {
         let (pins, derivatives) = self.output_pins(pose);
         let motors = [
             self.rods[0].motor_at(pins[0])?,

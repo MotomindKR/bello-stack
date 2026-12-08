@@ -6,7 +6,8 @@ use crate::config::{CommandBehavior, FaultResponse};
 use crate::control::{CommandPolicyCheck, GroupCause, GroupState};
 use crate::domain::{
     CommandBatch, CommandError, CommandTargets, DeviceState, DeviceStatus, ImpedanceCommand,
-    JointCommand, LeaseToken, MotorCommand, MotorName, TelemetryEvent, TelemetryPayload,
+    JointCommand, LeaseToken, MotorCommand, MotorGains, MotorName, TelemetryEvent,
+    TelemetryPayload,
 };
 use bello_hardware_api as proto;
 
@@ -44,7 +45,7 @@ pub fn joint_command_batch(
         value.lease_token,
         value.sequence,
         value.valid_for_ms,
-        joint_targets(value.commands),
+        joint_targets(value.commands, value.motor_gains),
     )
 }
 
@@ -56,7 +57,7 @@ pub fn start_joint_command_batch(
         value.lease_token,
         0,
         value.valid_for_ms,
-        joint_targets(value.commands),
+        joint_targets(value.commands, value.motor_gains),
     )
 }
 
@@ -94,22 +95,29 @@ fn motor_targets(commands: Vec<proto::MotorCommand>) -> CommandTargets {
     )
 }
 
-fn joint_targets(commands: Vec<proto::JointCommand>) -> CommandTargets {
-    CommandTargets::Joints(
-        commands
+fn joint_targets(
+    commands: Vec<proto::JointCommand>,
+    motor_gains: Vec<proto::MotorGains>,
+) -> CommandTargets {
+    CommandTargets::Joints {
+        commands: commands
             .into_iter()
             .map(|command| JointCommand {
                 joint: command.joint_name,
-                impedance: ImpedanceCommand {
-                    position: command.position,
-                    velocity: command.velocity,
-                    torque: command.torque_feedforward,
-                    kp: command.kp,
-                    kd: command.kd,
-                },
+                position: command.position,
+                velocity: command.velocity,
+                torque_feedforward: command.torque_feedforward,
             })
             .collect(),
-    )
+        motor_gains: motor_gains
+            .into_iter()
+            .map(|gains| MotorGains {
+                motor: MotorName::from(gains.motor_name),
+                kp: gains.kp,
+                kd: gains.kd,
+            })
+            .collect(),
+    }
 }
 
 pub fn device_status(value: &DeviceStatus) -> proto::DeviceStatus {

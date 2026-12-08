@@ -27,7 +27,7 @@ pub use control::{ControlOptions, ControlSession, ControlState};
 pub use endpoint::{ConnectOptions, TlsOptions};
 pub use enum_value::EnumValue;
 pub use error::Error;
-pub use frame::{CommandFrame, CoordinateTarget};
+pub use frame::{CommandFrame, CoordinateTarget, JointTarget, MotorGains};
 pub use inventory::{BusInfo, DeviceStatus, ImuInfo, Motor, MotorLimits, SerialDeviceInfo};
 pub(crate) use lease::GroupLease;
 pub use lease::LeaseStatus;

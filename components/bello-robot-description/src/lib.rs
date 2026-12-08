@@ -108,6 +108,26 @@ impl DifferentialTransmission {
         })
     }
 
+    pub fn motor_states(&self, [first, second]: [JointState; 2]) -> [CoordinateState; 2] {
+        let map = |first: f64, second: f64| {
+            let first = first * self.joint_reduction[0];
+            let second = second * self.joint_reduction[1];
+            [
+                self.coordinate_reduction[0] * (first + second),
+                self.coordinate_reduction[1] * (first - second),
+            ]
+        };
+        let positions = map(
+            first.position - self.joint_offset[0],
+            second.position - self.joint_offset[1],
+        );
+        let velocities = map(first.velocity, second.velocity);
+        [0, 1].map(|index| CoordinateState {
+            position: positions[index],
+            velocity: velocities[index],
+        })
+    }
+
     pub fn resolve_torques(
         &self,
         coordinates: &BTreeMap<String, f64>,

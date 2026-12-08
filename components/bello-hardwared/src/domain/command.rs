@@ -20,13 +20,25 @@ pub struct MotorCommand {
 #[derive(Clone, Debug, PartialEq)]
 pub struct JointCommand {
     pub joint: String,
-    pub impedance: ImpedanceCommand,
+    pub position: f64,
+    pub velocity: f64,
+    pub torque_feedforward: f64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct MotorGains {
+    pub motor: MotorName,
+    pub kp: f64,
+    pub kd: f64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CommandTargets {
     Motors(Vec<MotorCommand>),
-    Joints(Vec<JointCommand>),
+    Joints {
+        commands: Vec<JointCommand>,
+        motor_gains: Vec<MotorGains>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -1,19 +1,18 @@
 use std::collections::HashMap;
 
-use bello_robot_description::{CoordinateState, JointState};
+use bello_robot_description::{CoordinateState, DualCrankPose, JointState};
 
-use super::{DualCrankFeedbackState, MechanicalEnvelope};
-use crate::domain::{CommandError, ImpedanceCommand, MotorName};
-use crate::hardware::robstride::Feedback;
+use super::{DualCrankFeedbackState, JointMotorCommands, MechanicalEnvelope};
+use crate::domain::{CommandError, ImpedanceCommand, JointCommand, MotorGains, MotorName};
 
 impl MechanicalEnvelope {
     pub(crate) fn commandable_joints(&self) -> &[String] {
         &self.commandable_joints
     }
 
-    pub(crate) fn validate_joint_targets(
+    fn validate_joint_targets(
         &self,
-        targets: &HashMap<String, ImpedanceCommand>,
+        targets: &HashMap<String, JointCommand>,
     ) -> Result<(), CommandError> {
         if self.commandable_joints.is_empty() {
             return Err(CommandError::JointControlUnavailable);
@@ -27,20 +26,13 @@ impl MechanicalEnvelope {
             for (field, value) in [
                 ("position", target.position),
                 ("velocity", target.velocity),
-                ("torque", target.torque),
-                ("kp", target.kp),
-                ("kd", target.kd),
+                ("torque_feedforward", target.torque_feedforward),
             ] {
                 if !value.is_finite() {
                     return Err(CommandError::InvalidJointCommand(format!(
                         "joint {joint:?} has non-finite {field}"
                     )));
                 }
-            }
-            if target.kp < 0.0 || target.kd < 0.0 {
-                return Err(CommandError::InvalidJointCommand(format!(
-                    "joint {joint:?} has a negative impedance gain"
-                )));
             }
         }
         if targets.len() != self.commandable_joints.len() {
@@ -49,183 +41,157 @@ impl MechanicalEnvelope {
         Ok(())
     }
 
-    pub(crate) fn joint_efforts(
+    pub(crate) fn joint_motor_commands(
         &self,
-        targets: &HashMap<String, ImpedanceCommand>,
-        feedback: impl Fn(&MotorName) -> Option<Feedback>,
-        dual_crank_state: &mut DualCrankFeedbackState,
-    ) -> Result<HashMap<MotorName, ImpedanceCommand>, CommandError> {
+        targets: &HashMap<String, JointCommand>,
+        motor_gains: &HashMap<MotorName, MotorGains>,
+    ) -> Result<JointMotorCommands, CommandError> {
         self.validate_joint_targets(targets)?;
-        let read = |motor: &MotorName| {
-            let sample = feedback(motor).ok_or(CommandError::StaleJointFeedback)?;
-            if !sample.position.is_finite() || !sample.velocity.is_finite() {
-                return Err(CommandError::InvalidJointFeedback(format!(
-                    "motor {motor} has non-finite position or velocity"
-                )));
-            }
-            Ok(CoordinateState {
-                position: sample.position,
-                velocity: sample.velocity,
-            })
-        };
-        let mut commands = HashMap::with_capacity(self.motor_damping_kd.len());
+        let mut commands = HashMap::with_capacity(motor_gains.len());
+        let mut insert =
+            |motor: &MotorName, state: CoordinateState, torque| -> Result<(), CommandError> {
+                commands.insert(
+                    motor.clone(),
+                    motor_command(state, torque, &motor_gains[motor])?,
+                );
+                Ok(())
+            };
+
         for drive in &self.direct {
-            let measured = read(&drive.motor)?;
-            let effort = joint_effort(
-                &drive.joint,
-                targets[&drive.joint],
-                JointState {
-                    position: measured.position,
-                    velocity: measured.velocity,
+            let target = &targets[&drive.joint];
+            insert(
+                &drive.motor,
+                CoordinateState {
+                    position: target.position,
+                    velocity: target.velocity,
                 },
+                target.torque_feedforward,
             )?;
-            commands.insert(
-                drive.motor.clone(),
-                motor_command(&drive.motor, measured.position, effort)?,
-            );
         }
 
         for drive in &self.parallel {
-            let measured = drive
-                .motors
-                .iter()
-                .zip(&drive.mappings)
-                .map(|(motor, mapping)| {
-                    let coordinate = read(motor)?;
-                    Ok((coordinate, mapping.resolve(coordinate)))
-                })
-                .collect::<Result<Vec<_>, CommandError>>()?;
-            drive
-                .validate_feedback_positions(measured.iter().map(|(_, state)| *state))
-                .map_err(|error| CommandError::InvalidJointFeedback(error.to_string()))?;
-
-            // Fit the shared position and velocity to the measured shaft coordinates.
-            let reduction_scale = drive
-                .mappings
-                .iter()
-                .map(|mapping| mapping.reduction.abs())
-                .fold(0.0, f64::max);
-            let (mut position, mut velocity, mut weight_sum) = (0.0, 0.0, 0.0);
-            for ((_, state), mapping) in measured.iter().zip(&drive.mappings) {
-                let weight = (mapping.reduction / reduction_scale).powi(2);
-                position += weight * state.position;
-                velocity += weight * state.velocity;
-                weight_sum += weight;
-            }
-            let joint = &drive.joint.name;
-            let effort = joint_effort(
-                joint,
-                targets[joint],
-                JointState {
-                    position: position / weight_sum,
-                    velocity: velocity / weight_sum,
-                },
-            )?;
-            // Each transmission supplies an equal share of the output joint effort.
-            let joint_share = effort / drive.motors.len() as f64;
-            for ((motor, mapping), (coordinate, _)) in
-                drive.motors.iter().zip(&drive.mappings).zip(measured)
-            {
-                commands.insert(
-                    motor.clone(),
-                    motor_command(motor, coordinate.position, joint_share / mapping.reduction)?,
-                );
+            let target = &targets[&drive.joint.name];
+            let reference = reference_state(target);
+            // Each transmission supplies an equal share of the joint feedforward torque.
+            let joint_share = target.torque_feedforward / drive.motors.len() as f64;
+            for (motor, mapping) in drive.motors.iter().zip(&drive.mappings) {
+                insert(
+                    motor,
+                    mapping.motor_state(reference),
+                    joint_share / mapping.reduction,
+                )?;
             }
         }
 
         for drive in &self.differentials {
-            let measured = [read(&drive.motors[0])?, read(&drive.motors[1])?];
-            let states = drive.transmission.resolve_pair(measured);
-            drive
-                .validate_feedback_positions(&states)
-                .map_err(|error| CommandError::InvalidJointFeedback(error.to_string()))?;
             let [first, second] = &drive.transmission.joints;
-            let torques = drive.transmission.motor_torques([
-                joint_effort(first, targets[first], states[0])?,
-                joint_effort(second, targets[second], states[1])?,
-            ]);
-            for ((motor, state), torque) in drive.motors.iter().zip(measured).zip(torques) {
-                commands.insert(motor.clone(), motor_command(motor, state.position, torque)?);
+            let targets = [&targets[first], &targets[second]];
+            let references = drive
+                .transmission
+                .motor_states(targets.map(reference_state));
+            let torques = drive
+                .transmission
+                .motor_torques(targets.map(|target| target.torque_feedforward));
+            for ((motor, reference), torque) in drive.motors.iter().zip(references).zip(torques) {
+                insert(motor, reference, torque)?;
             }
         }
 
-        dual_crank_state.0.resize(self.dual_cranks.len(), None);
-        for (drive, previous) in self.dual_cranks.iter().zip(&mut dual_crank_state.0) {
-            let measured = [read(&drive.motors[0])?, read(&drive.motors[1])?];
-            let solved = drive
-                .solve_feedback(measured.map(|state| state.position), previous)
-                .map_err(|error| CommandError::InvalidJointFeedback(error.to_string()))?;
-            let [pitch_velocity, roll_velocity] =
-                solved.joint_velocity(measured.map(|state| state.velocity));
-            let [pitch, roll] = &drive.linkage.joints;
-            let torques = solved.motor_torque([
-                joint_effort(
-                    pitch,
-                    targets[pitch],
-                    JointState {
-                        position: solved.pose.pitch,
-                        velocity: pitch_velocity,
+        let mut ankle_feedforward = Vec::with_capacity(self.dual_cranks.len());
+        for drive in &self.dual_cranks {
+            let [pitch, roll] = drive.linkage.joints.each_ref().map(|joint| &targets[joint]);
+            let reference = drive
+                .linkage
+                .reference_motors(DualCrankPose {
+                    pitch: pitch.position,
+                    roll: roll.position,
+                })
+                .map_err(|error| {
+                    CommandError::InvalidJointCommand(format!(
+                        "dual-crank {:?} target: {error}",
+                        drive.linkage.name
+                    ))
+                })?;
+            let velocities = reference.motor_velocity([pitch.velocity, roll.velocity]);
+            for (index, motor) in drive.motors.iter().enumerate() {
+                insert(
+                    motor,
+                    CoordinateState {
+                        position: reference.motors[index],
+                        velocity: velocities[index],
                     },
-                )?,
-                joint_effort(
-                    roll,
-                    targets[roll],
-                    JointState {
-                        position: solved.pose.roll,
-                        velocity: roll_velocity,
-                    },
-                )?,
-            ]);
-            for ((motor, state), torque) in drive.motors.iter().zip(measured).zip(torques) {
-                commands.insert(motor.clone(), motor_command(motor, state.position, torque)?);
+                    0.0,
+                )?;
+            }
+            ankle_feedforward.push([pitch.torque_feedforward, roll.torque_feedforward]);
+        }
+        Ok(JointMotorCommands {
+            commands,
+            ankle_feedforward,
+        })
+    }
+
+    /// Resolve retained joint feedforward at the latest measured dual-crank pose.
+    pub(crate) fn dual_crank_feedforward(
+        &self,
+        effort: &[[f64; 2]],
+        state: &DualCrankFeedbackState,
+        mut write: impl FnMut(&MotorName, f64),
+    ) -> Result<(), CommandError> {
+        if effort.len() != self.dual_cranks.len() {
+            return Err(CommandError::IncompleteGroup);
+        }
+        for (index, (drive, effort)) in self.dual_cranks.iter().zip(effort).enumerate() {
+            let measured = state
+                .0
+                .get(index)
+                .and_then(Option::as_ref)
+                .ok_or(CommandError::StaleJointFeedback)?;
+            let torques = measured.motor_torque(*effort);
+            if !torques.iter().all(|torque| torque.is_finite()) {
+                return Err(CommandError::InvalidJointCommand(format!(
+                    "dual-crank {:?} computes non-finite motor torque",
+                    drive.linkage.name
+                )));
+            }
+            for (motor, torque) in drive.motors.iter().zip(torques) {
+                write(motor, torque);
             }
         }
-        Ok(commands)
+        Ok(())
     }
 }
 
-fn joint_effort(
-    joint: &str,
-    target: ImpedanceCommand,
-    measured: JointState,
-) -> Result<f64, CommandError> {
-    if !measured.position.is_finite() || !measured.velocity.is_finite() {
-        return Err(CommandError::InvalidJointFeedback(format!(
-            "joint {joint:?} resolves to non-finite position or velocity"
-        )));
+fn reference_state(target: &JointCommand) -> JointState {
+    JointState {
+        position: target.position,
+        velocity: target.velocity,
     }
-    let correction = |gain, desired, actual| {
-        if gain == 0.0 {
-            0.0
-        } else {
-            gain * (desired - actual)
-        }
-    };
-    let effort = target.torque
-        + correction(target.kp, target.position, measured.position)
-        + correction(target.kd, target.velocity, measured.velocity);
-    if !effort.is_finite() {
-        return Err(CommandError::InvalidJointCommand(format!(
-            "joint {joint:?} computes non-finite effort"
-        )));
-    }
-    Ok(effort)
 }
 
 fn motor_command(
-    motor: &MotorName,
-    position: f64,
+    reference: CoordinateState,
     torque: f64,
+    gains: &MotorGains,
 ) -> Result<ImpedanceCommand, CommandError> {
-    if !torque.is_finite() {
-        return Err(CommandError::InvalidJointCommand(format!(
-            "motor {motor} computes non-finite torque"
-        )));
+    for (field, value) in [
+        ("position", reference.position),
+        ("velocity", reference.velocity),
+        ("torque", torque),
+    ] {
+        if !value.is_finite() {
+            return Err(CommandError::InvalidJointCommand(format!(
+                "motor {} computes non-finite {field}",
+                gains.motor
+            )));
+        }
     }
     Ok(ImpedanceCommand {
-        position,
+        position: reference.position,
+        velocity: reference.velocity,
         torque,
-        ..ImpedanceCommand::default()
+        kp: gains.kp,
+        kd: gains.kd,
     })
 }
 

@@ -168,6 +168,37 @@ class CoordinateTarget:
 
 
 @dataclass(frozen=True, slots=True)
+class JointTarget:
+    """A joint reference in radians, radians per second, and newton-metres."""
+
+    position_radians: float
+    velocity_radians_per_second: float = 0.0
+    torque_feedforward_newton_metres: float = 0.0
+
+    def __post_init__(self) -> None:
+        values = (
+            ("position", self.position_radians),
+            ("velocity", self.velocity_radians_per_second),
+            ("torque_feedforward", self.torque_feedforward_newton_metres),
+        )
+        for name, value in values:
+            if not math.isfinite(value):
+                raise ValueError(f"{name} must be finite")
+
+
+@dataclass(frozen=True, slots=True)
+class MotorGains:
+    """Position and velocity feedback gains for one physical motor shaft."""
+
+    kp: float
+    kd: float
+
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.kp) or not math.isfinite(self.kd) or self.kp < 0 or self.kd < 0:
+            raise ValueError("kp and kd must be finite and non-negative")
+
+
+@dataclass(frozen=True, slots=True)
 class Quaternion:
     x: float
     y: float

@@ -11,7 +11,10 @@ use bello_hardware_api::motor_configuration_service_server::{
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::*;
 use bello_hardware_client::{ConnectOptions, EnumValue, RpcCode};
-use bello_hardware_client::{ControlOptions, ControlState, CoordinateTarget, Error, Robot};
+use bello_hardware_client::{
+    ControlOptions, ControlState, CoordinateTarget, Error, JointTarget, MotorGains as ShaftGains,
+    Robot,
+};
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, oneshot};
 use tokio_stream::Stream;
@@ -1212,13 +1215,29 @@ async fn joint_frames_use_joint_rpcs_and_share_session_lifecycle() {
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
     assert_eq!(group.commandable_joints(), ["joint_a"]);
-    let target = CoordinateTarget::hybrid(0.2, 0.3, 0.4, 5.0, 1.0);
+    let target = JointTarget::position(0.2)
+        .velocity(0.3)
+        .torque_feedforward(0.4);
+    let gains = [("motor_a", ShaftGains::new(5.0, 1.0))];
     assert!(matches!(
-        group.joint_frame([("coordinate_a", target)]),
+        group.joint_frame([("coordinate_a", target)], gains),
         Err(Error::UnknownCoordinate { .. })
     ));
-    let joint_frame = group.joint_frame([("joint_a", target)]).unwrap();
-    let motor_frame = group.frame([("coordinate_a", target)]).unwrap();
+    assert!(matches!(
+        group.joint_frame([("joint_a", target)], [("coordinate_a", gains[0].1)]),
+        Err(Error::UnknownCoordinate { .. })
+    ));
+    assert!(matches!(
+        group.joint_frame(
+            [("joint_a", target)],
+            std::iter::empty::<(&str, ShaftGains)>()
+        ),
+        Err(Error::IncompleteFrame { .. })
+    ));
+    let joint_frame = group.joint_frame([("joint_a", target)], gains).unwrap();
+    let motor_frame = group
+        .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
+        .unwrap();
     let mut control = group
         .control(ControlOptions::new("joint-control").command_validity(Duration::from_millis(20)))
         .await
@@ -1240,24 +1259,30 @@ async fn joint_frames_use_joint_rpcs_and_share_session_lifecycle() {
         assert!(recorded.commands.is_empty());
         assert_eq!(recorded.joint_starts.len(), 2);
         assert_eq!(recorded.joint_commands.len(), 2);
-        let start = &recorded.joint_starts[0];
         let expected = [JointCommand {
             joint_name: "joint_a".into(),
             position: 0.2,
             velocity: 0.3,
             torque_feedforward: 0.4,
+        }];
+        let expected_gains = [MotorGains {
+            motor_name: "motor_a".into(),
             kp: 5.0,
             kd: 1.0,
         }];
-        assert_eq!(start.commands, expected);
-        assert_eq!(start.group, GROUP);
-        assert_eq!(start.lease_token, TOKEN);
-        assert_eq!(start.valid_for_ms, 20);
+        for start in &recorded.joint_starts {
+            assert_eq!(start.commands, expected);
+            assert_eq!(start.motor_gains, expected_gains);
+            assert_eq!(start.group, GROUP);
+            assert_eq!(start.lease_token, TOKEN);
+            assert_eq!(start.valid_for_ms, 20);
+        }
         for (index, command) in recorded.joint_commands.iter().enumerate() {
             assert_eq!(command.sequence, index as u64 + 1);
             assert_eq!(command.lease_token, TOKEN);
             assert_eq!(command.valid_for_ms, 20);
             assert_eq!(command.commands, expected);
+            assert_eq!(command.motor_gains, expected_gains);
         }
     }
     server.stop().await;

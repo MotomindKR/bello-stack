@@ -62,8 +62,7 @@ impl DifferentialEnvelope {
             .zip(&self.joints)
             .zip(self.feedback_position_tolerance)
         {
-            if state.position < joint.lower - tolerance || state.position > joint.upper + tolerance
-            {
+            if !(joint.lower - tolerance..=joint.upper + tolerance).contains(&state.position) {
                 return Err(FeedbackViolation::UnsafePosition(format!(
                     "differential {:?} feedback resolves joint {:?} position {:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {:.6})",
                     self.transmission.name,
@@ -138,6 +137,12 @@ impl ParallelEnvelope {
     ) -> Result<(), FeedbackViolation> {
         let (mut minimum, mut maximum) = (f64::INFINITY, f64::NEG_INFINITY);
         for state in states {
+            if !state.position.is_finite() {
+                return Err(FeedbackViolation::UnsafePosition(format!(
+                    "parallel joint {:?}: feedback resolves to a non-finite position",
+                    self.joint.name,
+                )));
+            }
             minimum = minimum.min(state.position);
             maximum = maximum.max(state.position);
         }
@@ -184,6 +189,11 @@ impl DualCrankFeedbackState {
     pub(crate) fn reset(&mut self) {
         self.0.fill(None);
     }
+}
+
+pub(crate) struct JointMotorCommands {
+    pub(crate) commands: HashMap<MotorName, ImpedanceCommand>,
+    pub(crate) ankle_feedforward: Vec<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default)]

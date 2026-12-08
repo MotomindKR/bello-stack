@@ -57,12 +57,21 @@ with Robot.connect() as robot:
         control.send(targets)
 ```
 
-Use `group.commandable_joints` to discover anatomical joint names. To apply joint
-damping, start a joint session with one target per joint:
+Use `group.commandable_joints` to discover anatomical joint names. In a joint
+session, every command supplies a reference for each joint and a gain pair
+for each motor, keyed by its inventory name. The motor firmware applies the
+gains at the shaft.
 
 ```python
-with group.control("example", joint=True) as control:
-    control.start({j: CoordinateTarget.damping(kd=1.0) for j in group.commandable_joints})
+from bello_hardware import JointTarget, MotorGains, Robot
+
+with Robot.connect() as robot:
+    group = robot.group("leg")
+    targets = {joint: JointTarget(0.0) for joint in group.commandable_joints}
+    gains = {motor.name: MotorGains(kp=0.0, kd=1.0) for motor in group.motors}
+    with group.control("example", joint=True) as control:
+        control.start(targets, motor_gains=gains)
+        control.send(targets, motor_gains=gains)
 ```
 
 | Operation | Behavior |

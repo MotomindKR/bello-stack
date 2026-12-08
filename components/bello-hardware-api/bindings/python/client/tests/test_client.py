@@ -22,7 +22,9 @@ from bello_hardware import (
     InvalidSessionStateError,
     InvalidTargetError,
     InventoryError,
+    JointTarget,
     LeaseLostError,
+    MotorGains,
     ProtocolError,
     RequestError,
     Robot,
@@ -52,17 +54,24 @@ def test_joint_control_uses_joint_protocol(hardware_server: RunningServer) -> No
         group = robot.group("leg")
         assert group.commandable_joints == ("joint_hip", "joint_knee")
         targets = {
-            "joint_knee": CoordinateTarget.damping(1.0),
-            "joint_hip": CoordinateTarget.hybrid(0.2, 0.3, 0.4, 5.0, 1.0),
+            "joint_knee": JointTarget(0.0),
+            "joint_hip": JointTarget(0.2, 0.3, 0.4),
         }
+        gains = {"knee_motor": MotorGains(6.0, 1.5), "hip_motor": MotorGains(5.0, 1.0)}
         with group.control("joint-test", joint=True, command_validity=0.02) as control:
             with pytest.raises(InvalidTargetError, match="unknown joints"):
-                control.start(frame())
-            control.start(targets)
-            control.send(targets)
+                control.start(frame(), motor_gains=gains)
+            with pytest.raises(InvalidTargetError, match="require motor_gains"):
+                control.start(targets)
+            with pytest.raises(InvalidTargetError, match="unknown motors"):
+                control.start(targets, motor_gains={"hip": gains["hip_motor"]})
+            with pytest.raises(InvalidTargetError, match=r"missing.*knee_motor"):
+                control.start(targets, motor_gains={"hip_motor": gains["hip_motor"]})
+            control.start(targets, motor_gains=gains)
+            control.send(targets, motor_gains=gains)
             control.stop()
-            control.resume(targets)
-            control.try_submit(targets).result()
+            control.resume(targets, motor_gains=gains)
+            control.try_submit(targets, motor_gains=gains).result()
 
     expected = [
         proto.JointCommand(
@@ -70,10 +79,12 @@ def test_joint_control_uses_joint_protocol(hardware_server: RunningServer) -> No
             position=0.2,
             velocity=0.3,
             torque_feedforward=0.4,
-            kp=5.0,
-            kd=1.0,
         ),
-        proto.JointCommand(joint_name="joint_knee", kd=1.0),
+        proto.JointCommand(joint_name="joint_knee"),
+    ]
+    expected_gains = [
+        proto.MotorGains(motor_name="hip_motor", kp=5.0, kd=1.0),
+        proto.MotorGains(motor_name="knee_motor", kp=6.0, kd=1.5),
     ]
     assert len(service.joint_starts) == 2
     assert len(service.joint_commands) == 2
@@ -87,6 +98,7 @@ def test_joint_control_uses_joint_protocol(hardware_server: RunningServer) -> No
         assert request.lease_token == service.token
         assert request.valid_for_ms == 20
         assert list(request.commands) == expected
+        assert list(request.motor_gains) == expected_gains
 
 
 def test_refresh_replaces_inventory_and_retains_existing_handles(

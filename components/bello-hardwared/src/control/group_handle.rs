@@ -214,7 +214,7 @@ impl GroupHandle {
         {
             let session = self.snapshot.read();
             if session.state == GroupState::Running
-                && session.joint_control != matches!(batch.commands, CommandTargets::Joints(_))
+                && session.joint_control != matches!(batch.commands, CommandTargets::Joints { .. })
             {
                 return Err(CommandError::WrongCommandSpace);
             }

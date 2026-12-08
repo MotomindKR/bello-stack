@@ -112,13 +112,17 @@ impl GroupLease {
                     })
                     .await
             }
-            CommandTargets::Joints(commands) => {
+            CommandTargets::Joints {
+                commands,
+                motor_gains,
+            } => {
                 client
                     .start_joint_control(StartJointControlRequest {
                         group: self.group.clone(),
                         lease_token: self.token.clone(),
                         valid_for_ms,
                         commands,
+                        motor_gains,
                     })
                     .await
             }

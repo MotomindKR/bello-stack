@@ -99,6 +99,7 @@ pub(crate) struct GroupDefinition {
     pub(crate) control_rate_hz: f64,
     pub(crate) initial_state: EnumValue<GroupState>,
     pub(crate) motors: Arc<[Motor]>,
+    pub(crate) motor_indices: BTreeMap<String, usize>,
     pub(crate) coordinate_indices: BTreeMap<String, usize>,
     pub(crate) commandable_joints: Vec<String>,
     pub(crate) joint_indices: BTreeMap<String, usize>,
@@ -198,6 +199,11 @@ impl Inventory {
         for group in response.groups {
             let mut members = grouped.remove(&group.name).unwrap_or_default();
             members.sort_by(|left, right| left.name.cmp(&right.name));
+            let motor_indices = members
+                .iter()
+                .enumerate()
+                .map(|(index, motor)| (motor.name.clone(), index))
+                .collect();
             let coordinate_indices = members
                 .iter()
                 .enumerate()
@@ -221,6 +227,7 @@ impl Inventory {
                     control_rate_hz: group.control_rate_hz,
                     initial_state: EnumValue::from_raw(group.state),
                     motors: members.into(),
+                    motor_indices,
                     coordinate_indices,
                     commandable_joints: group.commandable_joints,
                     joint_indices,
