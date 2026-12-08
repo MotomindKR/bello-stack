@@ -707,14 +707,17 @@ impl GroupController {
                 return Err(CommandError::IncompleteGroup);
             }
         }
-        if supplied.len() != self.motors.len() {
+        if supplied.len() != self.motors.len()
+            || !self
+                .motors
+                .iter()
+                .all(|m| supplied.contains_key(&m.controller.spec.name))
+        {
             return Err(CommandError::IncompleteGroup);
         }
-        let mut staged = HashMap::with_capacity(self.motors.len());
         for motor in &self.motors {
-            let Some(command) = supplied.remove(&motor.controller.spec.name) else {
-                return Err(CommandError::IncompleteGroup);
-            };
+            let spec = &motor.controller.spec;
+            let command = supplied[&spec.name];
             let position_reference = select_position_reference(
                 same_generation,
                 motor.command.map(|previous| previous.position),
@@ -723,39 +726,34 @@ impl GroupController {
                     .feedback()
                     .map(|feedback| feedback.value.position),
             );
-            let report = check_command(command, position_reference, &motor.controller.spec);
-            let motor_name = motor.controller.spec.name.clone();
-            for issue in &report.issues {
+            if let Some(issue) = check_command(command, position_reference, spec) {
+                let motor_name = spec.name.clone();
                 let cause = self.command_fault_cause(issue.check);
                 let response =
                     (issue.behavior == CommandBehavior::Fault).then(|| self.response(cause));
-                self.publish_command_policy_event(&motor_name, issue, response);
+                self.publish_command_policy_event(&motor_name, &issue, response);
                 if issue.behavior == CommandBehavior::Fault {
-                    let violation = issue.violation.clone();
                     self.enter_fault(
                         cause,
                         format!("{} {}: {}", motor_name, issue.check.as_str(), issue.detail),
                     );
                     self.update_snapshot(0);
-                    return Err(CommandError::Unsafe {
-                        motor: motor_name,
-                        violation,
-                    });
                 }
-                if matches!(issue.behavior, CommandBehavior::Reject) {
-                    return Err(CommandError::Unsafe {
-                        motor: motor_name,
-                        violation: issue.violation.clone(),
-                    });
-                }
+                return Err(CommandError::Unsafe {
+                    motor: motor_name,
+                    violation: issue.violation,
+                });
             }
-            staged.insert(motor_name, report.command);
         }
-        if let Err(violation) = self.spec.mechanical.validate_targets(&staged) {
+        let mechanical_check = self.spec.mechanical.validate_targets(&supplied);
+        if command_deadline <= Instant::now() {
+            return Err(CommandError::Expired);
+        }
+        if let Err(violation) = mechanical_check {
             self.handle_mechanical_command(violation)?;
         }
         for motor in &mut self.motors {
-            motor.command = staged.remove(&motor.controller.spec.name);
+            motor.command = supplied.remove(&motor.controller.spec.name);
         }
         self.command_deadline = Some(command_deadline);
         self.command_count += 1;
@@ -885,8 +883,6 @@ impl GroupController {
             behavior,
             violation: violation.violation.clone(),
             detail: violation.detail.clone(),
-            command_modified: false,
-            command_rejected: true,
         };
         self.publish_command_policy_event(
             &violation.motor,
@@ -1023,8 +1019,6 @@ impl GroupController {
                 check: issue.check,
                 behavior: issue.behavior,
                 detail: issue.detail.clone(),
-                command_modified: issue.command_modified,
-                command_rejected: issue.command_rejected,
                 response,
             }));
     }

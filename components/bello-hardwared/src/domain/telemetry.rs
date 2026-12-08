@@ -44,8 +44,6 @@ pub struct CommandPolicyTelemetry {
     pub check: CommandPolicyCheck,
     pub behavior: CommandBehavior,
     pub detail: String,
-    pub command_modified: bool,
-    pub command_rejected: bool,
     pub response: Option<FaultResponse>,
 }
 

@@ -196,8 +196,8 @@ Command admission on the group thread verifies, in order:
 5. the batch names every group motor exactly once and no other motor;
 6. every motor command passes numeric, effective-limit, and position-step
    policy;
-7. direct and coupled targets resolve inside the canonical URDF joint
-   position/velocity envelope.
+7. linear differential targets satisfy the coupled joint limits and motors
+   driving the same joint through parallel transmissions agree.
 
 Validation is staged before mutating per-motor command state, so a partially
 valid batch never replaces part of the current command. Sequence tracking is
@@ -254,12 +254,17 @@ Runtime command validation remains in the group and motor-policy boundary
 because it depends on current ownership, state, command age, and feedback. See
 [`control/command_policy.rs`](../components/bello-hardwared/src/control/command_policy.rs).
 
-The scalar policy runs before the mechanical-envelope policy. Direct URDF
-limits narrow the scalar ranges. For Bello Mini, the two shaft targets must assemble a reachable ankle pitch and roll on the CAD assembly branch. The local Jacobian maps commanded shaft velocities back to pitch and roll for the joint-limit check. Descriptions with a linear differential retain their declared reduction matrix. A coupled target violation is
-never independently clamped; it rejects the batch unless any affected motor
-selects fault behavior. Motor feedback position checks allow the configured
-feedback-position tolerance at a limit; it defaults to two protocol
-quantization intervals. Mini ankle feedback propagates shaft uncertainty through the inverse Jacobian at the reconstructed pose.
+The Bello Mini ankle drives receive motor-space PD references. A command may
+place the equilibrium beyond the modeled stops of ±40° pitch and ±15° roll.
+Each reference must satisfy its motor's command limits and maximum position
+step. At a stop, a position error can sustain torque even with zero feedforward
+torque. The daemon's torque check applies to the feedforward field.
+
+Hardwared reconstructs each ankle from the latest fresh reading on each shaft.
+A missing or stale reading faults the group with `stale_feedback`. Dual-crank
+feedback allows 0.5° past each joint stop. For the Mini, a measured pose past
+±40.5° pitch or ±15.5° roll faults with `safe_position`. The motor's own
+position check uses its configured shaft tolerance.
 
 Parallel simple transmissions resolve each actuator onto the same joint.
 Complete command batches must request matching joint positions and velocities;

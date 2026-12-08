@@ -354,9 +354,7 @@ motor must stay at or below `temperature_recovery_c` continuously for
 fault remains latched until explicit recovery.
 
 Scalar `limit` and `position_step` policy behavior values are `reject` and
-`fault`. Hardwared never repairs targets. Scalar limits apply to position,
-velocity, and feedforward torque. Clients must constrain their requests before
-submission, including coupled-joint bounds and maximum position steps.
+`fault`. Scalar limits apply to position, velocity, and feedforward torque.
 Finite `kp` and `kd` values are passed through without a hardwared gain guard;
 the Type-1 encoder saturates them to the model's representable range.
 
@@ -367,13 +365,10 @@ Type-1 encoder applies only its physical gain encoding range.
 with fresh measured feedback and subsequent targets with the previously
 accepted target.
 
-Direct joints use their URDF limits directly. Differential actuator
-coordinates receive conservative independent ranges for inventory and scalar
-admission, then every complete group command is transformed into joint space
-and checked against the exact coupled position and velocity limits. Hardwared
-does not compute impedance-derived torque or enforce a coupled differential
-effort envelope. Feedforward torque remains subject to each actuator's scalar
-clamp.
+Direct joints use their URDF limits. For linear differentials, hardwared also
+checks the joint positions and velocities implied by the motor targets. Dual-crank
+ankles accept motor impedance references within each shaft's command limits.
+Hardwared checks ankle joint travel using measured shaft positions.
 
 ### Hardware-description `motor_groups`
 

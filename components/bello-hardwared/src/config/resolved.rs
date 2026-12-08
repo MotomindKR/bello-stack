@@ -556,45 +556,15 @@ motor_groups:
     }
 
     #[test]
-    fn cad_ankle_position_commands_and_feedback_have_distinct_boundary_tolerances() {
+    fn cad_ankle_feedback_requires_both_shafts() {
         let topology = ResolvedTopology::resolve(cad_ankle_config()).unwrap();
         let group = &topology.groups[&GroupName::from("lower_body")];
-        let motors = [MotorName::from("first"), MotorName::from("second")];
-        let mut commands = neutral_commands(group);
         let mut feedback = neutral_feedback(group);
-        // CAD pitch limit and the motor observations for 0.3 and 2.0 mrad beyond it.
-        for (positions, command_ok, feedback_ok) in [
-            ([-0.7853917203181, std::f64::consts::FRAC_PI_4], true, true),
-            ([-0.7856917137144, 0.7856981633974], false, true),
-            ([-0.7873916761806, 0.7873981633974], false, false),
-        ] {
-            for (motor, position) in motors.iter().zip(positions) {
-                commands.get_mut(motor).unwrap().position = position;
-                feedback.get_mut(motor).unwrap().position = position;
-            }
-            assert_eq!(
-                group.mechanical.validate_targets(&commands).is_ok(),
-                command_ok
-            );
-            assert_eq!(
-                group
-                    .mechanical
-                    .validate_feedback_positions(&feedback)
-                    .is_ok(),
-                feedback_ok
-            );
-        }
-        feedback.remove(&motors[1]);
+        feedback.remove(&MotorName::from("second"));
         assert!(matches!(
             group.mechanical.validate_feedback_positions(&feedback),
             Err(crate::mechanics::FeedbackViolation::MissingDualCrankMotor { .. }),
         ));
-        for (_, motor) in topology.motors() {
-            assert_eq!(
-                (motor.spec.limits.torque_min, motor.spec.limits.torque_max),
-                (-17.0, 17.0)
-            );
-        }
     }
 
     #[test]
@@ -737,38 +707,6 @@ motor_groups:
             error.contains("acceleration_cutoff_hz must be below the Nyquist frequency"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn direct_envelope_checks_position_and_velocity() {
-        let topology = ResolvedTopology::resolve(transmission_config()).unwrap();
-        let group = &topology.groups[&GroupName::from("direct")];
-        let motor = MotorName::from("direct");
-        let spec = &topology.motors[&motor].spec;
-        assert_eq!(
-            (spec.limits.torque_min, spec.limits.torque_max),
-            (-5.0, 5.0)
-        );
-        assert_eq!(
-            (spec.health.safe_position_min, spec.health.safe_position_max),
-            (-1.25, 1.5)
-        );
-        let mut commands = neutral_commands(group);
-
-        commands.get_mut(&motor).unwrap().position = 1.5;
-        group.mechanical.validate_targets(&commands).unwrap();
-        commands.get_mut(&motor).unwrap().position = 1.6;
-        let position = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert_eq!(position.violation, SafetyViolation::PositionLimit);
-
-        commands.get_mut(&motor).unwrap().position = 0.0;
-        commands.get_mut(&motor).unwrap().velocity = 4.1;
-        let velocity = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert_eq!(velocity.violation, SafetyViolation::VelocityLimit);
-
-        commands.remove(&motor);
-        let incomplete = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert!(incomplete.detail.contains("incomplete mechanical command"));
     }
 
     #[test]

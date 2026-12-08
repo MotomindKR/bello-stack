@@ -51,6 +51,45 @@ fn pose(pitch_deg: f64, roll_deg: f64) -> DualCrankPose {
 }
 
 #[test]
+fn mini_feedback_reconstructs_poses_throughout_ankle_travel() {
+    let mini = RobotDescription::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../descriptions/bello_mini/urdf/bello_mini.urdf"),
+    )
+    .unwrap();
+    let unrestricted = fixture();
+    for ankle in mini.dual_cranks() {
+        for pitch in (-40..=40).step_by(5) {
+            for roll in (-15..=15).step_by(5) {
+                let expected = pose(f64::from(pitch), f64::from(roll));
+                let shafts = ankle.motors(expected).unwrap().motors;
+                let actual = ankle.solve(shafts, None).unwrap().pose;
+                assert!((actual.pitch - expected.pitch).abs() < 1e-7);
+                assert!((actual.roll - expected.roll).abs() < 1e-7);
+            }
+        }
+        let reference = unrestricted
+            .dual_crank_for_coordinate(&ankle.rods[0].coordinate)
+            .unwrap();
+        for sign in [-1., 1.] {
+            for offset in [0.49, 0.50, 0.51] {
+                for measured in [
+                    pose(sign * (40. + offset), 0.),
+                    pose(0., sign * (15. + offset)),
+                ] {
+                    let shafts = reference.motors(measured).unwrap().motors;
+                    assert_eq!(
+                        ankle.solve(shafts, None).is_ok(),
+                        offset <= 0.5,
+                        "{measured:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn cad_sweep_matches_both_directions_and_urdf_pin_positions() {
     let robot = fixture();
     assert_eq!(robot.dual_cranks().len(), 2);

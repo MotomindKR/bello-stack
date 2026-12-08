@@ -43,12 +43,6 @@ impl JointEnvelope {
 }
 
 #[derive(Clone, Debug)]
-struct DirectEnvelope {
-    motor: MotorName,
-    joint: JointEnvelope,
-}
-
-#[derive(Clone, Debug)]
 struct DifferentialEnvelope {
     transmission: DifferentialTransmission,
     motors: [MotorName; 2],
@@ -60,23 +54,6 @@ struct DifferentialEnvelope {
 struct DualCrankEnvelope {
     linkage: DualCrank,
     motors: [MotorName; 2],
-    joints: [JointEnvelope; 2],
-    motor_position_tolerance: [f64; 2],
-}
-
-impl DualCrankEnvelope {
-    fn violation(
-        &self,
-        violation: SafetyViolation,
-        detail: impl std::fmt::Display,
-    ) -> MechanicalViolation {
-        MechanicalViolation {
-            motor: self.motors[0].clone(),
-            affected_motors: self.motors.to_vec(),
-            violation,
-            detail: format!("dual-crank {:?}: {detail}", self.linkage.name),
-        }
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -125,7 +102,6 @@ impl DualCrankFeedbackState {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MechanicalEnvelope {
-    direct: Vec<DirectEnvelope>,
     differentials: Vec<DifferentialEnvelope>,
     dual_cranks: Vec<DualCrankEnvelope>,
     parallel: Vec<ParallelEnvelope>,
@@ -155,7 +131,6 @@ impl MechanicalEnvelope {
             }
             Ok([first.clone(), second.clone()])
         };
-        let mut direct = Vec::new();
         let mut differentials = Vec::new();
         let mut dual_cranks = Vec::new();
         let mut parallel = Vec::new();
@@ -249,27 +224,13 @@ impl MechanicalEnvelope {
                     &linkage.name,
                     linkage.rods.each_ref().map(|rod| rod.coordinate.as_str()),
                 )?;
-                let motor_position_tolerance = paired
-                    .each_ref()
-                    .map(|motor| motors[motor].feedback_position_tolerance);
                 dual_cranks.push(DualCrankEnvelope {
                     linkage: linkage.clone(),
                     motors: paired,
-                    joints: [
-                        JointEnvelope::from_description(description, &linkage.joints[0])?,
-                        JointEnvelope::from_description(description, &linkage.joints[1])?,
-                    ],
-                    motor_position_tolerance,
-                });
-            } else {
-                direct.push(DirectEnvelope {
-                    motor: motor.name.clone(),
-                    joint: JointEnvelope::from_description(description, &motor.coordinate)?,
                 });
             }
         }
         Ok(Self {
-            direct,
             differentials,
             dual_cranks,
             parallel,
@@ -284,29 +245,6 @@ impl MechanicalEnvelope {
         &self,
         commands: &HashMap<MotorName, ImpedanceCommand>,
     ) -> Result<(), MechanicalViolation> {
-        if let Some(motor) = self
-            .motor_damping_kd
-            .keys()
-            .find(|motor| !commands.contains_key(*motor))
-        {
-            return Err(MechanicalViolation {
-                motor: motor.clone(),
-                affected_motors: vec![motor.clone()],
-                violation: SafetyViolation::PositionLimit,
-                detail: "cannot validate an incomplete mechanical command".into(),
-            });
-        }
-        for direct in &self.direct {
-            let command = commands[&direct.motor];
-            validate_joint_target(&direct.joint, command.position, command.velocity).map_err(
-                |(violation, detail)| MechanicalViolation {
-                    motor: direct.motor.clone(),
-                    affected_motors: vec![direct.motor.clone()],
-                    violation,
-                    detail,
-                },
-            )?;
-        }
         for parallel in &self.parallel {
             let states: Vec<_> = parallel
                 .mappings
@@ -355,27 +293,6 @@ impl MechanicalEnvelope {
                         ),
                     },
                 )?;
-            }
-        }
-        for envelope in &self.dual_cranks {
-            let pair = envelope.motors.each_ref().map(|motor| commands[motor]);
-            let solved = envelope
-                .linkage
-                .solve(pair.map(|command| command.position), None)
-                .map_err(|error| envelope.violation(SafetyViolation::PositionLimit, error))?;
-            if !envelope.linkage.contains_pose(solved.pose) {
-                return Err(envelope.violation(
-                    SafetyViolation::PositionLimit,
-                    format_args!(
-                        "pitch {:.4}, roll {:.4} outside URDF position limits",
-                        solved.pose.pitch, solved.pose.roll
-                    ),
-                ));
-            }
-            let velocities = solved.joint_velocity(pair.map(|command| command.velocity));
-            for (joint, velocity) in envelope.joints.iter().zip(velocities) {
-                validate_joint_velocity(joint, velocity)
-                    .map_err(|(violation, detail)| envelope.violation(violation, detail))?;
             }
         }
         Ok(())
@@ -512,20 +429,6 @@ impl MechanicalEnvelope {
                         envelope.linkage.name
                     ))
                 })?;
-            let tolerance = solved.joint_position_tolerance(envelope.motor_position_tolerance);
-            for ((joint, position), tolerance) in envelope
-                .joints
-                .iter()
-                .zip([solved.pose.pitch, solved.pose.roll])
-                .zip(tolerance)
-            {
-                if !((joint.lower - tolerance)..=(joint.upper + tolerance)).contains(&position) {
-                    return Err(FeedbackViolation::UnsafePosition(format!(
-                        "dual-crank {:?} feedback resolves joint {:?} position {position:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {tolerance:.6})",
-                        envelope.linkage.name, joint.name, joint.lower, joint.upper,
-                    )));
-                }
-            }
             *previous = Some(solved);
         }
         Ok(())
@@ -600,13 +503,6 @@ fn validate_joint_target(
             ),
         ));
     }
-    validate_joint_velocity(joint, velocity)
-}
-
-fn validate_joint_velocity(
-    joint: &JointEnvelope,
-    velocity: f64,
-) -> Result<(), (SafetyViolation, String)> {
     if !(-joint.velocity..=joint.velocity).contains(&velocity) {
         return Err((
             SafetyViolation::VelocityLimit,
