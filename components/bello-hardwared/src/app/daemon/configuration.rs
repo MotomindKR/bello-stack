@@ -13,9 +13,11 @@ use tonic::Status;
 
 use super::HardwareDaemon;
 use crate::config::BusTransportConfig;
-use crate::control::GroupState;
+use crate::control::{GroupState, LIFECYCLE_FEEDBACK_POLL};
 use crate::domain::{GroupName, MotorName};
+use crate::hardware::robstride::FeedbackHistory;
 use crate::maintenance;
+use crate::mechanics::{DualCrankFeedbackState, FeedbackViolation};
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(120);
 
@@ -310,6 +312,7 @@ impl HardwareDaemon {
             .find(|(g, _)| *g == name)
             .context("missing motor group")?;
         let deadline = Instant::now() + group.enable_timeout;
+        let mut pair_state = DualCrankFeedbackState::default();
         loop {
             let samples = group
                 .motors
@@ -318,19 +321,32 @@ impl HardwareDaemon {
                     let feedback = self
                         .stopped_feedback_since(motor, since, group.feedback_timeout)
                         .with_context(|| format!("motor {motor}"))?;
-                    Ok((motor.clone(), feedback))
+                    Ok((motor, feedback))
                 })
                 .collect::<Result<HashMap<_, _>>>();
-            match samples {
+            let reason = match samples {
                 Ok(feedback) => {
-                    return group
-                        .mechanical
-                        .validate_feedback_positions(&feedback)
-                        .map_err(anyhow::Error::from);
+                    match group.mechanical.track_feedback_positions(
+                        |motor| feedback.get(motor).cloned().unwrap_or_default(),
+                        &mut pair_state,
+                        Instant::now(),
+                        group.dual_crank_feedback_skew(),
+                        group.feedback_timeout,
+                    ) {
+                        Ok(true) => return Ok(()),
+                        Ok(false) => anyhow!("waiting for dual-crank feedback pairs"),
+                        Err(error @ FeedbackViolation::UnsafePosition(_)) => {
+                            return Err(error.into());
+                        }
+                        Err(error) => error.into(),
+                    }
                 }
-                Err(reason) if Instant::now() >= deadline => return Err(reason),
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                Err(error) => error,
+            };
+            if Instant::now() >= deadline {
+                return Err(reason);
             }
+            std::thread::sleep(LIFECYCLE_FEEDBACK_POLL);
         }
     }
 
@@ -339,10 +355,12 @@ impl HardwareDaemon {
         motor: &MotorName,
         since: Instant,
         timeout: Duration,
-    ) -> Result<robstride_protocol::Feedback> {
-        let sample = self
-            .motor_feedback(motor)
-            .context("no feedback after maintenance")?;
+    ) -> Result<FeedbackHistory> {
+        let mut history = self
+            .motor_workers
+            .feedback_history(motor)
+            .context("motor unavailable")?;
+        let sample = history.latest.context("no feedback after maintenance")?;
         ensure!(
             sample.received >= since && sample.received.elapsed() <= timeout,
             "stale feedback"
@@ -359,6 +377,12 @@ impl HardwareDaemon {
         );
         let status = self.motor_status(motor).context("motor unavailable")?;
         ensure!(status.state.is_online(), "{}", status.detail);
-        Ok(sample.value)
+        history.previous.retain(|sample| {
+            sample.received >= since
+                && sample.received.elapsed() <= timeout
+                && sample.value.fault_bits == 0
+                && sample.value.mode_status == 0
+        });
+        Ok(history)
     }
 }

@@ -5,7 +5,7 @@ mod manager;
 mod spec;
 mod velocity;
 
-pub(crate) use controller::{MotorController, TimedFeedback};
+pub(crate) use controller::{FeedbackHistory, MotorController, TimedFeedback};
 pub(crate) use firmware::FirmwareVersion;
 pub(crate) use health::MotorFaultCause;
 pub(crate) use manager::MotorManager;

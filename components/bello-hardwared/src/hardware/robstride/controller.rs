@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
@@ -10,7 +10,7 @@ use robstride_protocol::{
     stop_frame,
 };
 
-use super::health::{MotorFaultCause, ThermalHealth, classify_feedback};
+use super::health::{MotorFaultCause, RUNNING_MODE_STATUS, ThermalHealth, classify_feedback};
 use super::velocity::MotorVelocityFilter;
 use super::{Feedback, FirmwareVersion, MotorSpec};
 use crate::config::MotorVelocityFilterConfig;
@@ -101,6 +101,44 @@ pub(crate) struct TimedFeedback {
     pub(crate) received: Instant,
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct FeedbackHistory {
+    pub(crate) latest: Option<TimedFeedback>,
+    pub(crate) previous: VecDeque<TimedFeedback>,
+}
+
+impl FeedbackHistory {
+    pub(crate) fn filter(mut self, matches: impl Fn(&TimedFeedback) -> bool) -> Self {
+        self.latest = self.latest.filter(&matches);
+        self.previous.retain(matches);
+        self
+    }
+
+    fn clear(&mut self) {
+        self.latest = None;
+        self.previous.clear();
+    }
+
+    fn record(&mut self, sample: TimedFeedback, history_window: Duration) {
+        if !history_window.is_zero()
+            && let Some(latest) = self.latest
+        {
+            // An extended 8-byte classic CAN frame takes at least 128 µs at 1 Mbit/s.
+            let capacity = history_window.as_micros().div_ceil(128) as usize;
+            while self.previous.back().is_some_and(|oldest| {
+                sample.received.saturating_duration_since(oldest.received) > history_window
+                    || self.previous.len() >= capacity
+            }) {
+                self.previous.pop_back();
+            }
+            if sample.received.saturating_duration_since(latest.received) <= history_window {
+                self.previous.push_front(latest);
+            }
+        }
+        self.latest = Some(sample);
+    }
+}
+
 struct OperatingFeedback {
     since: Instant,
     confirmed: bool,
@@ -116,7 +154,7 @@ struct FirmwareDiscovery {
 struct FeedbackState {
     window: FeedbackWindow,
     filter: MotorVelocityFilter,
-    latest: Option<TimedFeedback>,
+    samples: FeedbackHistory,
     firmware: FirmwareDiscovery,
     operating: Option<OperatingFeedback>,
     current_fault: Option<MotorFault>,
@@ -127,7 +165,7 @@ impl FeedbackState {
     fn refresh(&mut self, window: FeedbackWindow) {
         if self.window != window {
             self.window = window;
-            self.latest = None;
+            self.samples.clear();
             self.firmware = FirmwareDiscovery::default();
             self.operating = None;
             self.filter.reset();
@@ -137,7 +175,7 @@ impl FeedbackState {
 
 pub(crate) struct MotorRecovery<'a> {
     state: RwLockWriteGuard<'a, FeedbackState>,
-    pub(crate) feedback: Feedback,
+    pub(crate) feedback: FeedbackHistory,
 }
 
 impl MotorRecovery<'_> {
@@ -149,6 +187,7 @@ impl MotorRecovery<'_> {
 pub(super) struct FeedbackProcessingConfig {
     pub(super) timeout: Duration,
     pub(super) velocity_filter: MotorVelocityFilterConfig,
+    pub(super) history_window: Duration,
 }
 
 struct MonitoringRequest {
@@ -168,6 +207,7 @@ pub(crate) struct MotorController {
     periodic_reporting: Arc<Mutex<bool>>,
     thermal_health: Arc<Mutex<ThermalHealth>>,
     feedback_timeout: Duration,
+    feedback_history_window: Duration,
     lifecycle: DeviceLifecycle,
     telemetry: Telemetry,
 }
@@ -203,7 +243,7 @@ impl MotorController {
                     feedback_processing.velocity_filter.cutoff_hz,
                     feedback_processing.timeout,
                 ),
-                latest: None,
+                samples: FeedbackHistory::default(),
                 firmware: FirmwareDiscovery::default(),
                 operating: None,
                 current_fault: None,
@@ -213,6 +253,7 @@ impl MotorController {
             periodic_reporting: Arc::new(Mutex::new(true)),
             thermal_health: Arc::new(Mutex::new(ThermalHealth::default())),
             feedback_timeout: feedback_processing.timeout,
+            feedback_history_window: feedback_processing.history_window,
             lifecycle,
             telemetry,
         }
@@ -241,6 +282,7 @@ impl MotorController {
             && bus.state.is_online()
             && bus.transition_count == state.firmware.bus_transition
             && state
+                .samples
                 .latest
                 .is_some_and(|sample| sample.received.elapsed() <= self.feedback_timeout))
         .then_some(state.firmware.version)
@@ -280,7 +322,7 @@ impl MotorController {
         {
             state.firmware.version = Some(FirmwareVersion(version));
             state.firmware.requested = None;
-            if let Some(sample) = state.latest {
+            if let Some(sample) = state.samples.latest {
                 self.update_health(&mut state, sample.value, sample.received);
             }
         }
@@ -297,6 +339,7 @@ impl MotorController {
         if state.window != window
             || state.firmware.version.is_some()
             || !state
+                .samples
                 .latest
                 .is_some_and(|sample| sample.received.elapsed() <= self.feedback_timeout)
             || state
@@ -322,17 +365,29 @@ impl MotorController {
 
     pub(crate) fn feedback(&self) -> Option<TimedFeedback> {
         let state = self.feedback.read();
-        state.latest.filter(|feedback| {
+        state.samples.latest.filter(|feedback| {
             self.bus
                 .feedback_window()
                 .is_some_and(|window| window == state.window && window.accepts(feedback.received))
         })
     }
 
+    pub(crate) fn feedback_history(&self) -> FeedbackHistory {
+        let state = self.feedback.read();
+        let window = self.bus.feedback_window();
+        state.samples.clone().filter(|sample| {
+            window.is_some_and(|window| window == state.window && window.accepts(sample.received))
+                && state.operating.as_ref().is_none_or(|operating| {
+                    sample.received >= operating.since
+                        && sample.value.mode_status == RUNNING_MODE_STATUS
+                })
+        })
+    }
+
     pub(crate) fn control_fault(&self) -> Option<MotorFault> {
         let state = self.feedback.read();
         if self.bus.feedback_window() != Some(state.window)
-            || (state.window != FeedbackWindow::INITIAL && state.latest.is_none())
+            || (state.window != FeedbackWindow::INITIAL && state.samples.latest.is_none())
         {
             return Some(MotorFault {
                 cause: MotorFaultCause::Communication,
@@ -365,7 +420,7 @@ impl MotorController {
             && self.bus.feedback_window() == Some(state.window)
             && state.latched_fault.is_none()
             && self.lifecycle.state().is_online()
-            && state.latest.is_some_and(|feedback| {
+            && state.samples.latest.is_some_and(|feedback| {
                 feedback.received >= operating.since
                     && feedback.received.elapsed() <= self.feedback_timeout
             })
@@ -373,7 +428,7 @@ impl MotorController {
 
     pub(crate) fn recovery_feedback(&self) -> Option<MotorRecovery<'_>> {
         let state = self.feedback.write();
-        let latest = state.latest?;
+        let latest = state.samples.latest?;
         if self.bus.feedback_window() != Some(state.window)
             || !self.bus.status().state.is_online()
             || !self.lifecycle.state().is_online()
@@ -383,8 +438,11 @@ impl MotorController {
             return None;
         }
         Some(MotorRecovery {
+            feedback: state
+                .samples
+                .clone()
+                .filter(|sample| sample.value.fault_bits == 0),
             state,
-            feedback: latest.value,
         })
     }
 
@@ -394,7 +452,7 @@ impl MotorController {
         *self.monitoring_request.lock() = None;
         {
             let mut state = self.feedback.write();
-            state.latest = None;
+            state.samples.clear();
             state.operating = None;
             state.filter.reset();
         }
@@ -572,7 +630,7 @@ impl MotorController {
         let Some(operating) = &state.operating else {
             return;
         };
-        let stale_for = match state.latest {
+        let stale_for = match state.samples.latest {
             Some(feedback) if feedback.received >= operating.since => feedback.received.elapsed(),
             _ => operating.since.elapsed(),
         };
@@ -601,17 +659,20 @@ impl MotorController {
                 return;
             };
             state.refresh(window);
-            if state.latest.is_some_and(|previous| {
+            if state.samples.latest.is_some_and(|previous| {
                 received.saturating_duration_since(previous.received) > self.feedback_timeout
             }) {
                 state.firmware = FirmwareDiscovery::default();
             }
             let published_velocity = state.filter.apply(value.velocity, received);
-            state.latest = Some(TimedFeedback {
-                value,
-                published_velocity,
-                received,
-            });
+            state.samples.record(
+                TimedFeedback {
+                    value,
+                    published_velocity,
+                    received,
+                },
+                self.feedback_history_window,
+            );
             self.update_health(&mut state, value, received);
             published_velocity
         };

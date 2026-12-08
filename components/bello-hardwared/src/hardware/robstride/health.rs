@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use super::{Feedback, MotorSpec};
 
-const RUNNING_MODE_STATUS: u8 = 2;
+pub(super) const RUNNING_MODE_STATUS: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MotorFaultCause {

@@ -260,9 +260,14 @@ Each reference must satisfy its motor's command limits and maximum position
 step. At a stop, a position error can sustain torque even with zero feedforward
 torque. The daemon's torque check applies to the feedforward field.
 
-Motor feedback position checks allow the configured
-feedback-position tolerance at a limit; it defaults to two protocol
-quantization intervals. Mini ankle feedback propagates shaft uncertainty through the inverse Jacobian at the reconstructed pose.
+Hardwared reconstructs each Mini ankle from two shaft readings received within
+half a group control period, up to the feedback timeout. At 300 Hz the maximum
+separation is 1.67 ms. Robstride reports carry no device timestamp, so the
+comparison uses host receive times. The group waits for a new pair during a
+brief delay and faults with `stale_feedback` if a shaft or a pair times out.
+A paired reading outside the allowed travel faults with `safe_position`.
+The linkage solver propagates the configured shaft position tolerance through
+the inverse Jacobian at the reconstructed pose.
 
 Parallel simple transmissions resolve each actuator onto the same joint.
 Complete command batches must request matching joint positions and velocities;
@@ -286,8 +291,9 @@ still saturates gains to the physical model encoding range.
 
 One shared motor feedback thread routes frames to motor controllers and
 runs the health scan. Its scan period is one quarter of the smallest configured
-group feedback timeout, clamped to 1--20 ms. A motor stores its latest sample
-and receive timestamp; feedback is not averaged. See
+group feedback timeout, clamped to 1--20 ms. Each motor stores its latest
+sample and host receive time. Dual-crank ankle drives also retain recent
+samples so the daemon can pair reports that arrive between control ticks. See
 `manager.rs` in the [hardware modules](../components/bello-hardwared/src/hardware).
 
 Motor health considers:

@@ -7,6 +7,8 @@ use crate::config::{CommandTransmission, FaultPolicyConfig, GroupConfig};
 use crate::domain::{GroupName, MotorName};
 use crate::mechanics::MechanicalEnvelope;
 
+pub(crate) const LIFECYCLE_FEEDBACK_POLL: Duration = Duration::from_millis(5);
+
 #[derive(Clone, Debug)]
 pub(crate) struct GroupSpec {
     pub(crate) name: GroupName,
@@ -30,6 +32,16 @@ impl GroupSpec {
 
     pub fn command_refresh_period(&self) -> Duration {
         Duration::from_secs_f64(1.0 / self.command_refresh_rate_hz)
+    }
+
+    pub(crate) fn dual_crank_feedback_skew(&self) -> Duration {
+        // Command replies arrive in bursts. A full control period could pair adjacent bursts.
+        (self.period() / 2).min(self.feedback_timeout)
+    }
+
+    pub(crate) fn dual_crank_feedback_history(&self) -> Duration {
+        (self.period().max(LIFECYCLE_FEEDBACK_POLL) + self.dual_crank_feedback_skew())
+            .min(self.feedback_timeout)
     }
 }
 

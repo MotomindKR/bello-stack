@@ -182,13 +182,20 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
     })?;
     hardwared.restart()?;
     let client = connect(&mut hardwared, &endpoint).await?;
-    start(&client, MIXED).await?;
+    let lease = start(&client, MIXED).await?;
     verify_feet(&client, &kinematics).await?;
     feedback.send(FixtureFeedback {
         position: LEFT_ROLL_20_DEG,
         missing: None,
     })?;
     wait_for_fault(&client, GroupCause::SafePosition).await?;
+    assert_eq!(scenario::recover(&client, &lease).await?, GroupState::Fault);
+    feedback.send(FixtureFeedback {
+        position: MIXED,
+        missing: None,
+    })?;
+    verify_feet(&client, &kinematics).await?;
+    assert_eq!(scenario::recover(&client, &lease).await?, GroupState::Idle);
     Ok(())
 }
 
