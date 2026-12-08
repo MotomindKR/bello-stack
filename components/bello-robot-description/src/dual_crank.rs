@@ -77,6 +77,10 @@ pub struct DualCrankSolution {
 }
 
 impl DualCrankSolution {
+    pub fn motor_velocity(&self, joint_velocity: [f64; 2]) -> [f64; 2] {
+        (self.jacobian * Vector2::from(joint_velocity)).into()
+    }
+
     pub fn joint_velocity(&self, motor_velocity: [f64; 2]) -> [f64; 2] {
         (self.inverse * Vector2::from(motor_velocity)).into()
     }
@@ -270,6 +274,36 @@ impl DualCrank {
         motors: [f64; 2],
         previous: Option<DualCrankPose>,
     ) -> Result<DualCrankSolution, DualCrankError> {
+        self.solve_in(
+            motors,
+            previous,
+            self.lower.add_scalar(-FEEDBACK_MARGIN),
+            self.upper.add_scalar(FEEDBACK_MARGIN),
+        )
+    }
+
+    /// Decode a shaft command in the characterized assembly domain, including overtravel.
+    pub fn solve_target(
+        &self,
+        motors: [f64; 2],
+        pitch: [f64; 2],
+        roll: [f64; 2],
+    ) -> Result<DualCrankSolution, DualCrankError> {
+        self.solve_in(
+            motors,
+            None,
+            Vector2::new(pitch[0], roll[0]),
+            Vector2::new(pitch[1], roll[1]),
+        )
+    }
+
+    fn solve_in(
+        &self,
+        motors: [f64; 2],
+        previous: Option<DualCrankPose>,
+        lower: Vector2<f64>,
+        upper: Vector2<f64>,
+    ) -> Result<DualCrankSolution, DualCrankError> {
         if !motors.iter().all(|m| m.is_finite()) {
             return Err(DualCrankError::NonFinite);
         }
@@ -282,8 +316,6 @@ impl DualCrank {
             return Err(DualCrankError::Unreachable);
         }
         let cranks = std::array::from_fn(|i| self.rods[i].crank_at(motors[i]));
-        let lower = self.lower.add_scalar(-FEEDBACK_MARGIN);
-        let upper = self.upper.add_scalar(FEEDBACK_MARGIN);
         let clamp = |pose: Vector2<f64>| pose.sup(&lower).inf(&upper);
         let mut solution: Option<DualCrankSolution> = None;
         let mut singular = false;

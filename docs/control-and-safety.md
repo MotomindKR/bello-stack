@@ -254,10 +254,20 @@ Runtime command validation remains in the group and motor-policy boundary
 because it depends on current ownership, state, command age, and feedback. See
 [`control/command_policy.rs`](../components/bello-hardwared/src/control/command_policy.rs).
 
-The scalar policy runs before the mechanical-envelope policy. Direct URDF
-limits narrow the scalar ranges. For Bello Mini, the two shaft targets must assemble a reachable ankle pitch and roll on the CAD assembly branch. The local Jacobian maps commanded shaft velocities back to pitch and roll for the joint-limit check. Descriptions with a linear differential retain their declared reduction matrix. A coupled target violation is
-never independently clamped; it rejects the batch unless any affected motor
-selects fault behavior. Motor feedback position checks allow the configured
+Direct URDF limits narrow the scalar motor ranges. The Mini lower-body group sets
+`dual_crank_clamp_domain` to the pitch and roll ranges in radians over which
+its shaft commands can be decoded. Hardwared reconstructs each ankle target on
+the CAD assembly branch and clamps pitch and roll to the physical URDF stops
+(±40° pitch, ±15° roll). At a stop it zeroes the outward joint velocity and
+preserves inward and tangential velocity. It maps the result back to both
+shafts, checks the final shaft limits and position step, and reports a clamp
+event for an adjusted target. The next step starts from the accepted target.
+An ambiguous, singular or unreachable shaft pair rejects the batch or faults
+the group according to motor policy. Groups without a clamp domain retain
+reject/fault behavior for coupled position violations. Linear differentials
+use their declared reduction matrix.
+
+Motor feedback position checks allow the configured
 feedback-position tolerance at a limit; it defaults to two protocol
 quantization intervals. Mini ankle feedback propagates shaft uncertainty through the inverse Jacobian at the reconstructed pose.
 

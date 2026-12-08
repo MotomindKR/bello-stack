@@ -363,3 +363,52 @@ fn ankle_solve_timing() {
         }
     }
 }
+
+#[test]
+fn mini_stop_box_and_overtravel_use_the_same_assembly_branch() {
+    let mini = RobotDescription::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../descriptions/bello_mini/urdf/bello_mini.urdf"),
+    )
+    .unwrap();
+    let cad = fixture();
+    let pitch_range = [-45_f64.to_radians(), 45_f64.to_radians()];
+    let roll_range = [-35_f64.to_radians(), 35_f64.to_radians()];
+    for ankle in mini.dual_cranks() {
+        for pitch in (-40..=40).step_by(5) {
+            for roll in (-15..=15).step_by(5) {
+                let q = pose(f64::from(pitch), f64::from(roll));
+                let shafts = ankle.motors(q).unwrap().motors;
+                let out = ankle.solve_target(shafts, pitch_range, roll_range).unwrap();
+                assert!(
+                    (out.pose.pitch - q.pitch)
+                        .abs()
+                        .max((out.pose.roll - q.roll).abs())
+                        < 1e-7
+                );
+            }
+        }
+        for (p, r) in [
+            (0., 20.),
+            (0., -20.),
+            (45., 0.),
+            (-45., 0.),
+            (42., 16.),
+            (-42., -16.),
+        ] {
+            let q = pose(p, r);
+            let shafts = cad.dual_cranks()[0].motors(q).unwrap().motors;
+            assert!(ankle.motors(q).is_err());
+            assert!(ankle.solve(shafts, None).is_err());
+            let recovered = ankle
+                .solve_target(shafts, pitch_range, roll_range)
+                .unwrap_or_else(|e| panic!("{p} {r}: {e}"));
+            assert!(
+                (recovered.pose.pitch - q.pitch)
+                    .abs()
+                    .max((recovered.pose.roll - q.roll).abs())
+                    < 1e-7
+            );
+        }
+    }
+}

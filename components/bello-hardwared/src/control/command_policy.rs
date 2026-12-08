@@ -27,12 +27,6 @@ pub(crate) struct CommandPolicyIssue {
     pub(crate) command_rejected: bool,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct CommandPolicyReport {
-    pub(crate) command: ImpedanceCommand,
-    pub(crate) issues: Vec<CommandPolicyIssue>,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum PositionReference {
     Measured(f64),
@@ -81,7 +75,7 @@ pub(crate) fn check_command(
     command: ImpedanceCommand,
     position_reference: Option<PositionReference>,
     motor: &MotorSpec,
-) -> CommandPolicyReport {
+) -> Vec<CommandPolicyIssue> {
     let mut issues = Vec::new();
     for (label, value) in [
         ("position", command.position),
@@ -102,7 +96,7 @@ pub(crate) fn check_command(
         }
     }
     if !issues.is_empty() {
-        return CommandPolicyReport { command, issues };
+        return issues;
     }
 
     let limits = [
@@ -159,7 +153,7 @@ pub(crate) fn check_command(
         }
     }
 
-    CommandPolicyReport { command, issues }
+    issues
 }
 
 #[cfg(test)]
@@ -193,9 +187,8 @@ command_policy: { limit: reject }
             None,
             &motor,
         );
-        assert_eq!(report.command.position, motor.limits.position_max + 1.0);
-        assert!(!report.issues[0].command_modified);
-        assert!(report.issues[0].command_rejected);
+        assert!(!report[0].command_modified);
+        assert!(report[0].command_rejected);
     }
 
     #[test]
@@ -209,10 +202,9 @@ command_policy: { limit: reject }
             None,
             &motor,
         );
-        assert_eq!(report.command.torque, motor.limits.torque_max + 1.0);
-        assert_eq!(report.issues[0].violation, SafetyViolation::TorqueLimit);
-        assert!(!report.issues[0].command_modified);
-        assert!(report.issues[0].command_rejected);
+        assert_eq!(report[0].violation, SafetyViolation::TorqueLimit);
+        assert!(!report[0].command_modified);
+        assert!(report[0].command_rejected);
     }
 
     #[test]
@@ -240,8 +232,7 @@ command_policy: { limit: reject }
             ..Default::default()
         };
         let report = check_command(command, None, &motor);
-        assert!(report.issues.is_empty());
-        assert_eq!(report.command, command);
+        assert!(report.is_empty());
     }
 
     #[test]
@@ -256,8 +247,8 @@ command_policy: { limit: reject }
             Some(PositionReference::Measured(0.0)),
             &motor,
         );
-        assert_eq!(report.issues[0].check, CommandPolicyCheck::PositionStep);
-        assert!(report.issues[0].detail.contains("measured position"));
+        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
+        assert!(report[0].detail.contains("measured position"));
 
         let report = check_command(
             ImpedanceCommand {
@@ -267,8 +258,8 @@ command_policy: { limit: reject }
             Some(PositionReference::PreviousTarget(0.25)),
             &motor,
         );
-        assert_eq!(report.issues[0].check, CommandPolicyCheck::PositionStep);
-        assert!(report.issues[0].detail.contains("previous accepted target"));
+        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
+        assert!(report[0].detail.contains("previous accepted target"));
     }
 
     #[test]
@@ -278,13 +269,13 @@ command_policy: { limit: reject }
         motor.command_policy.position_step = CommandBehavior::Reject;
         let command = ImpedanceCommand::default();
         let at_limit = check_command(command, Some(PositionReference::Measured(-0.75)), &motor);
-        assert!(at_limit.issues.is_empty());
+        assert!(at_limit.is_empty());
 
         let report = check_command(command, Some(PositionReference::Measured(-0.76)), &motor);
-        assert_eq!(report.issues.len(), 1);
-        assert_eq!(report.issues[0].check, CommandPolicyCheck::PositionStep);
-        assert_eq!(report.issues[0].behavior, CommandBehavior::Reject);
-        assert!(report.issues[0].command_rejected);
+        assert_eq!(report.len(), 1);
+        assert_eq!(report[0].check, CommandPolicyCheck::PositionStep);
+        assert_eq!(report[0].behavior, CommandBehavior::Reject);
+        assert!(report[0].command_rejected);
     }
 
     #[test]

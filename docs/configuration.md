@@ -354,9 +354,8 @@ motor must stay at or below `temperature_recovery_c` continuously for
 fault remains latched until explicit recovery.
 
 Scalar `limit` and `position_step` policy behavior values are `reject` and
-`fault`. Hardwared never repairs targets. Scalar limits apply to position,
-velocity, and feedforward torque. Clients must constrain their requests before
-submission, including coupled-joint bounds and maximum position steps.
+`fault`. Scalar limits apply to position, velocity, and feedforward torque.
+The position-step policy uses the shaft target that the daemon will send.
 Finite `kp` and `kd` values are passed through without a hardwared gain guard;
 the Type-1 encoder saturates them to the model's representable range.
 
@@ -372,10 +371,14 @@ coordinates receive conservative independent ranges for inventory and scalar
 admission, then every complete group command is transformed into joint space
 and checked against the exact coupled position and velocity limits. Hardwared
 does not compute impedance-derived torque or enforce a coupled differential
-effort envelope. Feedforward torque remains subject to each actuator's scalar
-clamp.
+effort envelope. Each actuator's scalar policy enforces its feedforward torque limit.
 
 ### Hardware-description `motor_groups`
+
+`dual_crank_clamp_domain` enables joint-stop clamping for the group's dual cranks.
+Its `pitch` and `roll` pairs give the lower and upper angles in radians in which
+shaft targets can be decoded on the characterized assembly branch. Each range
+must contain the corresponding URDF stops. See [command admission](control-and-safety.md#validation-boundaries).
 
 A group is an arbitrary synchronized control and ownership unit. It is not tied
 to body regions or to a single CAN interface. Groups may span buses, and

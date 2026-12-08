@@ -257,6 +257,7 @@ impl ResolvedTopology {
                 &spec.motors,
                 &motor_specs,
                 raw.parallel_feedback_position_tolerance,
+                raw.dual_crank_clamp_domain,
             )?;
             if groups.insert(spec.name.clone(), spec).is_some() {
                 bail!("duplicate group name {}", raw.name);
@@ -573,7 +574,7 @@ motor_groups:
                 feedback.get_mut(motor).unwrap().position = position;
             }
             assert_eq!(
-                group.mechanical.validate_targets(&commands).is_ok(),
+                group.mechanical.resolve_targets(&commands).is_ok(),
                 command_ok
             );
             assert_eq!(
@@ -658,9 +659,9 @@ motor_groups:
 
         commands.get_mut(&first).unwrap().position = -0.25;
         commands.get_mut(&second).unwrap().position = 0.5;
-        group.mechanical.validate_targets(&commands).unwrap();
+        group.mechanical.resolve_targets(&commands).unwrap();
         commands.get_mut(&second).unwrap().position = 0.6;
-        let error = group.mechanical.validate_targets(&commands).unwrap_err();
+        let error = group.mechanical.resolve_targets(&commands).unwrap_err();
         assert!(error.detail.contains("targets disagree"));
         assert_eq!(error.affected_motors, vec![first, second.clone()]);
 
@@ -740,35 +741,47 @@ motor_groups:
     }
 
     #[test]
-    fn direct_envelope_checks_position_and_velocity() {
-        let topology = ResolvedTopology::resolve(transmission_config()).unwrap();
-        let group = &topology.groups[&GroupName::from("direct")];
-        let motor = MotorName::from("direct");
-        let spec = &topology.motors[&motor].spec;
-        assert_eq!(
-            (spec.limits.torque_min, spec.limits.torque_max),
-            (-5.0, 5.0)
-        );
-        assert_eq!(
-            (spec.health.safe_position_min, spec.health.safe_position_max),
-            (-1.25, 1.5)
-        );
-        let mut commands = neutral_commands(group);
-
-        commands.get_mut(&motor).unwrap().position = 1.5;
-        group.mechanical.validate_targets(&commands).unwrap();
-        commands.get_mut(&motor).unwrap().position = 1.6;
-        let position = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert_eq!(position.violation, SafetyViolation::PositionLimit);
-
-        commands.get_mut(&motor).unwrap().position = 0.0;
-        commands.get_mut(&motor).unwrap().velocity = 4.1;
-        let velocity = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert_eq!(velocity.violation, SafetyViolation::VelocityLimit);
-
-        commands.remove(&motor);
-        let incomplete = group.mechanical.validate_targets(&commands).unwrap_err();
-        assert!(incomplete.detail.contains("incomplete mechanical command"));
+    fn mini_stop_removes_outward_velocity_and_preserves_inward_velocity() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let topology = ResolvedTopology::load(root.join("config/bello-mini-sim.yaml")).unwrap();
+        let group = &topology.groups[&GroupName::from("lower_body")];
+        let cad = RobotDescription::load(
+            &root.join("../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf"),
+        )
+        .unwrap();
+        let ankle = &cad.dual_cranks()[0];
+        let pose = |roll: f64| bello_robot_description::DualCrankPose {
+            pitch: 0.0,
+            roll: roll.to_radians(),
+        };
+        let stop = ankle.motors(pose(15.0)).unwrap();
+        for target in [15.0, 20.0] {
+            let input = ankle.motors(pose(target)).unwrap();
+            for roll_rate in [-1.0, 1.0] {
+                let mut commands = neutral_commands(group);
+                let rates = input.motor_velocity([0.2, roll_rate]);
+                for (i, rod) in ankle.rods.iter().enumerate() {
+                    commands.insert(
+                        MotorName::from(rod.coordinate.as_str()),
+                        ImpedanceCommand {
+                            position: input.motors[i],
+                            velocity: rates[i],
+                            torque: 1.0,
+                            kp: 10.0,
+                            kd: 0.5,
+                        },
+                    );
+                }
+                commands.extend(group.mechanical.resolve_targets(&commands).unwrap());
+                let expected = stop.motor_velocity([0.2, roll_rate.min(0.0)]);
+                for (i, rod) in ankle.rods.iter().enumerate() {
+                    let applied = commands[&MotorName::from(rod.coordinate.as_str())];
+                    assert!((applied.position - stop.motors[i]).abs() < 1e-7);
+                    assert!((applied.velocity - expected[i]).abs() < 1e-7);
+                    assert_eq!((applied.kp, applied.kd, applied.torque), (10.0, 0.5, 1.0));
+                }
+            }
+        }
     }
 
     #[test]
@@ -778,12 +791,12 @@ motor_groups:
         let mut commands = neutral_commands(group);
         let first = MotorName::from("diff_a");
         let second = MotorName::from("diff_b");
-        group.mechanical.validate_targets(&commands).unwrap();
+        group.mechanical.resolve_targets(&commands).unwrap();
 
         for (a, b, joint) in [(0.5, 0.5, "roll_joint"), (0.625, -0.625, "pitch_joint")] {
             commands.get_mut(&first).unwrap().position = a;
             commands.get_mut(&second).unwrap().position = b;
-            let error = group.mechanical.validate_targets(&commands).unwrap_err();
+            let error = group.mechanical.resolve_targets(&commands).unwrap_err();
             assert_eq!(error.violation, SafetyViolation::PositionLimit);
             assert!(error.detail.contains(joint));
         }
@@ -792,7 +805,7 @@ motor_groups:
             command.position = 0.0;
             command.velocity = 3.0;
         }
-        let velocity = group.mechanical.validate_targets(&commands).unwrap_err();
+        let velocity = group.mechanical.resolve_targets(&commands).unwrap_err();
         assert_eq!(velocity.violation, SafetyViolation::VelocityLimit);
         assert!(velocity.detail.contains("roll_joint"));
     }
