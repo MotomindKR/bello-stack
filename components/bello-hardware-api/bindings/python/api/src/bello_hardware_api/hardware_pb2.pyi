@@ -750,7 +750,7 @@ class StartControlResponse(_message.Message):
     state: GroupState
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
-class StartJointControlRequest(_message.Message):
+class StartJointReferenceControlRequest(_message.Message):
     __slots__ = ("group", "lease_token", "valid_for_ms", "commands", "motor_gains")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
@@ -858,7 +858,7 @@ class StreamCommandsRequest(_message.Message):
     commands: _containers.RepeatedCompositeFieldContainer[MotorCommand]
     def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[MotorCommand, _Mapping]]] = ...) -> None: ...
 
-class StreamJointCommandsRequest(_message.Message):
+class StreamJointReferencesRequest(_message.Message):
     __slots__ = ("group", "lease_token", "sequence", "valid_for_ms", "commands", "motor_gains")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]

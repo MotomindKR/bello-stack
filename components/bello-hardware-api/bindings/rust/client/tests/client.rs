@@ -99,8 +99,8 @@ struct Recorded {
     lifecycle: Vec<LifecycleCall>,
     starts: Vec<StartControlRequest>,
     commands: Vec<StreamCommandsRequest>,
-    joint_starts: Vec<StartJointControlRequest>,
-    joint_commands: Vec<StreamJointCommandsRequest>,
+    joint_starts: Vec<StartJointReferenceControlRequest>,
+    joint_commands: Vec<StreamJointReferencesRequest>,
     telemetry: Vec<WatchTelemetryRequest>,
     subscription_errors: VecDeque<Status>,
     maintenance_calls: Vec<&'static str>,
@@ -144,7 +144,7 @@ impl FakeHardware {
 impl HardwareService for FakeHardware {
     type WatchTelemetryStream = ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = ResponseStream<StreamCommandsResponse>;
-    type StreamJointCommandsStream = Self::StreamCommandsStream;
+    type StreamJointReferencesStream = Self::StreamCommandsStream;
     type WatchFramesStream = ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
@@ -535,9 +535,9 @@ impl HardwareService for FakeHardware {
         }))
     }
 
-    async fn start_joint_control(
+    async fn start_joint_reference_control(
         &self,
-        request: Request<StartJointControlRequest>,
+        request: Request<StartJointReferenceControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
         self.state
             .lock()
@@ -590,10 +590,10 @@ impl HardwareService for FakeHardware {
         }))
     }
 
-    async fn stream_joint_commands(
+    async fn stream_joint_references(
         &self,
-        request: Request<Streaming<StreamJointCommandsRequest>>,
-    ) -> Result<Response<Self::StreamJointCommandsStream>, Status> {
+        request: Request<Streaming<StreamJointReferencesRequest>>,
+    ) -> Result<Response<Self::StreamJointReferencesStream>, Status> {
         let mut requests = request.into_inner();
         let state = Arc::clone(&self.state);
         Ok(Response::new(Box::pin(async_stream::try_stream! {

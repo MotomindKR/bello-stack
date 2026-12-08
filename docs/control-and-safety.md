@@ -126,8 +126,8 @@ and [`control/group_handle.rs`](../components/bello-hardwared/src/control/group_
 ## Motor and joint control
 
 Start motor control with `StartControl` and update it with `StreamCommands`.
-Start joint control with `StartJointControl` and update it with
-`StreamJointCommands`. A joint batch names every entry in the group's
+Start joint control with `StartJointReferenceControl` and update it with
+`StreamJointReferences`. A joint batch names every entry in the group's
 `commandable_joints` inventory exactly once. An empty list means the group
 supports only motor commands. Stop control before changing command space.
 

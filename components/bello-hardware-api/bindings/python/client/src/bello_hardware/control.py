@@ -33,8 +33,8 @@ from .types import ControlState, CoordinateTarget, JointTarget, MotorGains
 if TYPE_CHECKING:
     from ._inventory import MotorGroup
 
-_StartRequest = proto.StartControlRequest | proto.StartJointControlRequest
-_StreamRequest = proto.StreamCommandsRequest | proto.StreamJointCommandsRequest
+_StartRequest = proto.StartControlRequest | proto.StartJointReferenceControlRequest
+_StreamRequest = proto.StreamCommandsRequest | proto.StreamJointReferencesRequest
 _Targets = Mapping[str, CoordinateTarget | JointTarget]
 
 
@@ -88,7 +88,7 @@ class _CommandStream:
         self._closed: BaseException | None = None
         try:
             stub = session.group._robot._stub
-            method = stub.StreamJointCommands if session._joint_control else stub.StreamCommands
+            method = stub.StreamJointReferences if session._joint_control else stub.StreamCommands
             self._call = method(self._request_iterator())
         except grpc.RpcError as error:
             raise control_rpc_error("command stream", error) from error
@@ -359,7 +359,7 @@ class ControlSession:
         self, targets: _Targets, motor_gains: Mapping[str, MotorGains] | None
     ) -> _StartRequest:
         if self._joint_control:
-            return proto.StartJointControlRequest(
+            return proto.StartJointReferenceControlRequest(
                 group=self._group.name,
                 lease_token=self._token,
                 valid_for_ms=self._command_validity_ms,
@@ -380,7 +380,7 @@ class ControlSession:
             self._stream = _CommandStream(self)
             self._set_state(ControlState.UNCERTAIN)
             stub = self._group._robot._stub
-            method = stub.StartJointControl if self._joint_control else stub.StartControl
+            method = stub.StartJointReferenceControl if self._joint_control else stub.StartControl
             response = self._unary(f"{operation} control", method, request)
             self._expect(operation, proto.GROUP_STATE_RUNNING, response.state)
             self._stream.mark_running()
@@ -530,7 +530,7 @@ class ControlSession:
     ) -> CommandReceipt:
         request: _StreamRequest
         if self._joint_control:
-            request = proto.StreamJointCommandsRequest(
+            request = proto.StreamJointReferencesRequest(
                 group=self._group.name,
                 lease_token=self._token,
                 valid_for_ms=self._command_validity_ms,

@@ -18,7 +18,7 @@ impl HardwareService for Hardware {
         Pin<Box<dyn Stream<Item = Result<api::WatchTelemetryResponse, Status>> + Send>>;
     type StreamCommandsStream =
         Pin<Box<dyn Stream<Item = Result<api::StreamCommandsResponse, Status>> + Send>>;
-    type StreamJointCommandsStream = Self::StreamCommandsStream;
+    type StreamJointReferencesStream = Self::StreamCommandsStream;
     type WatchFramesStream =
         Pin<Box<dyn Stream<Item = Result<api::WatchFramesResponse, Status>> + Send>>;
 
@@ -139,9 +139,9 @@ impl HardwareService for Hardware {
     ) -> Result<Response<api::StartControlResponse>, Status> {
         unreachable!()
     }
-    async fn start_joint_control(
+    async fn start_joint_reference_control(
         &self,
-        _: Request<api::StartJointControlRequest>,
+        _: Request<api::StartJointReferenceControlRequest>,
     ) -> Result<Response<api::StartControlResponse>, Status> {
         unreachable!()
     }
@@ -169,10 +169,10 @@ impl HardwareService for Hardware {
     ) -> Result<Response<Self::StreamCommandsStream>, Status> {
         unreachable!()
     }
-    async fn stream_joint_commands(
+    async fn stream_joint_references(
         &self,
-        _: Request<tonic::Streaming<api::StreamJointCommandsRequest>>,
-    ) -> Result<Response<Self::StreamJointCommandsStream>, Status> {
+        _: Request<tonic::Streaming<api::StreamJointReferencesRequest>>,
+    ) -> Result<Response<Self::StreamJointReferencesStream>, Status> {
         unreachable!()
     }
 }

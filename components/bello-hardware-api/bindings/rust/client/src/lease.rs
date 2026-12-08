@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{
     AcquireLeaseRequest, DisableGroupRequest, EnableGroupRequest, GroupState, RecoverGroupRequest,
-    ReleaseLeaseRequest, RenewLeaseRequest, StartControlRequest, StartJointControlRequest,
+    ReleaseLeaseRequest, RenewLeaseRequest, StartControlRequest, StartJointReferenceControlRequest,
     StopControlRequest,
 };
 use tokio::sync::watch;
@@ -117,7 +117,7 @@ impl GroupLease {
                 motor_gains,
             } => {
                 client
-                    .start_joint_control(StartJointControlRequest {
+                    .start_joint_reference_control(StartJointReferenceControlRequest {
                         group: self.group.clone(),
                         lease_token: self.token.clone(),
                         valid_for_ms,

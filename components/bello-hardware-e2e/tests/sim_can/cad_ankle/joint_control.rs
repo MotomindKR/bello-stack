@@ -4,7 +4,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use bello_hardware_api::{
     AcquireLeaseResponse, CommandResult, GroupCause, GroupState, JointCommand, MotorGains,
-    StartJointControlRequest, StreamCommandsRequest, StreamJointCommandsRequest,
+    StartJointReferenceControlRequest, StreamCommandsRequest, StreamJointReferencesRequest,
 };
 use robstride_protocol::ControlCommand;
 use tokio::sync::mpsc;
@@ -90,11 +90,11 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
 
     let (submit, commands) = mpsc::channel(1);
     let mut replies = client
-        .stream_joint_commands(ReceiverStream::new(commands))
+        .stream_joint_references(ReceiverStream::new(commands))
         .await?
         .into_inner();
     let send = |sequence, valid_for_ms, commands| {
-        submit.send(StreamJointCommandsRequest {
+        submit.send(StreamJointReferencesRequest {
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             sequence,
@@ -122,7 +122,7 @@ async fn joint_control_updates_both_ankles_until_the_streamed_target_expires() -
     scenario::require_command_result(&mut replies, 3, CommandResult::Unsafe).await?;
     // A joint target cannot silently fall back to host PD or change a shaft's gains.
     submit
-        .send(StreamJointCommandsRequest {
+        .send(StreamJointReferencesRequest {
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             sequence: 4,
@@ -218,14 +218,14 @@ async fn on_update_joint_control_expires_and_faults_before_sending_excess_effort
     start_joints(&mut client, &lease, START_VALID_FOR_MS).await?;
     let (submit, commands) = mpsc::channel(1);
     let mut replies = client
-        .stream_joint_commands(ReceiverStream::new(commands))
+        .stream_joint_references(ReceiverStream::new(commands))
         .await?
         .into_inner();
     let mut targets = joint_targets(STREAM_POSITION);
     targets[0].torque_feedforward = 7.0;
     targets[1].torque_feedforward = -1.6;
     submit
-        .send(StreamJointCommandsRequest {
+        .send(StreamJointReferencesRequest {
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             sequence: 2,
@@ -284,7 +284,7 @@ async fn start_joints(
     valid_for_ms: u64,
 ) -> Result<()> {
     let state = client
-        .start_joint_control(StartJointControlRequest {
+        .start_joint_reference_control(StartJointReferenceControlRequest {
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             valid_for_ms,

@@ -18,7 +18,7 @@ service HardwareService {
   rpc StartControl(StartControlRequest) returns (StartControlResponse);
   // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
-  rpc StartJointControl(StartJointControlRequest) returns (StartControlResponse);
+  rpc StartJointReferenceControl(StartJointReferenceControlRequest) returns (StartControlResponse);
   rpc StopControl(StopControlRequest) returns (StopControlResponse);
   rpc DisableGroup(DisableGroupRequest) returns (DisableGroupResponse);
   rpc RecoverGroup(RecoverGroupRequest) returns (RecoverGroupResponse);
@@ -27,7 +27,7 @@ service HardwareService {
   rpc StreamCommands(stream StreamCommandsRequest) returns (stream StreamCommandsResponse);
   // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
-  rpc StreamJointCommands(stream StreamJointCommandsRequest) returns (stream StreamCommandsResponse);
+  rpc StreamJointReferences(stream StreamJointReferencesRequest) returns (stream StreamCommandsResponse);
   rpc GetHandState(GetHandStateRequest) returns (GetHandStateResponse);
   rpc SetHandPositions(SetHandPositionsRequest) returns (SetHandPositionsResponse);
 }
@@ -488,7 +488,7 @@ message StartControlResponse {
   GroupState state = 1;
 }
 
-message StartJointControlRequest {
+message StartJointReferenceControlRequest {
   string group = 1;
   string lease_token = 2;
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
@@ -562,7 +562,7 @@ message StreamCommandsRequest {
   repeated MotorCommand commands = 5;
 }
 
-message StreamJointCommandsRequest {
+message StreamJointReferencesRequest {
   string group = 1;
   string lease_token = 2;
   uint64 sequence = 3;

@@ -100,8 +100,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self.inventory = valid_inventory_response()
         self.hand_state = proto.GetHandStateResponse()
         self.hand_commands: list[proto.SetHandPositionsRequest] = []
-        self.joint_starts: list[proto.StartJointControlRequest] = []
-        self.joint_commands: list[proto.StreamJointCommandsRequest] = []
+        self.joint_starts: list[proto.StartJointReferenceControlRequest] = []
+        self.joint_commands: list[proto.StreamJointReferencesRequest] = []
         self.inventory_failure: grpc.StatusCode | None = None
         self.state = proto.GROUP_STATE_IDLE
         self.token = "test-token"
@@ -202,8 +202,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
             context.abort(self.start_failure, "test start response failure")
         return proto.StartControlResponse(state=proto.GROUP_STATE_RUNNING)
 
-    def StartJointControl(
-        self, request: proto.StartJointControlRequest, context: Any
+    def StartJointReferenceControl(
+        self, request: proto.StartJointReferenceControlRequest, context: Any
     ) -> proto.StartControlResponse:
         self.joint_starts.append(request)
         return self.StartControl(request, context)
@@ -267,8 +267,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 state=state,
             )
 
-    def StreamJointCommands(
-        self, requests: Iterator[proto.StreamJointCommandsRequest], context: Any
+    def StreamJointReferences(
+        self, requests: Iterator[proto.StreamJointReferencesRequest], context: Any
     ) -> Iterator[proto.StreamCommandsResponse]:
         for request in requests:
             self.joint_commands.append(request)

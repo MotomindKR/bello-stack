@@ -38,7 +38,7 @@ pub fn start_command_batch(value: proto::StartControlRequest) -> Result<CommandB
 }
 
 pub fn joint_command_batch(
-    value: proto::StreamJointCommandsRequest,
+    value: proto::StreamJointReferencesRequest,
 ) -> Result<CommandBatch, Status> {
     command_batch_fields(
         value.group,
@@ -50,7 +50,7 @@ pub fn joint_command_batch(
 }
 
 pub fn start_joint_command_batch(
-    value: proto::StartJointControlRequest,
+    value: proto::StartJointReferenceControlRequest,
 ) -> Result<CommandBatch, Status> {
     command_batch_fields(
         value.group,

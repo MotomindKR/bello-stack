@@ -89,7 +89,7 @@ def test_joint_control_uses_joint_protocol(hardware_server: RunningServer) -> No
     assert len(service.joint_starts) == 2
     assert len(service.joint_commands) == 2
     assert [command.sequence for command in service.joint_commands] == [1, 2]
-    requests: list[proto.StartJointControlRequest | proto.StreamJointCommandsRequest] = [
+    requests: list[proto.StartJointReferenceControlRequest | proto.StreamJointReferencesRequest] = [
         *service.joint_starts,
         *service.joint_commands,
     ]

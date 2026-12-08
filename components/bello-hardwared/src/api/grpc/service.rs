@@ -37,7 +37,7 @@ impl HardwareGrpc {
 impl HardwareService for HardwareGrpc {
     type WatchTelemetryStream = super::ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = super::ResponseStream<StreamCommandsResponse>;
-    type StreamJointCommandsStream = super::ResponseStream<StreamCommandsResponse>;
+    type StreamJointReferencesStream = super::ResponseStream<StreamCommandsResponse>;
     type WatchFramesStream = super::ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
@@ -185,9 +185,9 @@ impl HardwareService for HardwareGrpc {
         self.start_command_batch(batch).await
     }
 
-    async fn start_joint_control(
+    async fn start_joint_reference_control(
         &self,
-        request: Request<StartJointControlRequest>,
+        request: Request<StartJointReferenceControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
         let batch = conversion::start_joint_command_batch(request.into_inner())?;
         self.start_command_batch(batch).await
@@ -246,10 +246,10 @@ impl HardwareService for HardwareGrpc {
         )))
     }
 
-    async fn stream_joint_commands(
+    async fn stream_joint_references(
         &self,
-        request: Request<tonic::Streaming<StreamJointCommandsRequest>>,
-    ) -> Result<Response<Self::StreamJointCommandsStream>, Status> {
+        request: Request<tonic::Streaming<StreamJointReferencesRequest>>,
+    ) -> Result<Response<Self::StreamJointReferencesStream>, Status> {
         Ok(Response::new(command_stream::open(
             self.daemon.clone(),
             request.into_inner(),

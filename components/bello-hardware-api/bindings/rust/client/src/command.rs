@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bello_hardware_api::{
     CommandResult, GroupState, StreamCommandsRequest, StreamCommandsResponse,
-    StreamJointCommandsRequest,
+    StreamJointReferencesRequest,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -55,7 +55,7 @@ pub(crate) struct CommandStream {
 
 enum CommandSender {
     Motors(mpsc::Sender<StreamCommandsRequest>),
-    Joints(mpsc::Sender<StreamJointCommandsRequest>),
+    Joints(mpsc::Sender<StreamJointReferencesRequest>),
 }
 
 impl CommandStream {
@@ -70,7 +70,7 @@ impl CommandStream {
         let (requests, responses) = if joint {
             let (tx, rx) = mpsc::channel(capacity);
             let responses = client
-                .stream_joint_commands(ReceiverStream::new(rx))
+                .stream_joint_references(ReceiverStream::new(rx))
                 .await?;
             (CommandSender::Joints(tx), responses.into_inner())
         } else {
@@ -156,7 +156,7 @@ impl CommandStream {
             ) => self.enqueue(
                 slot,
                 sender,
-                StreamJointCommandsRequest {
+                StreamJointReferencesRequest {
                     group: lease.group.clone(),
                     lease_token: lease.token.clone(),
                     sequence,

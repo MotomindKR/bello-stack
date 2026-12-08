@@ -86,9 +86,9 @@ class HardwareServiceStub:
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
                 _registered_method=True)
-        self.StartJointControl = channel.unary_unary(
-                '/bello.hardware.v1.HardwareService/StartJointControl',
-                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.SerializeToString,
+        self.StartJointReferenceControl = channel.unary_unary(
+                '/bello.hardware.v1.HardwareService/StartJointReferenceControl',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointReferenceControlRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
                 _registered_method=True)
         self.StopControl = channel.unary_unary(
@@ -111,9 +111,9 @@ class HardwareServiceStub:
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
                 _registered_method=True)
-        self.StreamJointCommands = channel.stream_stream(
-                '/bello.hardware.v1.HardwareService/StreamJointCommands',
-                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.SerializeToString,
+        self.StreamJointReferences = channel.stream_stream(
+                '/bello.hardware.v1.HardwareService/StreamJointReferences',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointReferencesRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
                 _registered_method=True)
         self.GetHandState = channel.unary_unary(
@@ -194,7 +194,7 @@ class HardwareServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def StartJointControl(self, request, context):
+    def StartJointReferenceControl(self, request, context):
         """buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
         buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
         """
@@ -228,7 +228,7 @@ class HardwareServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
-    def StreamJointCommands(self, request_iterator, context):
+    def StreamJointReferences(self, request_iterator, context):
         """buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
         buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
         """
@@ -301,9 +301,9 @@ def add_HardwareServiceServicer_to_server(servicer, server):
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.SerializeToString,
             ),
-            'StartJointControl': grpc.unary_unary_rpc_method_handler(
-                    servicer.StartJointControl,
-                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.FromString,
+            'StartJointReferenceControl': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartJointReferenceControl,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointReferenceControlRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.SerializeToString,
             ),
             'StopControl': grpc.unary_unary_rpc_method_handler(
@@ -326,9 +326,9 @@ def add_HardwareServiceServicer_to_server(servicer, server):
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
             ),
-            'StreamJointCommands': grpc.stream_stream_rpc_method_handler(
-                    servicer.StreamJointCommands,
-                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.FromString,
+            'StreamJointReferences': grpc.stream_stream_rpc_method_handler(
+                    servicer.StreamJointReferences,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointReferencesRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
             ),
             'GetHandState': grpc.unary_unary_rpc_method_handler(
@@ -624,7 +624,7 @@ class HardwareService:
             _registered_method=True)
 
     @staticmethod
-    def StartJointControl(request,
+    def StartJointReferenceControl(request,
             target,
             options=(),
             channel_credentials=None,
@@ -637,8 +637,8 @@ class HardwareService:
         return grpc.experimental.unary_unary(
             request,
             target,
-            '/bello.hardware.v1.HardwareService/StartJointControl',
-            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.SerializeToString,
+            '/bello.hardware.v1.HardwareService/StartJointReferenceControl',
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointReferenceControlRequest.SerializeToString,
             bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
             options,
             channel_credentials,
@@ -759,7 +759,7 @@ class HardwareService:
             _registered_method=True)
 
     @staticmethod
-    def StreamJointCommands(request_iterator,
+    def StreamJointReferences(request_iterator,
             target,
             options=(),
             channel_credentials=None,
@@ -772,8 +772,8 @@ class HardwareService:
         return grpc.experimental.stream_stream(
             request_iterator,
             target,
-            '/bello.hardware.v1.HardwareService/StreamJointCommands',
-            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.SerializeToString,
+            '/bello.hardware.v1.HardwareService/StreamJointReferences',
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointReferencesRequest.SerializeToString,
             bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
             options,
             channel_credentials,
