@@ -1,7 +1,7 @@
 use std::{fs::OpenOptions, io::Write};
 
 use bello_hardware_api::GetHandStateRequest;
-use socketcan::{SocketOptions, StandardId};
+use socketcan::StandardId;
 
 use super::*;
 use support::scenario;
@@ -9,13 +9,18 @@ use support::scenario;
 const POSITION: u8 = 0x01;
 const FAULT: u8 = 0x35;
 
-fn observe_requests(interface: &str) -> Result<CanSocket> {
-    let socket = CanSocket::open(interface)?;
-    use socketcan::id::{CAN_EFF_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK};
-    let mask = CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_SFF_MASK;
-    socket.set_filters(&[(0x27, mask), (0x28, mask)])?;
-    socket.set_read_timeout(Duration::from_secs(2))?;
-    Ok(socket)
+fn read_hand_poll(socket: &CanSocket, deadline: Instant) -> Result<(u16, u8)> {
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let frame = socket.read_frame_timeout(remaining)?;
+        let id = frame.id_word();
+        if matches!(id, 0x27 | 0x28) {
+            let [register @ (POSITION | FAULT)] = *frame.data() else {
+                bail!("unexpected hand write {frame:?}")
+            };
+            return Ok((id as u16, register));
+        }
+    }
+    bail!("timed out waiting for hand poll")
 }
 
 fn send(socket: &CanSocket, id: u16, register: u8, value: u8) -> Result<()> {
@@ -70,12 +75,8 @@ hands:
     let query = |name: &str| GetHandStateRequest { name: name.into() };
     let local = CanSocket::open(&host)?;
 
-    let peer = observe_requests(&peer_interface)?;
-    let request = peer.read_frame().context("waiting for first poll")?;
-    let [register @ (POSITION | FAULT)] = *request.data() else {
-        bail!("expected O6 register read, got {request:?}")
-    };
-    let id = request.raw_id() as u16;
+    let peer = CanSocket::open(&peer_interface)?;
+    let (id, register) = read_hand_poll(&peer, Instant::now() + Duration::from_secs(2))?;
     send(&local, id, register, 0xcc)?;
     let other_register = if register == POSITION {
         FAULT
@@ -93,16 +94,11 @@ hands:
     drop(peer);
 
     for positions in [11u8, 21] {
-        let peer = observe_requests(&peer_interface)?;
+        let peer = CanSocket::open(&peer_interface)?;
         let deadline = Instant::now() + Duration::from_secs(3);
         let mut fresh_sides = std::collections::HashSet::new();
         while fresh_sides.len() < 2 {
-            anyhow::ensure!(Instant::now() < deadline, "hands failed to refresh");
-            let frame = peer.read_frame().context("waiting for subsequent poll")?;
-            let [register @ (POSITION | FAULT)] = *frame.data() else {
-                bail!("unexpected hand write {frame:?}")
-            };
-            let id = frame.raw_id() as u16;
+            let (id, register) = read_hand_poll(&peer, deadline)?;
             let side = if id == 0x28 { "left" } else { "right" };
             let value = positions + u8::from(id == 0x27);
             send(
