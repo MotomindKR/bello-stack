@@ -96,6 +96,8 @@ struct Recorded {
     lifecycle: Vec<LifecycleCall>,
     starts: Vec<StartControlRequest>,
     commands: Vec<StreamCommandsRequest>,
+    joint_starts: Vec<StartJointControlRequest>,
+    joint_commands: Vec<StreamJointCommandsRequest>,
     telemetry: Vec<WatchTelemetryRequest>,
     subscription_errors: VecDeque<Status>,
     maintenance_calls: Vec<&'static str>,
@@ -139,6 +141,7 @@ impl FakeHardware {
 impl HardwareService for FakeHardware {
     type WatchTelemetryStream = ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = ResponseStream<StreamCommandsResponse>;
+    type StreamJointCommandsStream = Self::StreamCommandsStream;
     type WatchFramesStream = ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
@@ -177,6 +180,7 @@ impl HardwareService for FakeHardware {
                     bus: "test_bus".into(),
                     id: 1,
                 }],
+                commandable_joints: vec!["joint_a".into()],
             }],
             motors: vec![MotorInfo {
                 name: "motor_a".into(),
@@ -528,6 +532,20 @@ impl HardwareService for FakeHardware {
         }))
     }
 
+    async fn start_joint_control(
+        &self,
+        request: Request<StartJointControlRequest>,
+    ) -> Result<Response<StartControlResponse>, Status> {
+        self.state
+            .lock()
+            .unwrap()
+            .joint_starts
+            .push(request.into_inner());
+        Ok(Response::new(StartControlResponse {
+            state: GroupState::Running as i32,
+        }))
+    }
+
     async fn stop_control(
         &self,
         request: Request<StopControlRequest>,
@@ -567,6 +585,27 @@ impl HardwareService for FakeHardware {
         Ok(Response::new(RecoverGroupResponse {
             state: GroupState::Idle as i32,
         }))
+    }
+
+    async fn stream_joint_commands(
+        &self,
+        request: Request<Streaming<StreamJointCommandsRequest>>,
+    ) -> Result<Response<Self::StreamJointCommandsStream>, Status> {
+        let mut requests = request.into_inner();
+        let state = Arc::clone(&self.state);
+        Ok(Response::new(Box::pin(async_stream::try_stream! {
+            while let Some(command) = requests.message().await? {
+                let ack = StreamCommandsResponse {
+                    group: command.group.clone(),
+                    sequence: command.sequence,
+                    result: CommandResult::Accepted as i32,
+                    detail: String::new(),
+                    state: GroupState::Running as i32,
+                };
+                state.lock().unwrap().joint_commands.push(command);
+                yield ack;
+            }
+        })))
     }
 
     async fn stream_commands(
@@ -1164,6 +1203,63 @@ async fn ergonomic_control_never_retries_after_a_rejected_running_command() {
         .expect("uncertain control can still request damping");
     assert_eq!(control.state(), bello_hardware_client::ControlState::Damped);
     control.shutdown().await.expect("clean up control");
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn joint_frames_use_joint_rpcs_and_share_session_lifecycle() {
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let group = robot.group(GROUP).unwrap();
+    assert_eq!(group.commandable_joints(), ["joint_a"]);
+    let target = CoordinateTarget::hybrid(0.2, 0.3, 0.4, 5.0, 1.0);
+    assert!(matches!(
+        group.joint_frame([("coordinate_a", target)]),
+        Err(Error::UnknownCoordinate { .. })
+    ));
+    let joint_frame = group.joint_frame([("joint_a", target)]).unwrap();
+    let motor_frame = group.frame([("coordinate_a", target)]).unwrap();
+    let mut control = group
+        .control(ControlOptions::new("joint-control").command_validity(Duration::from_millis(20)))
+        .await
+        .unwrap();
+    control.start(joint_frame.clone()).await.unwrap();
+    assert!(matches!(
+        control.send(motor_frame).await,
+        Err(Error::InvalidArgument(_))
+    ));
+    control.send(joint_frame.clone()).await.unwrap();
+    control.stop().await.unwrap();
+    control.resume(joint_frame.clone()).await.unwrap();
+    control.try_submit(joint_frame).unwrap().await.unwrap();
+    control.shutdown().await.unwrap();
+
+    {
+        let recorded = server.state.lock().unwrap();
+        assert!(recorded.starts.is_empty());
+        assert!(recorded.commands.is_empty());
+        assert_eq!(recorded.joint_starts.len(), 2);
+        assert_eq!(recorded.joint_commands.len(), 2);
+        let start = &recorded.joint_starts[0];
+        let expected = [JointCommand {
+            joint_name: "joint_a".into(),
+            position: 0.2,
+            velocity: 0.3,
+            torque_feedforward: 0.4,
+            kp: 5.0,
+            kd: 1.0,
+        }];
+        assert_eq!(start.commands, expected);
+        assert_eq!(start.group, GROUP);
+        assert_eq!(start.lease_token, TOKEN);
+        assert_eq!(start.valid_for_ms, 20);
+        for (index, command) in recorded.joint_commands.iter().enumerate() {
+            assert_eq!(command.sequence, index as u64 + 1);
+            assert_eq!(command.lease_token, TOKEN);
+            assert_eq!(command.valid_for_ms, 20);
+            assert_eq!(command.commands, expected);
+        }
+    }
     server.stop().await;
 }
 

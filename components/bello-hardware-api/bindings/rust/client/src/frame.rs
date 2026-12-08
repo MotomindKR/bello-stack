@@ -1,4 +1,6 @@
-use bello_hardware_api::MotorCommand;
+use std::collections::BTreeMap;
+
+use bello_hardware_api::{JointCommand, MotorCommand};
 
 use crate::inventory::{GroupDefinition, Motor};
 use crate::{Error, MotorGroup};
@@ -54,8 +56,7 @@ impl CoordinateTarget {
         self
     }
 
-    fn into_command(self, motor: &Motor) -> Result<MotorCommand, Error> {
-        let coordinate = motor.coordinate();
+    fn validate(self, coordinate: &str) -> Result<Self, Error> {
         for (field, value) in [
             ("position", self.position),
             ("velocity", self.velocity),
@@ -76,21 +77,48 @@ impl CoordinateTarget {
                 detail: "kp and kd must be non-negative".into(),
             });
         }
-        Ok(MotorCommand {
+        Ok(self)
+    }
+
+    fn into_motor_command(self, motor: &Motor) -> MotorCommand {
+        MotorCommand {
             motor_name: motor.name().into(),
             position: self.position,
             velocity: self.velocity,
             torque_feedforward: self.torque_feedforward,
             kp: self.kp,
             kd: self.kd,
-        })
+        }
+    }
+
+    fn into_joint_command(self, name: &str) -> JointCommand {
+        JointCommand {
+            joint_name: name.into(),
+            position: self.position,
+            velocity: self.velocity,
+            torque_feedforward: self.torque_feedforward,
+            kp: self.kp,
+            kd: self.kd,
+        }
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandFrame {
     group: String,
-    commands: Vec<MotorCommand>,
+    commands: CommandTargets,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum CommandTargets {
+    Motors(Vec<MotorCommand>),
+    Joints(Vec<JointCommand>),
+}
+
+impl CommandTargets {
+    pub(crate) fn is_joint(&self) -> bool {
+        matches!(self, Self::Joints(_))
+    }
 }
 
 impl CommandFrame {
@@ -98,41 +126,16 @@ impl CommandFrame {
         group: &GroupDefinition,
         targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
     ) -> Result<Self, Error> {
-        let mut commands = vec![None; group.motors.len()];
-        for (coordinate, target) in targets {
-            let coordinate = coordinate.as_ref();
-            let Some(&index) = group.coordinate_indices.get(coordinate) else {
-                return Err(Error::UnknownCoordinate {
-                    group: group.name.clone(),
-                    coordinate: coordinate.into(),
-                });
-            };
-            if commands[index].is_some() {
-                return Err(Error::DuplicateCoordinate {
-                    group: group.name.clone(),
-                    coordinate: coordinate.into(),
-                });
-            }
-            commands[index] = Some(target.into_command(&group.motors[index])?);
-        }
-
-        let missing = group
-            .motors
-            .iter()
-            .zip(&commands)
-            .filter(|(_, command)| command.is_none())
-            .map(|(motor, _)| motor.coordinate().to_owned())
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            return Err(Error::IncompleteFrame {
-                group: group.name.clone(),
-                missing,
-            });
-        }
-
+        let commands = resolve_commands(
+            &group.name,
+            &group.coordinate_indices,
+            group.motors.iter().map(Motor::coordinate),
+            targets,
+            |index, _, target| target.into_motor_command(&group.motors[index]),
+        )?;
         Ok(Self {
             group: group.name.clone(),
-            commands: commands.into_iter().flatten().collect(),
+            commands: CommandTargets::Motors(commands),
         })
     }
 
@@ -141,14 +144,17 @@ impl CommandFrame {
     }
 
     pub fn len(&self) -> usize {
-        self.commands.len()
+        match &self.commands {
+            CommandTargets::Motors(commands) => commands.len(),
+            CommandTargets::Joints(commands) => commands.len(),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty()
+        self.len() == 0
     }
 
-    pub(crate) fn into_commands(self, expected_group: &str) -> Result<Vec<MotorCommand>, Error> {
+    pub(crate) fn into_commands(self, expected_group: &str) -> Result<CommandTargets, Error> {
         if self.group != expected_group {
             return Err(Error::FrameGroupMismatch {
                 expected: expected_group.into(),
@@ -159,6 +165,49 @@ impl CommandFrame {
     }
 }
 
+fn resolve_commands<'a, C>(
+    group: &str,
+    indices: &BTreeMap<String, usize>,
+    expected_names: impl Iterator<Item = &'a str>,
+    targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
+    make_command: impl Fn(usize, &str, CoordinateTarget) -> C,
+) -> Result<Vec<C>, Error> {
+    let mut commands = Vec::with_capacity(indices.len());
+    commands.resize_with(indices.len(), || None);
+    for (coordinate, target) in targets {
+        let coordinate = coordinate.as_ref();
+        let Some(&index) = indices.get(coordinate) else {
+            return Err(Error::UnknownCoordinate {
+                group: group.into(),
+                coordinate: coordinate.into(),
+            });
+        };
+        if commands[index].is_some() {
+            return Err(Error::DuplicateCoordinate {
+                group: group.into(),
+                coordinate: coordinate.into(),
+            });
+        }
+        commands[index] = Some(make_command(
+            index,
+            coordinate,
+            target.validate(coordinate)?,
+        ));
+    }
+    let missing = expected_names
+        .zip(&commands)
+        .filter(|(_, command)| command.is_none())
+        .map(|(name, _)| name.to_owned())
+        .collect::<Vec<_>>();
+    if !missing.is_empty() {
+        return Err(Error::IncompleteFrame {
+            group: group.into(),
+            missing,
+        });
+    }
+    Ok(commands.into_iter().flatten().collect())
+}
+
 impl MotorGroup {
     /// Creates a command frame from one target for each coordinate in the group.
     pub fn frame(
@@ -166,6 +215,31 @@ impl MotorGroup {
         targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
     ) -> Result<CommandFrame, Error> {
         CommandFrame::new(&self.definition, targets)
+    }
+
+    /// Creates a joint-space command frame with one target per commandable joint.
+    pub fn joint_frame(
+        &self,
+        targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
+    ) -> Result<CommandFrame, Error> {
+        let joints = self.commandable_joints();
+        if joints.is_empty() {
+            return Err(Error::InvalidArgument(format!(
+                "group {:?} does not support joint control",
+                self.name()
+            )));
+        }
+        let commands = resolve_commands(
+            self.name(),
+            &self.definition.joint_indices,
+            joints.iter().map(String::as_str),
+            targets,
+            |_, joint, target| target.into_joint_command(joint),
+        )?;
+        Ok(CommandFrame {
+            group: self.name().into(),
+            commands: CommandTargets::Joints(commands),
+        })
     }
 }
 
@@ -224,6 +298,8 @@ mod tests {
             name: "pair".into(),
             control_rate_hz: 250.0,
             initial_state: crate::EnumValue::Known(GroupState::Idle),
+            commandable_joints: Vec::new(),
+            joint_indices: BTreeMap::new(),
             coordinate_indices: motors
                 .iter()
                 .enumerate()
@@ -244,10 +320,13 @@ mod tests {
             ],
         )
         .unwrap();
-        assert_eq!(frame.commands[0].motor_name, "motor_a");
-        assert_eq!(frame.commands[0].position, 1.0);
-        assert_eq!(frame.commands[1].motor_name, "motor_b");
-        assert_eq!(frame.commands[1].torque_feedforward, 2.0);
+        let CommandTargets::Motors(commands) = frame.commands else {
+            panic!("expected motor commands");
+        };
+        assert_eq!(commands[0].motor_name, "motor_a");
+        assert_eq!(commands[0].position, 1.0);
+        assert_eq!(commands[1].motor_name, "motor_b");
+        assert_eq!(commands[1].torque_feedforward, 2.0);
     }
 
     #[test]

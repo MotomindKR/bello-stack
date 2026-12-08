@@ -5,8 +5,8 @@ use tonic::Status;
 use crate::config::{CommandBehavior, FaultResponse};
 use crate::control::{CommandPolicyCheck, GroupCause, GroupState};
 use crate::domain::{
-    CommandBatch, CommandError, DeviceState, DeviceStatus, ImpedanceCommand, LeaseToken,
-    MotorCommand, MotorName, TelemetryEvent, TelemetryPayload,
+    CommandBatch, CommandError, CommandTargets, DeviceState, DeviceStatus, ImpedanceCommand,
+    JointCommand, LeaseToken, MotorCommand, MotorName, TelemetryEvent, TelemetryPayload,
 };
 use bello_hardware_api as proto;
 
@@ -22,7 +22,7 @@ pub fn command_batch(value: proto::StreamCommandsRequest) -> Result<CommandBatch
         value.lease_token,
         value.sequence,
         value.valid_for_ms,
-        value.commands,
+        motor_targets(value.commands),
     )
 }
 
@@ -32,7 +32,31 @@ pub fn start_command_batch(value: proto::StartControlRequest) -> Result<CommandB
         value.lease_token,
         0,
         value.valid_for_ms,
-        value.commands,
+        motor_targets(value.commands),
+    )
+}
+
+pub fn joint_command_batch(
+    value: proto::StreamJointCommandsRequest,
+) -> Result<CommandBatch, Status> {
+    command_batch_fields(
+        value.group,
+        value.lease_token,
+        value.sequence,
+        value.valid_for_ms,
+        joint_targets(value.commands),
+    )
+}
+
+pub fn start_joint_command_batch(
+    value: proto::StartJointControlRequest,
+) -> Result<CommandBatch, Status> {
+    command_batch_fields(
+        value.group,
+        value.lease_token,
+        0,
+        value.valid_for_ms,
+        joint_targets(value.commands),
     )
 }
 
@@ -41,14 +65,20 @@ fn command_batch_fields(
     lease_token_value: String,
     sequence: u64,
     valid_for_ms: u64,
-    commands: Vec<proto::MotorCommand>,
+    commands: CommandTargets,
 ) -> Result<CommandBatch, Status> {
     Ok(CommandBatch {
         group: group.into(),
         lease_token: lease_token(&lease_token_value)?,
         sequence,
         valid_for: (valid_for_ms != 0).then(|| Duration::from_millis(valid_for_ms)),
-        commands: commands
+        commands,
+    })
+}
+
+fn motor_targets(commands: Vec<proto::MotorCommand>) -> CommandTargets {
+    CommandTargets::Motors(
+        commands
             .into_iter()
             .map(|command| MotorCommand {
                 motor: MotorName::from(command.motor_name),
@@ -61,7 +91,25 @@ fn command_batch_fields(
                 },
             })
             .collect(),
-    })
+    )
+}
+
+fn joint_targets(commands: Vec<proto::JointCommand>) -> CommandTargets {
+    CommandTargets::Joints(
+        commands
+            .into_iter()
+            .map(|command| JointCommand {
+                joint: command.joint_name,
+                impedance: ImpedanceCommand {
+                    position: command.position,
+                    velocity: command.velocity,
+                    torque: command.torque_feedforward,
+                    kp: command.kp,
+                    kd: command.kd,
+                },
+            })
+            .collect(),
+    )
 }
 
 pub fn device_status(value: &DeviceStatus) -> proto::DeviceStatus {
@@ -95,10 +143,15 @@ pub fn command_result(value: &CommandError) -> i32 {
     (match value {
         CommandError::UnknownGroup => proto::CommandResult::UnknownGroup,
         CommandError::LeaseLost => proto::CommandResult::LeaseLost,
-        CommandError::InvalidState => proto::CommandResult::InvalidState,
+        CommandError::InvalidState
+        | CommandError::WrongCommandSpace
+        | CommandError::JointControlUnavailable
+        | CommandError::StaleJointFeedback => proto::CommandResult::InvalidState,
         CommandError::IncompleteGroup => proto::CommandResult::IncompleteGroup,
         CommandError::StaleSequence { .. } => proto::CommandResult::StaleSequence,
-        CommandError::Unsafe { .. } => proto::CommandResult::Unsafe,
+        CommandError::Unsafe { .. }
+        | CommandError::InvalidJointCommand(_)
+        | CommandError::InvalidJointFeedback(_) => proto::CommandResult::Unsafe,
         CommandError::Superseded => proto::CommandResult::Superseded,
         CommandError::Expired => proto::CommandResult::Expired,
         CommandError::ControllerStopped => proto::CommandResult::ControllerStopped,

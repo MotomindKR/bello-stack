@@ -100,6 +100,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self.inventory = valid_inventory_response()
         self.hand_state = proto.GetHandStateResponse()
         self.hand_commands: list[proto.SetHandPositionsRequest] = []
+        self.joint_starts: list[proto.StartJointControlRequest] = []
+        self.joint_commands: list[proto.StreamJointCommandsRequest] = []
         self.inventory_failure: grpc.StatusCode | None = None
         self.state = proto.GROUP_STATE_IDLE
         self.token = "test-token"
@@ -200,6 +202,12 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
             context.abort(self.start_failure, "test start response failure")
         return proto.StartControlResponse(state=proto.GROUP_STATE_RUNNING)
 
+    def StartJointControl(
+        self, request: proto.StartJointControlRequest, context: Any
+    ) -> proto.StartControlResponse:
+        self.joint_starts.append(request)
+        return self.StartControl(request, context)
+
     def StopControl(self, request: Any, context: Any) -> proto.StopControlResponse:
         del request
         with self.lock:
@@ -257,6 +265,18 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 result=result,
                 detail=detail,
                 state=state,
+            )
+
+    def StreamJointCommands(
+        self, requests: Iterator[proto.StreamJointCommandsRequest], context: Any
+    ) -> Iterator[proto.StreamCommandsResponse]:
+        for request in requests:
+            self.joint_commands.append(request)
+            yield proto.StreamCommandsResponse(
+                group=request.group,
+                sequence=request.sequence,
+                result=proto.COMMAND_RESULT_ACCEPTED,
+                state=self.state,
             )
 
     def WatchTelemetry(self, request: Any, context: Any) -> Iterator[proto.WatchTelemetryResponse]:

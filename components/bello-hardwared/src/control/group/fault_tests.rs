@@ -150,10 +150,10 @@ motor_groups:
                     lease_token: Default::default(),
                     sequence: 1,
                     valid_for: None,
-                    commands: vec![MotorCommand {
+                    commands: CommandTargets::Motors(vec![MotorCommand {
                         motor: motor.spec.name.clone(),
                         impedance: ImpedanceCommand::default(),
-                    }],
+                    }]),
                 },
                 submitted_at: Instant::now(),
             },

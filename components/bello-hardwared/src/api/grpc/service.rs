@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use super::{command_stream, conversion, hands, inventory, state_frame, telemetry_stream};
 use crate::app::{Cameras, HardwareDaemon};
 use crate::control::{GroupQueueError, LifecycleAction, Transition};
-use crate::domain::{GroupName, ImuName};
+use crate::domain::{CommandBatch, GroupName, ImuName};
 use crate::lease::LeaseError;
 use bello_hardware_api::hardware_service_server::HardwareService;
 use bello_hardware_api::*;
@@ -37,6 +37,7 @@ impl HardwareGrpc {
 impl HardwareService for HardwareGrpc {
     type WatchTelemetryStream = super::ResponseStream<WatchTelemetryResponse>;
     type StreamCommandsStream = super::ResponseStream<StreamCommandsResponse>;
+    type StreamJointCommandsStream = super::ResponseStream<StreamCommandsResponse>;
     type WatchFramesStream = super::ResponseStream<WatchFramesResponse>;
 
     async fn list_hardware(
@@ -181,15 +182,15 @@ impl HardwareService for HardwareGrpc {
         request: Request<StartControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
         let batch = conversion::start_command_batch(request.into_inner())?;
-        let transition = self
-            .daemon
-            .start_control(batch)
-            .await
-            .map_err(operation_status)?;
-        if !transition.ok {
-            return Err(Status::failed_precondition(transition.message));
-        }
-        Ok(Response::new(StartControlResponse::from(transition)))
+        self.start_command_batch(batch).await
+    }
+
+    async fn start_joint_control(
+        &self,
+        request: Request<StartJointControlRequest>,
+    ) -> Result<Response<StartControlResponse>, Status> {
+        let batch = conversion::start_joint_command_batch(request.into_inner())?;
+        self.start_command_batch(batch).await
     }
 
     async fn stop_control(
@@ -241,11 +242,39 @@ impl HardwareService for HardwareGrpc {
             self.daemon.clone(),
             request.into_inner(),
             self.shutdown.clone(),
+            conversion::command_batch,
+        )))
+    }
+
+    async fn stream_joint_commands(
+        &self,
+        request: Request<tonic::Streaming<StreamJointCommandsRequest>>,
+    ) -> Result<Response<Self::StreamJointCommandsStream>, Status> {
+        Ok(Response::new(command_stream::open(
+            self.daemon.clone(),
+            request.into_inner(),
+            self.shutdown.clone(),
+            conversion::joint_command_batch,
         )))
     }
 }
 
 impl HardwareGrpc {
+    async fn start_command_batch(
+        &self,
+        batch: CommandBatch,
+    ) -> Result<Response<StartControlResponse>, Status> {
+        let transition = self
+            .daemon
+            .start_control(batch)
+            .await
+            .map_err(operation_status)?;
+        if !transition.ok {
+            return Err(Status::failed_precondition(transition.message));
+        }
+        Ok(Response::new(StartControlResponse::from(transition)))
+    }
+
     async fn group_operation(
         &self,
         group_name: &str,

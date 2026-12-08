@@ -75,6 +75,7 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
                     id: motor.spec.address.id as u32,
                 })
                 .collect(),
+            commandable_joints: group.mechanical.commandable_joints().to_vec(),
         })
         .collect();
     groups.sort_by(|left, right| left.name.cmp(&right.name));

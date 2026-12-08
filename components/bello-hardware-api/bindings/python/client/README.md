@@ -57,6 +57,14 @@ with Robot.connect() as robot:
         control.send(targets)
 ```
 
+Use `group.commandable_joints` to discover anatomical joint names. To apply joint
+damping, start a joint session with one target per joint:
+
+```python
+with group.control("example", joint=True) as control:
+    control.start({j: CoordinateTarget.damping(kd=1.0) for j in group.commandable_joints})
+```
+
 | Operation | Behavior |
 | --- | --- |
 | `control.set_hand_positions("left", bytes([64] * 6), valid_for=0.2)` | Send a one-shot O6 target on the running arm session. Validity is in seconds. |

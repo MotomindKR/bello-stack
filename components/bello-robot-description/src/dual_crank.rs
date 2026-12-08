@@ -89,6 +89,11 @@ impl DualCrankSolution {
     pub fn joint_torque(&self, motor_torque: [f64; 2]) -> [f64; 2] {
         (self.jacobian.transpose() * Vector2::from(motor_torque)).into()
     }
+
+    /// Motor torque = inverse Jacobian transpose times joint torque.
+    pub fn motor_torque(&self, joint_torque: [f64; 2]) -> [f64; 2] {
+        (self.inverse.transpose() * Vector2::from(joint_torque)).into()
+    }
 }
 
 #[derive(Clone, Debug)]

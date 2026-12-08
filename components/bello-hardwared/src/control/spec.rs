@@ -28,6 +28,13 @@ impl GroupSpec {
         Duration::from_secs_f64(1.0 / self.control_rate_hz)
     }
 
+    pub(crate) fn transmission_rate_hz(&self) -> f64 {
+        match self.command_transmission {
+            CommandTransmission::OnUpdate => self.control_rate_hz,
+            CommandTransmission::Periodic => self.command_refresh_rate_hz,
+        }
+    }
+
     pub fn command_refresh_period(&self) -> Duration {
         Duration::from_secs_f64(1.0 / self.command_refresh_rate_hz)
     }

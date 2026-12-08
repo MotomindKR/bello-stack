@@ -50,6 +50,7 @@ class _GroupDefinition:
     control_rate_hz: float
     initial_state: proto.GroupState
     motors: tuple[Motor, ...]
+    commandable_joints: tuple[str, ...]
 
 
 class Inventory:
@@ -150,8 +151,11 @@ class Inventory:
         definitions: dict[str, _GroupDefinition] = {}
         for name, message in group_messages.items():
             members = tuple(sorted(grouped[name], key=lambda motor: motor.name))
+            joints = tuple(message.commandable_joints)
+            if len(set(joints)) != len(joints) or any(not joint.strip() for joint in joints):
+                raise InventoryError(f"invalid or duplicate commandable joints for group {name!r}")
             definitions[name] = _GroupDefinition(
-                name, message.control_rate_hz, message.state, members
+                name, message.control_rate_hz, message.state, members, joints
             )
 
         self._definitions = definitions
@@ -193,21 +197,30 @@ class MotorGroup:
     def coordinates(self) -> tuple[str, ...]:
         return tuple(motor.coordinate for motor in self.motors)
 
+    @property
+    def commandable_joints(self) -> tuple[str, ...]:
+        return self._definition.commandable_joints
+
     def control(
         self,
         owner: str,
         *,
+        joint: bool = False,
         lease_duration: float | None = None,
         command_validity: float | None = None,
         acknowledgement_timeout: float = 1.0,
         max_pending: int = 1,
         rpc_timeout: float = 5.0,
     ) -> ControlSession:
+        """Acquire a session. Set joint=True to address targets by joint name."""
         from .control import ControlSession
 
+        if joint and not self.commandable_joints:
+            raise InvalidTargetError(f"group {self.name!r} does not support joint control")
         return ControlSession._acquire(
             self,
             owner,
+            joint=joint,
             lease_duration=lease_duration,
             command_validity=command_validity,
             max_pending=max_pending,
@@ -216,23 +229,10 @@ class MotorGroup:
         )
 
     def _commands(self, targets: Mapping[str, CoordinateTarget]) -> list[proto.MotorCommand]:
-        expected = set(self.coordinates)
-        actual = set(targets)
-        unknown = sorted(actual - expected)
-        missing = sorted(expected - actual)
-        if unknown:
-            raise InvalidTargetError(f"unknown coordinates for group {self.name!r}: {unknown}")
-        if missing:
-            raise InvalidTargetError(f"incomplete frame for group {self.name!r}: missing {missing}")
-
+        self._validate_targets(targets, self.coordinates, "coordinate")
         commands = []
         for motor in self.motors:
-            coordinate = motor.coordinate
-            target = targets[coordinate]
-            if not isinstance(target, CoordinateTarget):
-                raise InvalidTargetError(
-                    f"target for coordinate {coordinate!r} is not a CoordinateTarget"
-                )
+            target = targets[motor.coordinate]
             commands.append(
                 proto.MotorCommand(
                     motor_name=motor.name,
@@ -244,3 +244,36 @@ class MotorGroup:
                 )
             )
         return commands
+
+    def _joint_commands(self, targets: Mapping[str, CoordinateTarget]) -> list[proto.JointCommand]:
+        self._validate_targets(targets, self.commandable_joints, "joint")
+        commands = []
+        for joint in self.commandable_joints:
+            target = targets[joint]
+            commands.append(
+                proto.JointCommand(
+                    joint_name=joint,
+                    position=target.position_radians,
+                    velocity=target.velocity_radians_per_second,
+                    torque_feedforward=target.torque_feedforward_newton_metres,
+                    kp=target.kp,
+                    kd=target.kd,
+                )
+            )
+        return commands
+
+    def _validate_targets(
+        self, targets: Mapping[str, CoordinateTarget], names: tuple[str, ...], kind: str
+    ) -> None:
+        expected = set(names)
+        actual = set(targets)
+        unknown = sorted(actual - expected)
+        missing = sorted(expected - actual)
+        if unknown:
+            raise InvalidTargetError(f"unknown {kind}s for group {self.name!r}: {unknown}")
+        if missing:
+            raise InvalidTargetError(f"incomplete frame for group {self.name!r}: missing {missing}")
+
+        for name in names:
+            if not isinstance(targets[name], CoordinateTarget):
+                raise InvalidTargetError(f"target for {kind} {name!r} is not a CoordinateTarget")

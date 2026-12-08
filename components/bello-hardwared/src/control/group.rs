@@ -10,8 +10,8 @@ use parking_lot::{Mutex, RwLock};
 
 use crate::config::{CommandBehavior, CommandTransmission, FaultCause, FaultResponse};
 use crate::domain::{
-    CommandBatch, CommandError, CommandPolicyTelemetry, GroupTelemetry, ImpedanceCommand,
-    TelemetryPayload,
+    CommandBatch, CommandError, CommandPolicyTelemetry, CommandTargets, GroupTelemetry,
+    ImpedanceCommand, MotorName, TelemetryPayload,
 };
 use crate::hardware::can::PeriodicControl;
 use crate::hardware::robstride::{MotorController, MotorFaultCause};
@@ -19,7 +19,7 @@ use crate::mechanics::{DualCrankFeedbackState, FeedbackViolation, MechanicalViol
 use crate::telemetry::Telemetry;
 
 use super::command_policy::{
-    CommandPolicyCheck, CommandPolicyIssue, check_command, coupled_limit_behavior,
+    CommandPolicyCheck, CommandPolicyIssue, check_command, check_torque, coupled_limit_behavior,
     select_position_reference,
 };
 use super::fsm::{GroupCause, GroupFsm, GroupState};
@@ -95,12 +95,18 @@ pub(super) struct ControllerInputs {
     pub snapshot: Arc<RwLock<GroupSnapshot>>,
 }
 
+struct JointControl {
+    targets: HashMap<String, ImpedanceCommand>,
+    feedback_deadline: Instant,
+}
+
 pub(super) struct GroupController {
     spec: GroupSpec,
     pub(super) hands: Vec<Arc<crate::hardware::hand::HandHandle>>,
     pub(super) hand_epoch: Arc<AtomicU64>,
     pub(super) stop_revision: Arc<AtomicU64>,
     motors: Vec<GroupMotor>,
+    joint_control: Option<JointControl>,
     dual_crank_feedback: DualCrankFeedbackState,
     periodic_buses: Vec<(PeriodicControl, Vec<usize>)>,
     lifecycle_rx: Receiver<LifecycleRequest>,
@@ -133,14 +139,17 @@ impl GroupController {
         telemetry: Telemetry,
     ) -> Self {
         let mut periodic_buses = BTreeMap::new();
-        if spec.command_transmission == CommandTransmission::Periodic {
+        if spec.command_transmission == CommandTransmission::Periodic
+            || !spec.mechanical.commandable_joints().is_empty()
+        {
+            let period = Duration::from_secs_f64(1.0 / spec.transmission_rate_hz());
             for (index, motor) in motors.iter().enumerate() {
                 let entry = periodic_buses
                     .entry(motor.controller.spec.address.bus.clone())
                     .or_insert_with(|| {
                         (
                             motor.controller.periodic_control(
-                                spec.command_refresh_period(),
+                                period,
                                 inputs.lease_generation.clone(),
                                 inputs.shutdown.clone(),
                             ),
@@ -156,6 +165,7 @@ impl GroupController {
             hand_epoch: Arc::default(),
             stop_revision: Arc::default(),
             motors,
+            joint_control: None,
             dual_crank_feedback: DualCrankFeedbackState::default(),
             periodic_buses: periodic_buses.into_values().collect(),
             lifecycle_rx: inputs.lifecycle_rx,
@@ -231,18 +241,12 @@ impl GroupController {
                     GroupState::Running,
                 );
                 if result.is_ok() {
+                    self.control_tick(0, true);
                     if let Some(schedule) = &mut refresh_schedule {
-                        self.control_tick(0, true);
                         schedule.record_immediate_send(Instant::now());
-                    } else {
-                        self.control_tick(0, false);
-                        if self.fsm.state() == GroupState::Running {
-                            self.publish_periodic_targets();
-                        }
                     }
                 }
                 let _ = submission.reply.send(result);
-                continue;
             }
             let now = Instant::now();
             if now >= next_tick {
@@ -414,12 +418,22 @@ impl GroupController {
                             .set_periodic_reporting(self.spec.periodic_feedback_during_control)
                         {
                             Ok(()) => {
+                                if self.lease_generation.load(Ordering::Acquire) != lease_generation
+                                {
+                                    self.clear_command_state();
+                                    self.establish_damping(
+                                        GroupCause::LeaseLoss,
+                                        "lease lost while starting control",
+                                    );
+                                    return self.fsm.reject("lease lost while starting control");
+                                }
                                 let transition = self.fsm.start();
-                                if self.spec.command_transmission == CommandTransmission::Periodic {
-                                    self.control_tick(0, false);
-                                    if self.fsm.state() == GroupState::Running {
-                                        self.publish_periodic_targets();
-                                    } else {
+                                if self.joint_control.is_some()
+                                    || self.spec.command_transmission
+                                        == CommandTransmission::Periodic
+                                {
+                                    self.control_tick(0, true);
+                                    if self.fsm.state() != GroupState::Running {
                                         return super::Transition {
                                             ok: false,
                                             to: self.fsm.state(),
@@ -516,6 +530,7 @@ impl GroupController {
         for motor in &mut self.motors {
             motor.command = None;
         }
+        self.joint_control = None;
         self.command_deadline = None;
         self.command_generation = None;
         self.last_sequence = None;
@@ -690,6 +705,11 @@ impl GroupController {
         if command_deadline <= Instant::now() {
             return Err(CommandError::Expired);
         }
+        if required_state == GroupState::Running
+            && self.joint_control.is_some() != matches!(batch.commands, CommandTargets::Joints(_))
+        {
+            return Err(CommandError::WrongCommandSpace);
+        }
         let same_generation = self.command_generation == Some(lease_generation);
         if same_generation
             && let Some(previous) = self
@@ -701,12 +721,62 @@ impl GroupController {
                 previous,
             });
         }
-        let mut supplied = HashMap::with_capacity(batch.commands.len());
-        for command in batch.commands {
-            if supplied.insert(command.motor, command.impedance).is_some() {
-                return Err(CommandError::IncompleteGroup);
+        let (commands, joint_control) = match batch.commands {
+            CommandTargets::Motors(batch) => {
+                let mut supplied = HashMap::with_capacity(batch.len());
+                for command in batch {
+                    if supplied.insert(command.motor, command.impedance).is_some() {
+                        return Err(CommandError::IncompleteGroup);
+                    }
+                }
+                self.check_motor_targets(&supplied, same_generation, command_deadline)?;
+                (supplied, None)
             }
+            CommandTargets::Joints(batch) => {
+                let mut targets = HashMap::with_capacity(batch.len());
+                for command in batch {
+                    if targets.insert(command.joint, command.impedance).is_some() {
+                        return Err(CommandError::IncompleteGroup);
+                    }
+                }
+                let (commands, feedback_deadline) = self.joint_output(&targets)?;
+                if let Some((motor, issue)) = self.effort_violation(&commands) {
+                    return Err(self.reject_motor_issue(motor, issue));
+                }
+                if feedback_deadline <= Instant::now() {
+                    return Err(CommandError::StaleJointFeedback);
+                }
+                (
+                    commands,
+                    Some(JointControl {
+                        targets,
+                        feedback_deadline,
+                    }),
+                )
+            }
+        };
+        if command_deadline <= Instant::now() {
+            return Err(CommandError::Expired);
         }
+        if self.lease_generation.load(Ordering::Acquire) != lease_generation {
+            return Err(CommandError::LeaseLost);
+        }
+        self.install_commands(commands);
+        self.joint_control = joint_control;
+        self.command_deadline = Some(command_deadline);
+        self.command_count += 1;
+        self.command_generation = Some(lease_generation);
+        self.last_sequence = Some(batch.sequence);
+        self.update_snapshot(0);
+        Ok(())
+    }
+
+    fn check_motor_targets(
+        &mut self,
+        supplied: &HashMap<MotorName, ImpedanceCommand>,
+        same_generation: bool,
+        deadline: Instant,
+    ) -> Result<(), CommandError> {
         if supplied.len() != self.motors.len()
             || !self
                 .motors
@@ -727,39 +797,99 @@ impl GroupController {
                     .map(|feedback| feedback.value.position),
             );
             if let Some(issue) = check_command(command, position_reference, spec) {
-                let motor_name = spec.name.clone();
-                let cause = self.command_fault_cause(issue.check);
-                let response =
-                    (issue.behavior == CommandBehavior::Fault).then(|| self.response(cause));
-                self.publish_command_policy_event(&motor_name, &issue, response);
-                if issue.behavior == CommandBehavior::Fault {
-                    self.enter_fault(
-                        cause,
-                        format!("{} {}: {}", motor_name, issue.check.as_str(), issue.detail),
-                    );
-                    self.update_snapshot(0);
-                }
-                return Err(CommandError::Unsafe {
-                    motor: motor_name,
-                    violation: issue.violation,
-                });
+                return Err(self.reject_motor_issue(spec.name.clone(), issue));
             }
         }
-        let mechanical_check = self.spec.mechanical.validate_targets(&supplied);
-        if command_deadline <= Instant::now() {
+        let mechanical = self.spec.mechanical.validate_targets(supplied);
+        if deadline <= Instant::now() {
             return Err(CommandError::Expired);
         }
-        if let Err(violation) = mechanical_check {
+        if let Err(violation) = mechanical {
             self.handle_mechanical_command(violation)?;
         }
-        for motor in &mut self.motors {
-            motor.command = supplied.remove(&motor.controller.spec.name);
+        Ok(())
+    }
+
+    fn reject_motor_issue(&mut self, motor: MotorName, issue: CommandPolicyIssue) -> CommandError {
+        let cause = self.command_fault_cause(issue.check);
+        let response = (issue.behavior == CommandBehavior::Fault).then(|| self.response(cause));
+        self.publish_command_policy_event(&motor, &issue, response);
+        if response.is_some() {
+            self.enter_fault(
+                cause,
+                format!("{motor} {}: {}", issue.check.as_str(), issue.detail),
+            );
+            self.update_snapshot(0);
         }
-        self.command_deadline = Some(command_deadline);
-        self.command_count += 1;
-        self.command_generation = Some(lease_generation);
-        self.last_sequence = Some(batch.sequence);
-        self.update_snapshot(0);
+        CommandError::Unsafe {
+            motor,
+            violation: issue.violation,
+        }
+    }
+
+    fn joint_output(
+        &mut self,
+        targets: &HashMap<String, ImpedanceCommand>,
+    ) -> Result<(HashMap<MotorName, ImpedanceCommand>, Instant), CommandError> {
+        let mut samples = HashMap::with_capacity(self.motors.len());
+        let mut oldest = Instant::now();
+        for motor in &self.motors {
+            let sample = motor
+                .controller
+                .feedback()
+                .ok_or(CommandError::StaleJointFeedback)?;
+            oldest = oldest.min(sample.received);
+            samples.insert(&motor.controller.spec.name, sample.value);
+        }
+        let feedback_deadline = oldest + self.spec.feedback_timeout;
+        if Instant::now() >= feedback_deadline {
+            return Err(CommandError::StaleJointFeedback);
+        }
+        let commands = self.spec.mechanical.joint_efforts(
+            targets,
+            |name| samples.get(name).copied(),
+            &mut self.dual_crank_feedback,
+        )?;
+        Ok((commands, feedback_deadline))
+    }
+
+    fn effort_violation(
+        &self,
+        commands: &HashMap<MotorName, ImpedanceCommand>,
+    ) -> Option<(MotorName, CommandPolicyIssue)> {
+        self.motors.iter().find_map(|motor| {
+            let spec = &motor.controller.spec;
+            check_torque(commands[&spec.name].torque, spec).map(|issue| (spec.name.clone(), issue))
+        })
+    }
+
+    fn install_commands(&mut self, mut commands: HashMap<MotorName, ImpedanceCommand>) {
+        for motor in &mut self.motors {
+            motor.command = commands.remove(&motor.controller.spec.name);
+        }
+    }
+
+    fn refresh_joint_efforts(&mut self) -> Result<(), (FaultCause, String)> {
+        let Some(mut joint) = self.joint_control.take() else {
+            return Ok(());
+        };
+        let (commands, deadline) = self.joint_output(&joint.targets).map_err(|error| {
+            let cause = match error {
+                CommandError::StaleJointFeedback => FaultCause::StaleFeedback,
+                CommandError::InvalidJointFeedback(_) => FaultCause::SafePosition,
+                _ => FaultCause::CommandLimit,
+            };
+            (cause, error.to_string())
+        })?;
+        if let Some((motor, issue)) = self.effort_violation(&commands) {
+            return Err((
+                FaultCause::CommandLimit,
+                format!("{motor}: {}", issue.detail),
+            ));
+        }
+        self.install_commands(commands);
+        joint.feedback_deadline = deadline;
+        self.joint_control = Some(joint);
         Ok(())
     }
 
@@ -784,7 +914,14 @@ impl GroupController {
             self.update_snapshot(jitter_us);
             return;
         }
-        if matches!(self.fsm.state(), GroupState::Damped | GroupState::Running)
+        // A live joint controller checks the same measured limits while resolving its PD effort.
+        let computing_joint_effort = state == GroupState::Running
+            && self.joint_control.is_some()
+            && self
+                .command_deadline
+                .is_some_and(|deadline| Instant::now() < deadline);
+        if matches!(state, GroupState::Damped | GroupState::Running)
+            && !computing_joint_effort
             && let Err(violation) = self.validate_mechanical_feedback()
         {
             let cause = match violation {
@@ -813,6 +950,11 @@ impl GroupController {
                 self.update_snapshot(jitter_us);
                 return;
             }
+            if computing_joint_effort && let Err((cause, detail)) = self.refresh_joint_efforts() {
+                self.enter_fault(cause, detail);
+                self.update_snapshot(jitter_us);
+                return;
+            }
             if self
                 .command_deadline
                 .is_none_or(|deadline| Instant::now() >= deadline)
@@ -825,7 +967,25 @@ impl GroupController {
                 self.update_snapshot(jitter_us);
                 return;
             }
-            if transmit_command {
+            if self
+                .joint_control
+                .as_ref()
+                .is_some_and(|joint| joint.feedback_deadline <= Instant::now())
+            {
+                self.enter_fault(
+                    FaultCause::StaleFeedback,
+                    "joint feedback expired during control calculation".into(),
+                );
+                self.update_snapshot(jitter_us);
+                return;
+            }
+            if self.joint_control.is_some()
+                || self.spec.command_transmission == CommandTransmission::Periodic
+            {
+                if transmit_command || self.joint_control.is_some() {
+                    self.publish_periodic_targets();
+                }
+            } else if transmit_command {
                 for motor in &self.motors {
                     if let Some(command) = motor.command
                         && let Err(error) = motor.controller.send_control(command)
@@ -944,6 +1104,10 @@ impl GroupController {
         let deadline = self
             .command_deadline
             .expect("Running has a command deadline");
+        let deadline = self
+            .joint_control
+            .as_ref()
+            .map_or(deadline, |joint| deadline.min(joint.feedback_deadline));
         let generation = self
             .command_generation
             .expect("Running has a command generation");
@@ -1031,6 +1195,7 @@ impl GroupController {
             cause,
             detail: detail.clone(),
             command_count: self.command_count,
+            joint_control: self.joint_control.is_some(),
             control_tick: self.tick,
             jitter_us,
             updated: Some(Instant::now()),

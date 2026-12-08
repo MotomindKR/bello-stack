@@ -79,6 +79,12 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 }
 ```
 
+For joint control, use `group.commandable_joints()` and construct the initial
+and subsequent frames with `group.joint_frame(...)`. The initial frame selects
+the command space for that running session. Joint gains act on measured joint
+position and velocity. Motor frames use the same lease and session API.
+
+
 | Operation | Behavior |
 | --- | --- |
 | `set_hand_positions("left", [64; 6], Duration::from_millis(200)).await?` | Send a one-shot O6 target on the running arm session. |

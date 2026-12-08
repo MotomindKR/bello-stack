@@ -10,9 +10,9 @@ use bello_hardware_api::{
     StreamCommandsRequest,
 };
 use bello_robot_description::{CoordinateState, KinematicModel};
-use bello_sim_can::SimBus;
+use bello_sim_can::SimSocket;
 use robstride_emulator::emulator::{Emulator, MotorState};
-use robstride_protocol::{ControlCommand, feedback_motor_id};
+use robstride_protocol::{ControlCommand, MotorParams, feedback_motor_id, parse_control};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, timeout};
@@ -23,6 +23,9 @@ use super::support::{
     process::ManagedProcess,
     scenario::{self, HardwareClient},
 };
+
+#[path = "cad_ankle/joint_control.rs"]
+mod joint_control;
 
 const GROUP: &str = "lower_body";
 const MOTORS: [(&str, u8); 4] = [
@@ -47,18 +50,41 @@ const REFERENCE_VELOCITY: f64 = 1.0;
 #[derive(Clone, Copy)]
 struct FixtureFeedback {
     position: [f64; 4],
+    velocity: [f64; 4],
     missing: Option<u8>,
+}
+
+impl FixtureFeedback {
+    fn stationary(position: [f64; 4]) -> Self {
+        Self {
+            position,
+            velocity: [0.0; 4],
+            missing: None,
+        }
+    }
+}
+
+struct AnkleFixture {
+    hardwared: ManagedProcess,
+    endpoint: String,
+    feedback: watch::Sender<FixtureFeedback>,
+    observed_commands: mpsc::UnboundedReceiver<ControlCommand>,
+    _peers: JoinSet<Result<()>>,
+    _directory: tempfile::TempDir,
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<()> {
-    let buses = [super::sim::bus(22441, 22442), super::sim::bus(22443, 22444)];
-    let ports = buses.map(super::sim::ports);
-    let listen = config::loopback(22440);
-    let endpoint = format!("http://{listen}");
-    let directory = tempfile::tempdir()?;
-    let deployment = directory.path().join("hardwared.yaml");
-    let hardware = directory.path().join("hardware.yaml");
+    let mut fixture = AnkleFixture::spawn(
+        22440,
+        FixtureFeedback::stationary(STAGGERED_FEEDBACK),
+        "periodic",
+        300,
+        false,
+        100,
+    )?;
+    let feedback = &fixture.feedback;
+    let observed_commands = &mut fixture.observed_commands;
     let urdf = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf");
     let kinematics = KinematicModel::load(
@@ -67,56 +93,10 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
         "left_ankle_roll_link",
         "right_ankle_roll_link",
     )?;
-    let mini = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../descriptions/bello_mini/urdf/bello_mini.urdf");
-    let [can0, can1] = &ports;
-    fs::write(
-        &deployment,
-        format!(
-            "description: hardware.yaml\ngrpc:\n  listen: [{{type: tcp, address: {listen}}}]\n  maximum_lease_ms: 10000\nbus_transports:\n  can0: {{type: sim, {can0}}}\n  can1: {{type: sim, {can1}}}\nenabled_groups: [{GROUP}]\n",
-        ),
-    )?;
-    let mut hardware_yaml = format!(
-        "robot_description: {}\nlogical_buses:\n  - {{name: can0, host_id: 0, bitrate: 1000000}}\n  - {{name: can1, host_id: 0, bitrate: 1000000}}\nmotors:\n",
-        mini.display(),
-    );
-    for (index, (name, id)) in MOTORS.into_iter().enumerate() {
-        hardware_yaml.push_str(&format!(
-            "  - {{name: {name}, coordinate: {name}, bus: can{}, id: {id}, model: RS_02, direction: -1, command_policy: {{maximum_position_step: 2.0, limit: reject, position_step: reject}}}}\n",
-            index / 2,
-        ));
-    }
-    let motor_names = MOTORS.map(|(name, _)| name).join(", ");
-    hardware_yaml.push_str(&format!(
-        "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    command_transmission: periodic\n    periodic_feedback_during_control: false\n",
-    ));
-    fs::write(&hardware, hardware_yaml)?;
-
-    let (feedback, observed) = watch::channel(FixtureFeedback {
-        position: STAGGERED_FEEDBACK,
-        missing: None,
-    });
-    let (applied, mut observed_commands) = mpsc::unbounded_channel();
-    let mut peers = JoinSet::new();
-    for (index, (bus, ports)) in buses.into_iter().zip(ports).enumerate() {
-        let emulator = config::group_emulator(&hardware, GROUP, &format!("can{index}"), &ports)?;
-        peers.spawn(emulate_ankles(
-            bus,
-            emulator,
-            index * 2,
-            observed.clone(),
-            applied.clone(),
-        ));
-    }
-    let mut hardwared = ManagedProcess::spawn(
-        "bello-hardwared",
-        env!("CARGO_BIN_EXE_hardwared-e2e-fixture"),
-        [&deployment],
-    )?;
-    let mut client = connect(&mut hardwared, &endpoint).await?;
+    let mut client = connect(&mut fixture.hardwared, &fixture.endpoint).await?;
     let lease = start(&client, LEFT_ROLL_20_DEG).await?;
     let ids = MOTORS.map(|(_, id)| id);
-    expect_can_references(&mut observed_commands, &ids, &LEFT_ROLL_20_DEG).await?;
+    expect_can_references(observed_commands, &ids, &LEFT_ROLL_20_DEG).await?;
     let (submit, commands) = mpsc::channel(1);
     let mut replies = client
         .stream_commands(ReceiverStream::new(commands))
@@ -133,32 +113,100 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
     };
     send(2, UNREACHABLE).await?;
     scenario::require_accepted(&mut replies, 2).await?;
-    expect_can_references(&mut observed_commands, &ids[..2], &UNREACHABLE[..2]).await?;
+    expect_can_references(observed_commands, &ids[..2], &UNREACHABLE[..2]).await?;
     send(3, [-1.2, UNREACHABLE[1], MIXED[2], MIXED[3]]).await?;
     scenario::require_command_result(&mut replies, 3, CommandResult::Unsafe).await?;
     feedback.send(FixtureFeedback {
-        position: STAGGERED_FEEDBACK,
         missing: Some(66),
+        ..FixtureFeedback::stationary(STAGGERED_FEEDBACK)
     })?;
     wait_for_fault(&client, GroupCause::StaleFeedback).await?;
     drop(replies);
     drop(submit);
     drop(client);
 
-    feedback.send(FixtureFeedback {
-        position: MIXED,
-        missing: None,
-    })?;
-    hardwared.restart()?;
-    let client = connect(&mut hardwared, &endpoint).await?;
+    feedback.send(FixtureFeedback::stationary(MIXED))?;
+    fixture.hardwared.restart()?;
+    let client = connect(&mut fixture.hardwared, &fixture.endpoint).await?;
     start(&client, MIXED).await?;
     verify_feet(&client, &kinematics).await?;
-    feedback.send(FixtureFeedback {
-        position: LEFT_ROLL_20_DEG,
-        missing: None,
-    })?;
+    feedback.send(FixtureFeedback::stationary(LEFT_ROLL_20_DEG))?;
     wait_for_fault(&client, GroupCause::SafePosition).await?;
     Ok(())
+}
+
+impl AnkleFixture {
+    fn spawn(
+        port: u16,
+        initial_feedback: FixtureFeedback,
+        command_transmission: &str,
+        command_refresh_rate_hz: u16,
+        periodic_feedback: bool,
+        command_timeout_ms: u64,
+    ) -> Result<Self> {
+        let buses = [
+            super::sim::bus(port + 1, port + 2),
+            super::sim::bus(port + 3, port + 4),
+        ];
+        let ports = buses.map(super::sim::ports);
+        let listen = config::loopback(port);
+        let endpoint = format!("http://{listen}");
+        let directory = tempfile::tempdir()?;
+        let deployment = directory.path().join("hardwared.yaml");
+        let hardware = directory.path().join("hardware.yaml");
+        let mini = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../descriptions/bello_mini/urdf/bello_mini.urdf");
+        let [can0, can1] = &ports;
+        fs::write(
+            &deployment,
+            format!(
+                "description: hardware.yaml\ngrpc:\n  listen: [{{type: tcp, address: {listen}}}]\n  maximum_lease_ms: 10000\nbus_transports:\n  can0: {{type: sim, {can0}}}\n  can1: {{type: sim, {can1}}}\nenabled_groups: [{GROUP}]\n",
+            ),
+        )?;
+        let mut hardware_yaml = format!(
+            "robot_description: {}\nlogical_buses:\n  - {{name: can0, host_id: 0, bitrate: 1000000}}\n  - {{name: can1, host_id: 0, bitrate: 1000000}}\nmotors:\n",
+            mini.display(),
+        );
+        for (index, (name, id)) in MOTORS.into_iter().enumerate() {
+            hardware_yaml.push_str(&format!(
+                "  - {{name: {name}, coordinate: {name}, bus: can{}, id: {id}, model: RS_02, direction: -1, limits: {{torque_abs: 4.0}}, command_policy: {{maximum_position_step: 2.0, limit: reject, position_step: reject}}}}\n",
+                index / 2,
+            ));
+        }
+        let motor_names = MOTORS.map(|(name, _)| name).join(", ");
+        hardware_yaml.push_str(&format!(
+            "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    command_transmission: {command_transmission}\n    command_refresh_rate_hz: {command_refresh_rate_hz}\n    periodic_feedback_during_control: {periodic_feedback}\n    command_timeout_ms: {command_timeout_ms}\n",
+        ));
+        fs::write(&hardware, hardware_yaml)?;
+
+        let (feedback, observed) = watch::channel(initial_feedback);
+        let (applied, observed_commands) = mpsc::unbounded_channel();
+        let mut peers = JoinSet::new();
+        for (index, (bus, ports)) in buses.into_iter().zip(ports).enumerate() {
+            let emulator =
+                config::group_emulator(&hardware, GROUP, &format!("can{index}"), &ports)?;
+            peers.spawn(emulate_ankles(
+                bus.open_simulator()?,
+                emulator,
+                index * 2,
+                observed.clone(),
+                applied.clone(),
+            ));
+        }
+        let hardwared = ManagedProcess::spawn(
+            "bello-hardwared",
+            env!("CARGO_BIN_EXE_hardwared-e2e-fixture"),
+            [&deployment],
+        )?;
+        Ok(Self {
+            hardwared,
+            endpoint,
+            feedback,
+            observed_commands,
+            _peers: peers,
+            _directory: directory,
+        })
+    }
 }
 
 async fn expect_can_references(
@@ -179,10 +227,10 @@ async fn expect_can_references(
                 .context("CAN command observation ended")?;
             if pending
                 .get(&command.motor_id)
-                .is_some_and(|goal| (command.position - goal).abs() < 0.0004)
+                .is_some_and(|goal| (-command.position - goal).abs() < 0.0004)
             {
                 assert!(
-                    (command.velocity - REFERENCE_VELOCITY).abs() < 0.002,
+                    (-command.velocity - REFERENCE_VELOCITY).abs() < 0.002,
                     "{command:?}"
                 );
                 pending.remove(&command.motor_id);
@@ -195,44 +243,38 @@ async fn expect_can_references(
 }
 
 async fn emulate_ankles(
-    bus: SimBus,
+    socket: SimSocket,
     mut emulator: Emulator,
     first: usize,
     state: watch::Receiver<FixtureFeedback>,
     applied: mpsc::UnboundedSender<ControlCommand>,
 ) -> Result<()> {
-    let socket = bus.open_simulator()?;
     socket.set_nonblocking(true)?;
-    let mut reported = [None; 2];
+    // Decode in raw shaft coordinates so the test sees the configured direction on the wire.
+    let wire_params = MotorParams::for_model("RS_02", 1).expect("known model");
     let mut last = Instant::now();
     loop {
         let sample = *state.borrow();
-        for (position, (_, id)) in sample.position[first..first + 2]
-            .iter()
-            .zip(&MOTORS[first..first + 2])
-        {
+        for (index, (_, id)) in MOTORS.iter().enumerate().skip(first).take(2) {
             emulator.set_motor_state(
                 *id,
                 MotorState {
-                    position: *position,
-                    velocity: 0.0,
+                    position: sample.position[index],
+                    velocity: sample.velocity[index],
                     torque: 0.0,
                 },
             )?;
         }
         loop {
             match socket.recv() {
-                Ok(frame) => emulator.handle(frame),
+                Ok(frame) => {
+                    if let Some(command) = parse_control(&frame, wire_params) {
+                        applied.send(command)?;
+                    }
+                    emulator.handle(frame);
+                }
                 Err(error) if error.kind() == ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error.into()),
-            }
-        }
-        for (index, (_, id)) in MOTORS[first..first + 2].iter().enumerate() {
-            if let Some(command) = emulator.command(*id)?
-                && reported[index] != Some(command)
-            {
-                applied.send(command)?;
-                reported[index] = Some(command);
             }
         }
         let now = Instant::now();

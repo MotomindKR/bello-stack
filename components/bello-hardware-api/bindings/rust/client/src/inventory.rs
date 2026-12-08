@@ -100,6 +100,8 @@ pub(crate) struct GroupDefinition {
     pub(crate) initial_state: EnumValue<GroupState>,
     pub(crate) motors: Arc<[Motor]>,
     pub(crate) coordinate_indices: BTreeMap<String, usize>,
+    pub(crate) commandable_joints: Vec<String>,
+    pub(crate) joint_indices: BTreeMap<String, usize>,
 }
 
 #[derive(Debug)]
@@ -201,6 +203,15 @@ impl Inventory {
                 .enumerate()
                 .map(|(index, motor)| (motor.coordinate.clone(), index))
                 .collect();
+            let mut joint_indices = BTreeMap::new();
+            for (index, joint) in group.commandable_joints.iter().enumerate() {
+                insert_named(
+                    &mut joint_indices,
+                    "commandable joint",
+                    joint.clone(),
+                    index,
+                )?;
+            }
             insert_named(
                 &mut groups,
                 "group",
@@ -211,6 +222,8 @@ impl Inventory {
                     initial_state: EnumValue::from_raw(group.state),
                     motors: members.into(),
                     coordinate_indices,
+                    commandable_joints: group.commandable_joints,
+                    joint_indices,
                 }),
             )?;
         }

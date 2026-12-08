@@ -3,14 +3,15 @@ use std::time::{Duration, Instant};
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{
-    AcquireLeaseRequest, DisableGroupRequest, EnableGroupRequest, GroupState, MotorCommand,
-    RecoverGroupRequest, ReleaseLeaseRequest, RenewLeaseRequest, StartControlRequest,
+    AcquireLeaseRequest, DisableGroupRequest, EnableGroupRequest, GroupState, RecoverGroupRequest,
+    ReleaseLeaseRequest, RenewLeaseRequest, StartControlRequest, StartJointControlRequest,
     StopControlRequest,
 };
 use tokio::sync::watch;
 use tonic::Code;
 use tonic::transport::Channel;
 
+use crate::frame::CommandTargets;
 use crate::{EnumValue, Error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,20 +97,34 @@ impl GroupLease {
         &self,
         operation: &'static str,
         valid_for_ms: u64,
-        commands: Vec<MotorCommand>,
+        commands: CommandTargets,
     ) -> Result<(), Error> {
         active_health(&self.health)?;
         let mut client = self.client.clone();
-        let response = client
-            .start_control(StartControlRequest {
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-                valid_for_ms,
-                commands,
-            })
-            .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+        let response = match commands {
+            CommandTargets::Motors(commands) => {
+                client
+                    .start_control(StartControlRequest {
+                        group: self.group.clone(),
+                        lease_token: self.token.clone(),
+                        valid_for_ms,
+                        commands,
+                    })
+                    .await
+            }
+            CommandTargets::Joints(commands) => {
+                client
+                    .start_joint_control(StartJointControlRequest {
+                        group: self.group.clone(),
+                        lease_token: self.token.clone(),
+                        valid_for_ms,
+                        commands,
+                    })
+                    .await
+            }
+        }
+        .map_err(|status| self.rpc_error(status))?
+        .into_inner();
         self.confirm_state(operation, GroupState::Running, response.state)
     }
 

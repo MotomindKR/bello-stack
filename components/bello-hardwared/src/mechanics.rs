@@ -3,11 +3,13 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result, bail};
 use bello_robot_description::{
     CoordinateState, DifferentialTransmission, DualCrank, DualCrankSolution, JointKind,
-    JointLimits, RobotDescription, SimpleTransmission,
+    JointLimits, JointState, RobotDescription, SimpleTransmission,
 };
 
 use crate::domain::{ImpedanceCommand, MotorName, SafetyViolation};
 use crate::hardware::robstride::{Feedback, MotorSpec};
+
+mod joint_control;
 
 #[derive(Clone, Debug)]
 struct JointEnvelope {
@@ -50,10 +52,66 @@ struct DifferentialEnvelope {
     feedback_position_tolerance: [f64; 2],
 }
 
+impl DifferentialEnvelope {
+    fn validate_feedback_positions(
+        &self,
+        states: &[JointState; 2],
+    ) -> Result<(), FeedbackViolation> {
+        for ((state, joint), tolerance) in states
+            .iter()
+            .zip(&self.joints)
+            .zip(self.feedback_position_tolerance)
+        {
+            if state.position < joint.lower - tolerance || state.position > joint.upper + tolerance
+            {
+                return Err(FeedbackViolation::UnsafePosition(format!(
+                    "differential {:?} feedback resolves joint {:?} position {:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {:.6})",
+                    self.transmission.name,
+                    joint.name,
+                    state.position,
+                    joint.lower,
+                    joint.upper,
+                    tolerance,
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DualCrankEnvelope {
     linkage: DualCrank,
     motors: [MotorName; 2],
+}
+
+impl DualCrankEnvelope {
+    fn solve_feedback(
+        &self,
+        positions: [f64; 2],
+        previous: &mut Option<DualCrankSolution>,
+    ) -> Result<DualCrankSolution, FeedbackViolation> {
+        if let Some(solved) = previous.filter(|solved| solved.motors == positions) {
+            return Ok(solved);
+        }
+        let solved = self
+            .linkage
+            .solve(positions, previous.map(|solved| solved.pose))
+            .map_err(|error| {
+                FeedbackViolation::UnsafePosition(format!(
+                    "dual-crank {:?} feedback: {error}",
+                    self.linkage.name
+                ))
+            })?;
+        *previous = Some(solved);
+        Ok(solved)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DirectDrive {
+    motor: MotorName,
+    joint: String,
 }
 
 #[derive(Clone, Debug)]
@@ -72,6 +130,34 @@ impl ParallelEnvelope {
             violation,
             detail: format!("parallel joint {:?}: {detail}", self.joint.name),
         }
+    }
+
+    fn validate_feedback_positions(
+        &self,
+        states: impl IntoIterator<Item = JointState>,
+    ) -> Result<(), FeedbackViolation> {
+        let (mut minimum, mut maximum) = (f64::INFINITY, f64::NEG_INFINITY);
+        for state in states {
+            minimum = minimum.min(state.position);
+            maximum = maximum.max(state.position);
+        }
+        if maximum - minimum > self.feedback_position_tolerance {
+            return Err(FeedbackViolation::UnsafePosition(format!(
+                "parallel joint {:?}: encoder disagreement {:.6} exceeds {:.6} rad",
+                self.joint.name,
+                maximum - minimum,
+                self.feedback_position_tolerance,
+            )));
+        }
+        if minimum < self.joint.lower - self.feedback_position_tolerance
+            || maximum > self.joint.upper + self.feedback_position_tolerance
+        {
+            return Err(FeedbackViolation::UnsafePosition(format!(
+                "parallel joint {:?}: feedback outside the shared joint envelope",
+                self.joint.name,
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -102,9 +188,11 @@ impl DualCrankFeedbackState {
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct MechanicalEnvelope {
+    direct: Vec<DirectDrive>,
     differentials: Vec<DifferentialEnvelope>,
     dual_cranks: Vec<DualCrankEnvelope>,
     parallel: Vec<ParallelEnvelope>,
+    commandable_joints: Vec<String>,
     motor_damping_kd: HashMap<MotorName, f64>,
 }
 
@@ -131,6 +219,7 @@ impl MechanicalEnvelope {
             }
             Ok([first.clone(), second.clone()])
         };
+        let mut direct = Vec::new();
         let mut differentials = Vec::new();
         let mut dual_cranks = Vec::new();
         let mut parallel = Vec::new();
@@ -228,12 +317,41 @@ impl MechanicalEnvelope {
                     linkage: linkage.clone(),
                     motors: paired,
                 });
+            } else if description.coordinate_mapping(&motor.coordinate).is_some() {
+                direct.push(DirectDrive {
+                    motor: motor_name.clone(),
+                    joint: motor.coordinate.clone(),
+                });
             }
         }
+        let controlled_motors = direct.len()
+            + 2 * (differentials.len() + dual_cranks.len())
+            + parallel
+                .iter()
+                .map(|drive| drive.motors.len())
+                .sum::<usize>();
+        let mut commandable_joints = Vec::new();
+        if controlled_motors == group_motors.len() {
+            commandable_joints.extend(direct.iter().map(|drive| drive.joint.clone()));
+            commandable_joints.extend(parallel.iter().map(|drive| drive.joint.name.clone()));
+            commandable_joints.extend(
+                differentials
+                    .iter()
+                    .flat_map(|drive| drive.transmission.joints.clone()),
+            );
+            commandable_joints.extend(
+                dual_cranks
+                    .iter()
+                    .flat_map(|drive| drive.linkage.joints.clone()),
+            );
+            commandable_joints.sort_unstable();
+        }
         Ok(Self {
+            direct,
             differentials,
             dual_cranks,
             parallel,
+            commandable_joints,
             motor_damping_kd: group_motors
                 .iter()
                 .map(|name| (name.clone(), motors[name].fault_damping_kd))
@@ -351,30 +469,7 @@ impl MechanicalEnvelope {
             else {
                 continue;
             };
-            let minimum = states
-                .iter()
-                .map(|state| state.position)
-                .fold(f64::INFINITY, f64::min);
-            let maximum = states
-                .iter()
-                .map(|state| state.position)
-                .fold(f64::NEG_INFINITY, f64::max);
-            if maximum - minimum > parallel.feedback_position_tolerance {
-                return Err(FeedbackViolation::UnsafePosition(format!(
-                    "parallel joint {:?}: encoder disagreement {:.6} exceeds {:.6} rad",
-                    parallel.joint.name,
-                    maximum - minimum,
-                    parallel.feedback_position_tolerance,
-                )));
-            }
-            if minimum < parallel.joint.lower - parallel.feedback_position_tolerance
-                || maximum > parallel.joint.upper + parallel.feedback_position_tolerance
-            {
-                return Err(FeedbackViolation::UnsafePosition(format!(
-                    "parallel joint {:?}: feedback outside the shared joint envelope",
-                    parallel.joint.name,
-                )));
-            }
+            parallel.validate_feedback_positions(states)?;
         }
         for differential in &self.differentials {
             let [Some(first), Some(second)] = differential.motors.each_ref().map(&feedback) else {
@@ -386,25 +481,7 @@ impl MechanicalEnvelope {
                     position: sample.position,
                     velocity: sample.velocity,
                 }));
-            for ((state, joint), tolerance) in joints
-                .iter()
-                .zip(&differential.joints)
-                .zip(differential.feedback_position_tolerance)
-            {
-                if state.position < joint.lower - tolerance
-                    || state.position > joint.upper + tolerance
-                {
-                    return Err(FeedbackViolation::UnsafePosition(format!(
-                        "differential {:?} feedback resolves joint {:?} position {:.4} outside URDF limit [{:.4}, {:.4}] (feedback tolerance {:.6})",
-                        differential.transmission.name,
-                        joint.name,
-                        state.position,
-                        joint.lower,
-                        joint.upper,
-                        tolerance,
-                    )));
-                }
-            }
+            differential.validate_feedback_positions(&joints)?;
         }
         dual_crank_state.0.resize(self.dual_cranks.len(), None);
         for (envelope, previous) in self.dual_cranks.iter().zip(&mut dual_crank_state.0) {
@@ -417,19 +494,7 @@ impl MechanicalEnvelope {
                     })?
                     .position;
             }
-            if previous.is_some_and(|solved| solved.motors == position) {
-                continue;
-            }
-            let solved = envelope
-                .linkage
-                .solve(position, previous.map(|solved| solved.pose))
-                .map_err(|error| {
-                    FeedbackViolation::UnsafePosition(format!(
-                        "dual-crank {:?} feedback: {error}",
-                        envelope.linkage.name
-                    ))
-                })?;
-            *previous = Some(solved);
+            envelope.solve_feedback(position, previous)?;
         }
         Ok(())
     }

@@ -13,11 +13,21 @@ service HardwareService {
   rpc RenewLease(RenewLeaseRequest) returns (RenewLeaseResponse);
   rpc ReleaseLease(ReleaseLeaseRequest) returns (ReleaseLeaseResponse);
   rpc EnableGroup(EnableGroupRequest) returns (EnableGroupResponse);
+  // Both command spaces use the same lifecycle response.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc StartControl(StartControlRequest) returns (StartControlResponse);
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc StartJointControl(StartJointControlRequest) returns (StartControlResponse);
   rpc StopControl(StopControlRequest) returns (StopControlResponse);
   rpc DisableGroup(DisableGroupRequest) returns (DisableGroupResponse);
   rpc RecoverGroup(RecoverGroupRequest) returns (RecoverGroupResponse);
+  // Both command spaces use the same acknowledgement.
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
   rpc StreamCommands(stream StreamCommandsRequest) returns (stream StreamCommandsResponse);
+  // buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+  // buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+  rpc StreamJointCommands(stream StreamJointCommandsRequest) returns (stream StreamCommandsResponse);
   rpc GetHandState(GetHandStateRequest) returns (GetHandStateResponse);
   rpc SetHandPositions(SetHandPositionsRequest) returns (SetHandPositionsResponse);
 }
@@ -228,6 +238,8 @@ message GroupInfo {
   double control_rate_hz = 2;
   GroupState state = 3;
   repeated MotorAddress motors = 4;
+  // Joint-space control requires one command per listed joint. Empty means unsupported.
+  repeated string commandable_joints = 5;
 }
 
 message ListHardwareRequest {}
@@ -476,6 +488,14 @@ message StartControlResponse {
   GroupState state = 1;
 }
 
+message StartJointControlRequest {
+  string group = 1;
+  string lease_token = 2;
+  // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
+  uint64 valid_for_ms = 3;
+  repeated JointCommand commands = 4;
+}
+
 message StopControlRequest {
   string group = 1;
   string lease_token = 2;
@@ -512,6 +532,16 @@ message MotorCommand {
   double kd = 6;
 }
 
+// Joint-space hybrid impedance in radians, radians per second, and newton-metres.
+message JointCommand {
+  string joint_name = 1;
+  double position = 2;
+  double velocity = 3;
+  double torque_feedforward = 4;
+  double kp = 5;
+  double kd = 6;
+}
+
 message StreamCommandsRequest {
   string group = 1;
   string lease_token = 2;
@@ -519,6 +549,15 @@ message StreamCommandsRequest {
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
   uint64 valid_for_ms = 4;
   repeated MotorCommand commands = 5;
+}
+
+message StreamJointCommandsRequest {
+  string group = 1;
+  string lease_token = 2;
+  uint64 sequence = 3;
+  // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
+  uint64 valid_for_ms = 4;
+  repeated JointCommand commands = 5;
 }
 
 message StreamCommandsResponse {

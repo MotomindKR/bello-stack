@@ -2,15 +2,18 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 use tokio_stream::StreamExt;
+use tonic::Status;
 
 use super::{ResponseStream, conversion};
 use crate::app::HardwareDaemon;
-use bello_hardware_api::{CommandResult, StreamCommandsRequest, StreamCommandsResponse};
+use crate::domain::CommandBatch;
+use bello_hardware_api::{CommandResult, StreamCommandsResponse};
 
-pub fn open(
+pub fn open<T: Send + 'static>(
     daemon: Arc<HardwareDaemon>,
-    mut input: tonic::Streaming<StreamCommandsRequest>,
+    mut input: tonic::Streaming<T>,
     mut shutdown: watch::Receiver<bool>,
+    to_batch: fn(T) -> Result<CommandBatch, Status>,
 ) -> ResponseStream<StreamCommandsResponse> {
     Box::pin(async_stream::stream! {
         loop {
@@ -32,7 +35,7 @@ pub fn open(
                     break;
                 }
             };
-            let batch = match conversion::command_batch(request) {
+            let batch = match to_batch(request) {
                 Ok(batch) => batch,
                 Err(error) => {
                     yield Err(error);

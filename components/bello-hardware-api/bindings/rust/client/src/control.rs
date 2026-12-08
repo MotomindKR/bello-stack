@@ -1,7 +1,8 @@
 use crate::command::{CommandReceipt, CommandStream};
 use crate::duration::requested_milliseconds;
+use crate::frame::CommandTargets;
 use crate::lease::active_health;
-use bello_hardware_api::{MotorCommand, SetHandPositionsRequest, StreamCommandsRequest};
+use bello_hardware_api::SetHandPositionsRequest;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -205,7 +206,7 @@ impl ControlSession {
     async fn start_control(
         &mut self,
         operation: &'static str,
-        initial: Vec<MotorCommand>,
+        initial: CommandTargets,
     ) -> Result<(), Error> {
         self.state = ControlState::Uncertain;
         self.command_stream.take();
@@ -228,12 +229,13 @@ impl ControlSession {
     async fn open_running_stream(
         &self,
         operation: &'static str,
-        initial: Vec<MotorCommand>,
+        initial: CommandTargets,
     ) -> Result<CommandStream, Error> {
         let stream = CommandStream::open(
             &self.lease,
             self.options.max_pending,
             self.renewal_status.clone(),
+            initial.is_joint(),
         )
         .await?;
         self.lease
@@ -301,18 +303,18 @@ impl ControlSession {
         active_health(&self.lease.health)?;
         let sequence = self.next_sequence.ok_or(Error::SequenceExhausted)?;
         let commands = frame.into_commands(self.group.name())?;
-        let request = StreamCommandsRequest {
-            group: self.group.name().into(),
-            lease_token: self.lease.token.clone(),
-            sequence,
-            valid_for_ms: self.valid_for_ms,
-            commands,
-        };
         let receipt = self
             .command_stream
             .as_ref()
             .ok_or(Error::CommandStreamClosed)?
-            .submit(slot, request, self.options.acknowledgement_timeout)?;
+            .submit(
+                slot,
+                &self.lease,
+                sequence,
+                self.valid_for_ms,
+                commands,
+                self.options.acknowledgement_timeout,
+            )?;
         self.next_sequence = sequence.checked_add(1);
         Ok(receipt)
     }

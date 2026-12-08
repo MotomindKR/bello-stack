@@ -86,6 +86,11 @@ class HardwareServiceStub:
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
                 _registered_method=True)
+        self.StartJointControl = channel.unary_unary(
+                '/bello.hardware.v1.HardwareService/StartJointControl',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
+                _registered_method=True)
         self.StopControl = channel.unary_unary(
                 '/bello.hardware.v1.HardwareService/StopControl',
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlRequest.SerializeToString,
@@ -104,6 +109,11 @@ class HardwareServiceStub:
         self.StreamCommands = channel.stream_stream(
                 '/bello.hardware.v1.HardwareService/StreamCommands',
                 request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
+                response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
+                _registered_method=True)
+        self.StreamJointCommands = channel.stream_stream(
+                '/bello.hardware.v1.HardwareService/StreamJointCommands',
+                request_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.SerializeToString,
                 response_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
                 _registered_method=True)
         self.GetHandState = channel.unary_unary(
@@ -177,7 +187,17 @@ class HardwareServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def StartControl(self, request, context):
-        """Missing associated documentation comment in .proto file."""
+        """Both command spaces use the same lifecycle response.
+        buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StartJointControl(self, request, context):
+        """buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+        buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -201,7 +221,17 @@ class HardwareServiceServicer:
         raise NotImplementedError('Method not implemented!')
 
     def StreamCommands(self, request_iterator, context):
-        """Missing associated documentation comment in .proto file."""
+        """Both command spaces use the same acknowledgement.
+        buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
+    def StreamJointCommands(self, request_iterator, context):
+        """buf:lint:ignore RPC_REQUEST_RESPONSE_UNIQUE
+        buf:lint:ignore RPC_RESPONSE_STANDARD_NAME
+        """
         context.set_code(grpc.StatusCode.UNIMPLEMENTED)
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
@@ -271,6 +301,11 @@ def add_HardwareServiceServicer_to_server(servicer, server):
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.SerializeToString,
             ),
+            'StartJointControl': grpc.unary_unary_rpc_method_handler(
+                    servicer.StartJointControl,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.SerializeToString,
+            ),
             'StopControl': grpc.unary_unary_rpc_method_handler(
                     servicer.StopControl,
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StopControlRequest.FromString,
@@ -289,6 +324,11 @@ def add_HardwareServiceServicer_to_server(servicer, server):
             'StreamCommands': grpc.stream_stream_rpc_method_handler(
                     servicer.StreamCommands,
                     request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.FromString,
+                    response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
+            ),
+            'StreamJointCommands': grpc.stream_stream_rpc_method_handler(
+                    servicer.StreamJointCommands,
+                    request_deserializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.FromString,
                     response_serializer=bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.SerializeToString,
             ),
             'GetHandState': grpc.unary_unary_rpc_method_handler(
@@ -584,6 +624,33 @@ class HardwareService:
             _registered_method=True)
 
     @staticmethod
+    def StartJointControl(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/bello.hardware.v1.HardwareService/StartJointControl',
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartJointControlRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StartControlResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
     def StopControl(request,
             target,
             options=(),
@@ -680,6 +747,33 @@ class HardwareService:
             target,
             '/bello.hardware.v1.HardwareService/StreamCommands',
             bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsRequest.SerializeToString,
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StreamJointCommands(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_stream(
+            request_iterator,
+            target,
+            '/bello.hardware.v1.HardwareService/StreamJointCommands',
+            bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamJointCommandsRequest.SerializeToString,
             bello_dot_hardware_dot_v1_dot_hardware__pb2.StreamCommandsResponse.FromString,
             options,
             channel_credentials,

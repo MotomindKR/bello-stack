@@ -103,23 +103,14 @@ pub(crate) fn check_command(
             motor.limits.velocity_min,
             motor.limits.velocity_max,
         ),
-        (
-            SafetyViolation::TorqueLimit,
-            command.torque,
-            motor.limits.torque_min,
-            motor.limits.torque_max,
-        ),
     ];
     for (violation, value, minimum, maximum) in limits {
-        if !(minimum..=maximum).contains(&value) {
-            let behavior = motor.command_policy.limit;
-            return Some(CommandPolicyIssue {
-                check: CommandPolicyCheck::CommandLimit,
-                behavior,
-                violation,
-                detail: format!("command value {value} outside [{minimum}, {maximum}]"),
-            });
+        if let Some(issue) = limit_issue(violation, value, minimum, maximum, motor) {
+            return Some(issue);
         }
+    }
+    if let Some(issue) = check_torque(command.torque, motor) {
+        return Some(issue);
     }
 
     if let Some(reference) = position_reference {
@@ -141,6 +132,31 @@ pub(crate) fn check_command(
     }
 
     None
+}
+
+pub(crate) fn check_torque(value: f64, motor: &MotorSpec) -> Option<CommandPolicyIssue> {
+    limit_issue(
+        SafetyViolation::TorqueLimit,
+        value,
+        motor.limits.torque_min,
+        motor.limits.torque_max,
+        motor,
+    )
+}
+
+fn limit_issue(
+    violation: SafetyViolation,
+    value: f64,
+    minimum: f64,
+    maximum: f64,
+    motor: &MotorSpec,
+) -> Option<CommandPolicyIssue> {
+    (!(minimum..=maximum).contains(&value)).then(|| CommandPolicyIssue {
+        check: CommandPolicyCheck::CommandLimit,
+        behavior: motor.command_policy.limit,
+        violation,
+        detail: format!("command value {value} outside [{minimum}, {maximum}]"),
+    })
 }
 
 #[cfg(test)]

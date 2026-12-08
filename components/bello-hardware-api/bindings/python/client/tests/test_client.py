@@ -42,6 +42,53 @@ def assert_control_state(actual: ControlState, expected: ControlState) -> None:
     assert actual is expected
 
 
+def test_joint_control_uses_joint_protocol(hardware_server: RunningServer) -> None:
+    service = hardware_server.service
+    with Robot.connect(hardware_server.endpoint) as robot:
+        with pytest.raises(InvalidTargetError, match="does not support joint control"):
+            robot.group("leg").control("joint-test", joint=True)
+        service.inventory.groups[0].commandable_joints.extend(["joint_hip", "joint_knee"])
+        robot.refresh_inventory()
+        group = robot.group("leg")
+        assert group.commandable_joints == ("joint_hip", "joint_knee")
+        targets = {
+            "joint_knee": CoordinateTarget.damping(1.0),
+            "joint_hip": CoordinateTarget.hybrid(0.2, 0.3, 0.4, 5.0, 1.0),
+        }
+        with group.control("joint-test", joint=True, command_validity=0.02) as control:
+            with pytest.raises(InvalidTargetError, match="unknown joints"):
+                control.start(frame())
+            control.start(targets)
+            control.send(targets)
+            control.stop()
+            control.resume(targets)
+            control.try_submit(targets).result()
+
+    expected = [
+        proto.JointCommand(
+            joint_name="joint_hip",
+            position=0.2,
+            velocity=0.3,
+            torque_feedforward=0.4,
+            kp=5.0,
+            kd=1.0,
+        ),
+        proto.JointCommand(joint_name="joint_knee", kd=1.0),
+    ]
+    assert len(service.joint_starts) == 2
+    assert len(service.joint_commands) == 2
+    assert [command.sequence for command in service.joint_commands] == [1, 2]
+    requests: list[proto.StartJointControlRequest | proto.StreamJointCommandsRequest] = [
+        *service.joint_starts,
+        *service.joint_commands,
+    ]
+    for request in requests:
+        assert request.group == "leg"
+        assert request.lease_token == service.token
+        assert request.valid_for_ms == 20
+        assert list(request.commands) == expected
+
+
 def test_refresh_replaces_inventory_and_retains_existing_handles(
     hardware_server: RunningServer,
 ) -> None:

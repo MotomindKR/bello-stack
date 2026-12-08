@@ -123,6 +123,29 @@ The group worker and queue mechanics are in
 [`control/group_worker.rs`](../components/bello-hardwared/src/control/group_worker.rs)
 and [`control/group_handle.rs`](../components/bello-hardwared/src/control/group_handle.rs).
 
+## Motor and joint control
+
+Start motor control with `StartControl` and update it with `StreamCommands`.
+Start joint control with `StartJointControl` and update it with
+`StreamJointCommands`. A joint batch names every entry in the group's
+`commandable_joints` inventory exactly once. An empty list means the group
+supports only motor commands. Stop control before changing command space.
+
+In joint mode, each target supplies position, velocity, feedforward torque,
+and nonnegative position and velocity gains in joint units. Each control tick
+uses fresh shaft feedback to calculate
+`τ = τ_ff + kp × (q_target − q) + kd × (v_target − v)`.
+A dual-crank ankle solves `J(q)ᵀ τ_shaft = τ_joint` at the measured pose.
+Parallel drives split the requested joint torque equally before applying
+their respective reductions. The drives receive torque with zero onboard
+gains. A joint position reference can lie beyond a stop.
+
+The calculated shaft torques must satisfy the configured motor effort limits.
+A new batch that exceeds a limit uses the group's motor policy. If changing
+feedback takes an already active batch over a shaft limit, the group faults
+with `command_limit`. Missing or expired encoder feedback faults with
+`stale_feedback`. Feedback updates never renew a command or lease.
+
 ## Command mailbox and timing
 
 The command stream is latest-value control, not a FIFO trajectory buffer. Each
@@ -140,8 +163,13 @@ The one-tick grace prevents the refresh deadline from racing a policy command
 expected at the same nominal frequency. `Running` retains the command until a
 newer complete batch replaces it, or until stop, disable, recover, lease loss,
 fault, or shutdown clears it.
-With `command_transmission: periodic`, the group encodes each accepted target
-set once and publishes it into one latest-value slot per group per bus. The CAN
+With `command_transmission: periodic`, the group publishes frames into one
+latest-value slot per group per bus. Motor-mode frames change on a new target.
+Joint control always uses this periodic CAN writer so lease loss can revoke
+computed torques in flight. The group recomputes torque at its control rate.
+The writer uses the configured refresh rate for periodic groups and the group
+control rate for on-update groups. Joint-mode frames expire at the earlier of
+the command deadline and the oldest input sample's feedback deadline. The CAN
 TX worker owns the `command_refresh_rate_hz` clock and reads that slot at each
 send; it does not wait for the group to assemble and enqueue another repeat.
 Updates replace pending targets without resetting the clock. Missed slots are

@@ -131,6 +131,16 @@ impl DifferentialTransmission {
             ),
         ])
     }
+
+    /// Resolve motor torques that produce the given joint torques by virtual work.
+    pub fn motor_torques(&self, [first, second]: [f64; 2]) -> [f64; 2] {
+        let first = first / self.joint_reduction[0] * 0.5;
+        let second = second / self.joint_reduction[1] * 0.5;
+        [
+            (first + second) / self.coordinate_reduction[0],
+            (first - second) / self.coordinate_reduction[1],
+        ]
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

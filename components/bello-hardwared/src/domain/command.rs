@@ -18,10 +18,22 @@ pub struct MotorCommand {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct JointCommand {
+    pub joint: String,
+    pub impedance: ImpedanceCommand,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum CommandTargets {
+    Motors(Vec<MotorCommand>),
+    Joints(Vec<JointCommand>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct CommandBatch {
     pub group: GroupName,
     pub lease_token: LeaseToken,
     pub sequence: u64,
     pub valid_for: Option<Duration>,
-    pub commands: Vec<MotorCommand>,
+    pub commands: CommandTargets,
 }

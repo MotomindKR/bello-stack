@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use bello_robot_description::RobotDescription;
 use garde::Validate;
 
-use super::{CommandTransmission, Config, ImuFilterConfig, MotorVelocityFilterConfig};
+use super::{Config, ImuFilterConfig, MotorVelocityFilterConfig};
 use crate::api::grpc::GrpcSpec;
 use crate::control::GroupSpec;
 use crate::domain::PowerBoardName;
@@ -408,13 +409,8 @@ fn validate_bus_utilization(
                 continue;
             }
             let batch_budget = bus.control_batch_budget(motors_on_bus);
-            let (transmission_rate, transmission_period) = match group.command_transmission {
-                CommandTransmission::OnUpdate => (group.control_rate_hz, group.period()),
-                CommandTransmission::Periodic => (
-                    group.command_refresh_rate_hz,
-                    group.command_refresh_period(),
-                ),
-            };
+            let transmission_rate = group.transmission_rate_hz();
+            let transmission_period = Duration::from_secs_f64(1.0 / transmission_rate);
             if batch_budget >= transmission_period {
                 bail!(
                     "bus {} cannot transmit group {} control batch within its transmission period",

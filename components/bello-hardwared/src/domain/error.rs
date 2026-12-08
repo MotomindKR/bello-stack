@@ -24,7 +24,17 @@ pub enum CommandError {
     LeaseLost,
     #[error("group must be Running")]
     InvalidState,
-    #[error("command batch must contain every group motor exactly once")]
+    #[error("command space differs from the active control session")]
+    WrongCommandSpace,
+    #[error("this group does not support joint control")]
+    JointControlUnavailable,
+    #[error("invalid joint command: {0}")]
+    InvalidJointCommand(String),
+    #[error("joint control requires fresh motor feedback")]
+    StaleJointFeedback,
+    #[error("invalid measured joint state: {0}")]
+    InvalidJointFeedback(String),
+    #[error("command batch must contain every axis in the selected command space exactly once")]
     IncompleteGroup,
     #[error("command sequence {received} is not newer than {previous}")]
     StaleSequence { received: u64, previous: u64 },

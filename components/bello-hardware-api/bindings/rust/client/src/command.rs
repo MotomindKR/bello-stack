@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use bello_hardware_api::{
     CommandResult, GroupState, StreamCommandsRequest, StreamCommandsResponse,
+    StreamJointCommandsRequest,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -14,6 +15,7 @@ use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 
 use crate::control::RenewalStatus;
+use crate::frame::CommandTargets;
 use crate::lease::{GroupLease, LeaseHealth, active_health, mark_lease_lost};
 use crate::{ControlState, EnumValue, Error};
 
@@ -44,11 +46,16 @@ struct PendingCommands {
 }
 
 pub(crate) struct CommandStream {
-    requests: mpsc::Sender<StreamCommandsRequest>,
+    requests: CommandSender,
     pending: Arc<Mutex<PendingCommands>>,
     slots: Arc<Semaphore>,
     changed: Arc<Notify>,
     receiver: JoinHandle<()>,
+}
+
+enum CommandSender {
+    Motors(mpsc::Sender<StreamCommandsRequest>),
+    Joints(mpsc::Sender<StreamJointCommandsRequest>),
 }
 
 impl CommandStream {
@@ -56,15 +63,21 @@ impl CommandStream {
         lease: &GroupLease,
         capacity: usize,
         renewal: tokio::sync::watch::Receiver<RenewalStatus>,
+        joint: bool,
     ) -> Result<Self, Error> {
         active_health(&lease.health)?;
-        let (requests, rx) = mpsc::channel(capacity);
-        let responses = lease
-            .client
-            .clone()
-            .stream_commands(ReceiverStream::new(rx))
-            .await?
-            .into_inner();
+        let mut client = lease.client.clone();
+        let (requests, responses) = if joint {
+            let (tx, rx) = mpsc::channel(capacity);
+            let responses = client
+                .stream_joint_commands(ReceiverStream::new(rx))
+                .await?;
+            (CommandSender::Joints(tx), responses.into_inner())
+        } else {
+            let (tx, rx) = mpsc::channel(capacity);
+            let responses = client.stream_commands(ReceiverStream::new(rx)).await?;
+            (CommandSender::Motors(tx), responses.into_inner())
+        };
         let pending = Arc::new(Mutex::new(PendingCommands {
             entries: BTreeMap::new(),
             state: ControlState::Running,
@@ -114,14 +127,58 @@ impl CommandStream {
     pub(crate) fn submit(
         &self,
         slot: OwnedSemaphorePermit,
-        request: StreamCommandsRequest,
+        lease: &GroupLease,
+        sequence: u64,
+        valid_for_ms: u64,
+        commands: CommandTargets,
+        timeout: Duration,
+    ) -> Result<CommandReceipt, Error> {
+        match (&self.requests, commands) {
+            (CommandSender::Motors(sender), CommandTargets::Motors(commands)) => self.enqueue(
+                slot,
+                sender,
+                StreamCommandsRequest {
+                    group: lease.group.clone(),
+                    lease_token: lease.token.clone(),
+                    sequence,
+                    valid_for_ms,
+                    commands,
+                },
+                sequence,
+                timeout,
+            ),
+            (CommandSender::Joints(sender), CommandTargets::Joints(commands)) => self.enqueue(
+                slot,
+                sender,
+                StreamJointCommandsRequest {
+                    group: lease.group.clone(),
+                    lease_token: lease.token.clone(),
+                    sequence,
+                    valid_for_ms,
+                    commands,
+                },
+                sequence,
+                timeout,
+            ),
+            _ => Err(Error::InvalidArgument(
+                "command frame space must match the initial frame".into(),
+            )),
+        }
+    }
+
+    fn enqueue<T>(
+        &self,
+        slot: OwnedSemaphorePermit,
+        sender: &mpsc::Sender<T>,
+        request: T,
+        sequence: u64,
         timeout: Duration,
     ) -> Result<CommandReceipt, Error> {
         let mut pending = self.pending.lock().unwrap();
         if pending.state != ControlState::Running {
             return Err(Error::CommandStreamClosed);
         }
-        let permit = self.requests.try_reserve().map_err(|err| match err {
+        let permit = sender.try_reserve().map_err(|err| match err {
             mpsc::error::TrySendError::Full(_) => Error::QueueFull,
             mpsc::error::TrySendError::Closed(_) => Error::CommandStreamClosed,
         })?;
@@ -130,7 +187,7 @@ impl CommandStream {
             Error::InvalidArgument("acknowledgement deadline exceeds local clock range".into())
         })?;
         pending.entries.insert(
-            request.sequence,
+            sequence,
             Pending {
                 deadline,
                 result,

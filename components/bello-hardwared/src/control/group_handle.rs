@@ -7,7 +7,7 @@ use parking_lot::{Mutex, RwLock};
 use thiserror::Error;
 use tokio::sync::oneshot;
 
-use crate::domain::{CommandBatch, CommandError};
+use crate::domain::{CommandBatch, CommandError, CommandTargets};
 
 use super::fsm::{GroupCause, GroupState, Transition};
 
@@ -16,6 +16,7 @@ pub struct GroupSnapshot {
     pub state: GroupState,
     pub cause: GroupCause,
     pub detail: String,
+    pub(crate) joint_control: bool,
     pub command_count: u64,
     pub control_tick: u64,
     pub jitter_us: i64,
@@ -209,6 +210,14 @@ impl GroupHandle {
         let mut mailbox = self.command_mailbox.lock();
         if self.shutdown.load(Ordering::Acquire) {
             return Err(CommandError::ControllerStopped);
+        }
+        {
+            let session = self.snapshot.read();
+            if session.state == GroupState::Running
+                && session.joint_control != matches!(batch.commands, CommandTargets::Joints(_))
+            {
+                return Err(CommandError::WrongCommandSpace);
+            }
         }
         if let Some(previous) = mailbox.replace(CommandSubmission {
             batch,

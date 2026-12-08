@@ -161,6 +161,10 @@ impl MotorGroup {
     pub fn coordinate_names(&self) -> impl ExactSizeIterator<Item = &str> {
         self.definition.motors.iter().map(Motor::coordinate)
     }
+
+    pub fn commandable_joints(&self) -> &[String] {
+        &self.definition.commandable_joints
+    }
 }
 
 impl fmt::Debug for MotorGroup {

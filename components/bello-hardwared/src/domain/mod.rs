@@ -4,7 +4,7 @@ mod error;
 mod id;
 mod telemetry;
 
-pub use command::{CommandBatch, ImpedanceCommand, MotorCommand};
+pub use command::{CommandBatch, CommandTargets, ImpedanceCommand, JointCommand, MotorCommand};
 pub use device::{DeviceState, DeviceStatus};
 pub use error::{CommandError, SafetyViolation};
 pub use id::{

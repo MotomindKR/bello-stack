@@ -32,6 +32,9 @@ from .types import ControlState, CoordinateTarget
 if TYPE_CHECKING:
     from ._inventory import MotorGroup
 
+_StartRequest = proto.StartControlRequest | proto.StartJointControlRequest
+_StreamRequest = proto.StreamCommandsRequest | proto.StreamJointCommandsRequest
+
 
 def _milliseconds(seconds: float | None, field: str) -> int:
     if seconds is None:
@@ -78,11 +81,13 @@ class _CommandStream:
     def __init__(self, session: ControlSession) -> None:
         self._session = session
         self._changed = threading.Condition()
-        self._requests: deque[proto.StreamCommandsRequest] = deque()
+        self._requests: deque[_StreamRequest] = deque()
         self._pending: dict[int, CommandReceipt] = {}
         self._closed: BaseException | None = None
         try:
-            self._call = session.group._robot._stub.StreamCommands(self._request_iterator())
+            stub = session.group._robot._stub
+            method = stub.StreamJointCommands if session._joint_control else stub.StreamCommands
+            self._call = method(self._request_iterator())
         except grpc.RpcError as error:
             raise control_rpc_error("command stream", error) from error
         self._receiver = threading.Thread(target=self._receive, daemon=True)
@@ -90,7 +95,7 @@ class _CommandStream:
         self._receiver.start()
         self._watchdog.start()
 
-    def _request_iterator(self) -> Iterator[proto.StreamCommandsRequest]:
+    def _request_iterator(self) -> Iterator[_StreamRequest]:
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._closed is not None or bool(self._requests))
@@ -106,7 +111,7 @@ class _CommandStream:
             self._session._check_renewal()
             self._session._set_state(ControlState.RUNNING)
 
-    def submit(self, commands: list[proto.MotorCommand], *, wait: bool) -> CommandReceipt:
+    def submit(self, request: _StreamRequest, *, wait: bool) -> CommandReceipt:
         session = self._session
         with self._changed:
             while self._closed is None and len(self._pending) >= session._max_pending:
@@ -121,13 +126,7 @@ class _CommandStream:
                 self._fail(error)
                 raise
             sequence = next(session._sequences)
-            request = proto.StreamCommandsRequest(
-                group=session.group.name,
-                lease_token=session._token,
-                sequence=sequence,
-                valid_for_ms=session._command_validity_ms,
-                commands=commands,
-            )
+            request.sequence = sequence
             receipt = CommandReceipt()
             self._pending[sequence] = receipt
             self._requests.append(request)
@@ -226,6 +225,7 @@ class ControlSession:
         acknowledgement_timeout: float,
         rpc_timeout: float,
         request_started: float,
+        joint: bool = False,
     ) -> None:
         self._group = group
         self._token = token
@@ -234,6 +234,7 @@ class ControlSession:
         self._max_pending = max_pending
         self._acknowledgement_timeout = acknowledgement_timeout
         self._rpc_timeout = rpc_timeout
+        self._joint_control = joint
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
         self._release_lock = threading.Lock()
@@ -256,6 +257,7 @@ class ControlSession:
         group: MotorGroup,
         owner: str,
         *,
+        joint: bool,
         lease_duration: float | None,
         command_validity: float | None,
         max_pending: int,
@@ -296,6 +298,7 @@ class ControlSession:
                 acknowledgement_timeout=acknowledgement_timeout,
                 rpc_timeout=rpc_timeout,
                 request_started=started,
+                joint=joint,
             )
             robot._finish_child(session)
             admitted = True
@@ -324,7 +327,7 @@ class ControlSession:
             return self._state
 
     def start(self, targets: Mapping[str, CoordinateTarget]) -> None:
-        commands = self._group._commands(targets)
+        request = self._start_request(targets)
         with self._operation_lock:
             self._require(ControlState.READY, "start")
             self._check_renewal()
@@ -336,29 +339,37 @@ class ControlSession:
             )
             self._expect("enable", proto.GROUP_STATE_DAMPED, response.state)
             self._set_state(ControlState.DAMPED)
-            self._start_control("start", commands)
+            self._start_control("start", request)
 
     def resume(self, targets: Mapping[str, CoordinateTarget]) -> None:
-        commands = self._group._commands(targets)
+        request = self._start_request(targets)
         with self._operation_lock:
             self._require(ControlState.DAMPED, "resume")
             self._check_renewal()
-            self._start_control("resume", commands)
+            self._start_control("resume", request)
 
-    def _start_control(self, operation: str, commands: list[proto.MotorCommand]) -> None:
+    def _start_request(self, targets: Mapping[str, CoordinateTarget]) -> _StartRequest:
+        if self._joint_control:
+            return proto.StartJointControlRequest(
+                group=self._group.name,
+                lease_token=self._token,
+                valid_for_ms=self._command_validity_ms,
+                commands=self._group._joint_commands(targets),
+            )
+        return proto.StartControlRequest(
+            group=self._group.name,
+            lease_token=self._token,
+            valid_for_ms=self._command_validity_ms,
+            commands=self._group._commands(targets),
+        )
+
+    def _start_control(self, operation: str, request: _StartRequest) -> None:
         try:
             self._stream = _CommandStream(self)
             self._set_state(ControlState.UNCERTAIN)
-            response = self._unary(
-                f"{operation} control",
-                self._group._robot._stub.StartControl,
-                proto.StartControlRequest(
-                    group=self._group.name,
-                    lease_token=self._token,
-                    valid_for_ms=self._command_validity_ms,
-                    commands=commands,
-                ),
-            )
+            stub = self._group._robot._stub
+            method = stub.StartJointControl if self._joint_control else stub.StartControl
+            response = self._unary(f"{operation} control", method, request)
             self._expect(operation, proto.GROUP_STATE_RUNNING, response.state)
             self._stream.mark_running()
         except BaseException as primary:
@@ -499,12 +510,26 @@ class ControlSession:
         return False
 
     def _submit(self, targets: Mapping[str, CoordinateTarget], *, wait: bool) -> CommandReceipt:
-        commands = self._group._commands(targets)
+        request: _StreamRequest
+        if self._joint_control:
+            request = proto.StreamJointCommandsRequest(
+                group=self._group.name,
+                lease_token=self._token,
+                valid_for_ms=self._command_validity_ms,
+                commands=self._group._joint_commands(targets),
+            )
+        else:
+            request = proto.StreamCommandsRequest(
+                group=self._group.name,
+                lease_token=self._token,
+                valid_for_ms=self._command_validity_ms,
+                commands=self._group._commands(targets),
+            )
         with self._state_lock:
             if self._state != ControlState.RUNNING or self._stream is None:
                 raise InvalidSessionStateError(f"cannot send a command while {self._state.value}")
             stream = self._stream
-        return stream.submit(commands, wait=wait)
+        return stream.submit(request, wait=wait)
 
     def _validate_response(self, response: proto.StreamCommandsResponse) -> None:
         if response.state not in proto.GroupState.DESCRIPTOR.values_by_number:
