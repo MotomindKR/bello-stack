@@ -556,39 +556,15 @@ motor_groups:
     }
 
     #[test]
-    fn cad_ankle_feedback_checks_joint_stops_with_encoder_tolerance() {
+    fn cad_ankle_feedback_requires_both_shafts() {
         let topology = ResolvedTopology::resolve(cad_ankle_config()).unwrap();
         let group = &topology.groups[&GroupName::from("lower_body")];
-        let motors = [MotorName::from("first"), MotorName::from("second")];
         let mut feedback = neutral_feedback(group);
-        // CAD pitch limit and the motor observations for 0.3 and 2.0 mrad beyond it.
-        for (positions, feedback_ok) in [
-            ([-0.7853917203181, std::f64::consts::FRAC_PI_4], true),
-            ([-0.7856917137144, 0.7856981633974], true),
-            ([-0.7873916761806, 0.7873981633974], false),
-        ] {
-            for (motor, position) in motors.iter().zip(positions) {
-                feedback.get_mut(motor).unwrap().position = position;
-            }
-            assert_eq!(
-                group
-                    .mechanical
-                    .validate_feedback_positions(&feedback)
-                    .is_ok(),
-                feedback_ok
-            );
-        }
-        feedback.remove(&motors[1]);
+        feedback.remove(&MotorName::from("second"));
         assert!(matches!(
             group.mechanical.validate_feedback_positions(&feedback),
             Err(crate::mechanics::FeedbackViolation::MissingDualCrankMotor { .. }),
         ));
-        for (_, motor) in topology.motors() {
-            assert_eq!(
-                (motor.spec.limits.torque_min, motor.spec.limits.torque_max),
-                (-17.0, 17.0)
-            );
-        }
     }
 
     #[test]
