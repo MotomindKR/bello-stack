@@ -1,6 +1,6 @@
 syntax = "proto3";
 
-package bello.hardware.v2;
+package bello.hardware.v1;
 
 // Provides motor-group and hand control, hardware telemetry, and cameras.
 service HardwareService {
