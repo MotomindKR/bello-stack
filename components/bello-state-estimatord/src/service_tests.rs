@@ -262,8 +262,7 @@ async fn watch_pose_reports_age_of_oldest_encoder_used() {
     let motor = |event_ms, feedback_age_ms| api::WatchTelemetryResponse {
         monotonic_ns: event_ms * 1_000_000_u64,
         payload: Some(Payload::Motor(api::MotorTelemetry {
-            group: "legs".into(),
-            motor_name: "motor".into(),
+            motor_id: 1,
             feedback_age_ms,
             ..Default::default()
         })),

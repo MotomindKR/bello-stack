@@ -94,15 +94,15 @@ impl From<tonic::Status> for Error {
     fn from(status: tonic::Status) -> Self {
         match status.code() {
             tonic::Code::FailedPrecondition => Self::PreconditionFailed(status.message().into()),
-            _ if is_unavailable(&status) => Self::Unavailable(Box::new(status)),
+            _ if is_unavailable(status.code()) => Self::Unavailable(Box::new(status)),
             _ => Self::RequestFailed(Box::new(status)),
         }
     }
 }
 
-pub(crate) fn is_unavailable(status: &tonic::Status) -> bool {
+pub(crate) fn is_unavailable(code: Code) -> bool {
     matches!(
-        status.code(),
+        code,
         Code::Unavailable | Code::Cancelled | Code::DeadlineExceeded | Code::Unknown
     )
 }

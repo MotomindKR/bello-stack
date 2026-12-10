@@ -350,13 +350,18 @@ async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLea
 }
 
 async fn verify_feet(client: &HardwareClient, kinematics: &KinematicModel) -> Result<()> {
+    let fingerprint = scenario::layout_fingerprint(client, GROUP).await?;
     let coordinates = scenario::state_frame_when(client, Duration::from_secs(1), |frame| {
-        let coordinates: BTreeMap<_, _> = frame
-            .motors
+        let group = frame
+            .groups
             .into_iter()
-            .map(|motor| {
+            .find(|group| group.layout_fingerprint == fingerprint)?;
+        let coordinates: BTreeMap<_, _> = SLOTS
+            .into_iter()
+            .zip(group.motors)
+            .map(|(slot, motor)| {
                 (
-                    motor.motor_name,
+                    MOTORS[slot].0.to_owned(),
                     CoordinateState {
                         position: motor.position,
                         velocity: motor.velocity,

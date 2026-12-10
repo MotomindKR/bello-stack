@@ -1,5 +1,6 @@
 use super::*;
 use crate::support::process::ManagedProcess;
+use anyhow::Context;
 use bello_hardware_api::GetStateFrameResponse;
 use bello_hardware_client::{
     Error, Maintenance, MotorConfigurationKind as Kind, MotorConfigurationPhase as Phase,
@@ -97,11 +98,20 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
     support::scenario::wait_for_motors_online(&client, deadline, &mut daemon, &mut emulator)
         .await?;
     let mut api = Robot::connect(&endpoint).await?.maintenance();
+    let group_id = inventory(&client)
+        .await?
+        .groups
+        .into_iter()
+        .find(|g| g.name == "e2e_group")
+        .context("missing e2e_group")?
+        .group_id;
     let position_is = |frame: &GetStateFrameResponse, position: f64| {
         frame
-            .motors
+            .groups
             .iter()
-            .any(|m| m.motor_name == "e2e_motor_1" && (m.position - position).abs() < 0.02)
+            .find(|g| g.group_id == group_id)
+            .and_then(|g| g.motors.first())
+            .is_some_and(|m| (m.position - position).abs() < 0.02)
     };
     wait_for_frame(&client, |f| position_is(f, 0.4)).await?;
     wait_for_versions(&client, "0.3.0.1").await?;

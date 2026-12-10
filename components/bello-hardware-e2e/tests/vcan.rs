@@ -238,14 +238,19 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     sleep(Duration::from_millis(180)).await;
     let frame = client
         .get_state_frame(GetStateFrameRequest {
-            groups: vec!["e2e_group".into()],
+            group_ids: vec![inventory.groups[0].group_id],
             ..Default::default()
         })
         .await?
         .into_inner();
     assert_eq!(frame.groups[0].state, GroupState::Damped as i32);
     assert_eq!(frame.groups[0].cause, GroupCause::CommandTimeout as i32);
-    assert!(frame.motors.iter().all(|m| m.sample_age_ns < 30_000_000));
+    assert!(
+        frame.groups[0]
+            .motors
+            .iter()
+            .all(|m| m.sample_age_ns < 30_000_000)
+    );
     let quiet = std::time::Instant::now();
     sleep(Duration::from_millis(60)).await;
     assert!(
@@ -297,7 +302,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     );
     let state = client
         .get_state_frame(GetStateFrameRequest {
-            groups: vec!["e2e_group".into()],
+            group_ids: vec![inventory.groups[0].group_id],
             ..Default::default()
         })
         .await?
@@ -315,7 +320,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
         loop {
             let inventory = client
                 .get_state_frame(GetStateFrameRequest {
-                    groups: vec!["e2e_group".into()],
+                    group_ids: vec![inventory.groups[0].group_id],
                     ..Default::default()
                 })
                 .await?
@@ -403,7 +408,8 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         })
         .await?
         .into_inner();
-    let fingerprint = support::scenario::layout_fingerprint(&client, GROUP).await?;
+    let hardware = support::scenario::inventory(&client).await?;
+    let fingerprint = &hardware.groups[0].layout_fingerprint;
     let startup: Result<()> = async {
         let enabled = client
             .enable_group(EnableGroupRequest {
@@ -419,7 +425,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         let initial = latency_command(1, 0.0);
         client
             .start_control(StartControlRequest {
-                layout_fingerprint: fingerprint,
+                layout_fingerprint: fingerprint.clone(),
                 group: GROUP.into(),
                 lease_token: lease.token.clone(),
                 valid_for_ms: initial.valid_for_ms,
@@ -432,7 +438,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
     if let Err(error) = startup {
         let frame = client
             .get_state_frame(GetStateFrameRequest {
-                groups: vec![GROUP.into()],
+                group_ids: vec![hardware.groups[0].group_id],
                 ..Default::default()
             })
             .await;
@@ -528,8 +534,15 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         })
         .await?;
 
+    let motor_id = hardware
+        .motors
+        .iter()
+        .find(|motor| motor.name == MOTOR)
+        .context("missing latency probe motor")?
+        .motor_id;
     let mut telemetry = client
         .watch_telemetry(WatchTelemetryRequest {
+            inventory_fingerprint: hardware.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
             include_imu: false,
@@ -561,7 +574,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         .position;
     let warmup_started = Instant::now();
     write_frame(&injection, warmup)?;
-    wait_for_motor_position(&mut telemetry, MOTOR, warmup_position).await?;
+    wait_for_motor_position(&mut telemetry, motor_id, warmup_position).await?;
     let telemetry_stream_warmup = warmup_started.elapsed();
 
     let mut inbound = Vec::with_capacity(samples);
@@ -585,7 +598,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
             .position;
         let started = Instant::now();
         write_frame(&injection, frame)?;
-        wait_for_motor_position(&mut telemetry, MOTOR, expected_position).await?;
+        wait_for_motor_position(&mut telemetry, motor_id, expected_position).await?;
         inbound.push(Instant::now().saturating_duration_since(started));
     }
 
@@ -628,7 +641,7 @@ fn latency_command(sequence: u64, position: f64) -> OrderedCommandFrame {
 
 async fn wait_for_motor_position(
     telemetry: &mut tonic::Streaming<bello_hardware_api::WatchTelemetryResponse>,
-    motor_name: &str,
+    motor_id: u32,
     expected_position: f64,
 ) -> Result<()> {
     loop {
@@ -639,7 +652,7 @@ async fn wait_for_motor_position(
         let Some(Payload::Motor(motor)) = event.payload else {
             continue;
         };
-        if motor.motor_name == motor_name && (motor.position - expected_position).abs() < 1e-9 {
+        if motor.motor_id == motor_id && (motor.position - expected_position).abs() < 1e-9 {
             return Ok(());
         }
     }

@@ -11,6 +11,7 @@ from bello_hardware_api import hardware_pb2 as proto
 from .errors import ProtocolError, rpc_error
 from .types import (
     HardwareStateFrame,
+    Motor,
     Quaternion,
     StateFrameGroup,
     StateFrameImu,
@@ -19,6 +20,7 @@ from .types import (
 )
 
 if TYPE_CHECKING:
+    from ._inventory import Inventory
     from .robot import Robot
 
 STATE_FRAME_RETRY_SECONDS = 0.01
@@ -34,18 +36,19 @@ class StateFrameReader:
         groups: tuple[str, ...],
         imus: tuple[str, ...],
         exclude_imus: bool = False,
+        inventory: Inventory | None = None,
     ) -> None:
-        inventory = robot.inventory
+        inventory = inventory or robot.inventory
         self._expected_groups = set(groups or inventory.group_names)
         self._expected_imus = (
             set(imus) if imus or exclude_imus else {imu.name for imu in inventory.imus}
         )
-        self._motors = {
-            motor.name: motor for motor in inventory.motors if motor.group in self._expected_groups
-        }
+        self._layouts = inventory._group_ids
         self._robot = robot
         self._request = proto.GetStateFrameRequest(
-            groups=groups, imus=imus, exclude_imus=exclude_imus
+            group_ids=[inventory._definitions[name].group_id for name in groups],
+            imus=imus,
+            exclude_imus=exclude_imus,
         )
 
     def read(self, timeout: float | None = None) -> HardwareStateFrame:
@@ -89,33 +92,41 @@ class StateFrameReader:
         received_monotonic_ns: int,
         round_trip_ns: int,
     ) -> HardwareStateFrame:
-        motor_names = [motor.motor_name for motor in response.motors]
-        group_names = [group.group for group in response.groups]
-        imu_names = [imu.imu_name for imu in response.imus]
-        self._require_complete("motor", motor_names, self._motors.keys())
-        self._require_complete("group", group_names, self._expected_groups)
-        self._require_complete("IMU", imu_names, self._expected_imus)
+        groups = []
+        motors: list[StateFrameMotor] = []
+        for group in response.groups:
+            layout = self._layouts.get(group.group_id)
+            if layout is None or group.layout_fingerprint != layout.layout_fingerprint:
+                raise ProtocolError(f"unknown or changed layout for group ID {group.group_id}")
+            if len(group.motors) != len(layout.motors):
+                raise ProtocolError(f"incomplete motor frame for {layout.name!r}")
+            samples = tuple(
+                self._decode_motor(sample, configured)
+                for sample, configured in zip(group.motors, layout.motors, strict=True)
+            )
+            motors.extend(samples)
+            groups.append(self._decode_group(group, layout.name, samples))
+        self._require_complete("group", [group.group for group in groups], self._expected_groups)
+        self._require_complete("IMU", [imu.imu_name for imu in response.imus], self._expected_imus)
 
         return HardwareStateFrame(
             captured_monotonic_ns=response.captured_monotonic_ns,
             received_monotonic_ns=received_monotonic_ns,
             round_trip_ns=round_trip_ns,
-            motors=tuple(self._decode_motor(motor) for motor in response.motors),
+            motors=tuple(motors),
             imus=tuple(self._decode_imu(imu) for imu in response.imus),
-            groups=tuple(self._decode_group(group) for group in response.groups),
+            groups=tuple(groups),
             oldest_sample_age_ns=response.oldest_sample_age_ns,
             sample_span_ns=response.sample_span_ns,
         )
 
-    def _decode_motor(self, motor: proto.StateMotor) -> StateFrameMotor:
-        configured = self._motors.get(motor.motor_name)
-        if configured is None or configured.group != motor.group:
-            raise ProtocolError(f"state frame references invalid motor {motor.motor_name!r}")
+    @staticmethod
+    def _decode_motor(motor: proto.StateMotor, configured: Motor) -> StateFrameMotor:
         return StateFrameMotor(
             sample_monotonic_ns=motor.sample_monotonic_ns,
             sample_age_ns=motor.sample_age_ns,
-            group=motor.group,
-            motor=motor.motor_name,
+            group=configured.group,
+            motor=configured.name,
             coordinate=configured.coordinate,
             position=motor.position,
             velocity=motor.velocity,
@@ -126,11 +137,14 @@ class StateFrameReader:
         )
 
     @staticmethod
-    def _decode_group(group: proto.StateGroup) -> StateFrameGroup:
+    def _decode_group(
+        group: proto.StateGroup, name: str, motors: tuple[StateFrameMotor, ...]
+    ) -> StateFrameGroup:
         return StateFrameGroup(
             sample_monotonic_ns=group.sample_monotonic_ns,
             sample_age_ns=group.sample_age_ns,
-            group=group.group,
+            group=name,
+            motors=motors,
             state=group.state,
             detail=group.detail,
             cause=group.cause,

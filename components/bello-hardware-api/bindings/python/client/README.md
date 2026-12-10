@@ -29,7 +29,7 @@ The default endpoint is `http://127.0.0.1:50051`. Pass an HTTPS URL or Unix sock
 
 ## Subscribe to events and camera frames
 
-Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.state_frame_reader(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
+Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.state_frame_reader(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
 
 ```python
 with Robot.connect() as robot:
@@ -59,6 +59,7 @@ with Robot.connect() as robot:
 
 Targets follow `group.coordinates` in configured order. `robot.group()` selects the only group on a single-group robot. Record `group.layout_fingerprint` with a trained policy and pass it to `group.control(owner, expected_layout=fingerprint)` to reject a changed action layout before enabling the drives.
 
+Use `group.state_frame_reader().read().motors` for observations in the same slot order. A reader rejects a changed layout.
 
 | Operation | Behavior |
 | --- | --- |

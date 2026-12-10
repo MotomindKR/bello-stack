@@ -553,6 +553,7 @@ message StreamCommandsResponse {
 }
 
 message WatchTelemetryRequest {
+  bytes inventory_fingerprint = 9;
   repeated string groups = 1;
   bool include_motors = 2;
   bool include_imu = 3;
@@ -564,8 +565,8 @@ message WatchTelemetryRequest {
 }
 
 message MotorTelemetry {
-  string group = 1;
-  string motor_name = 2;
+  reserved 1, 2;
+  reserved "group", "motor_name";
   double position = 3;
   double velocity = 4;
   double torque = 5;
@@ -573,6 +574,7 @@ message MotorTelemetry {
   uint32 fault_bits = 7;
   uint32 mode_status = 8;
   uint64 feedback_age_ms = 9;
+  uint32 motor_id = 10;
 }
 
 message ImuTelemetry {
@@ -598,7 +600,8 @@ message Vector3 {
 }
 
 message GroupTelemetry {
-  string group = 1;
+  reserved 1;
+  reserved "group";
   GroupState state = 2;
   reserved 3, 7;
   reserved "fault_detail", "fault_cause";
@@ -607,17 +610,19 @@ message GroupTelemetry {
   int64 jitter_us = 6;
   string detail = 8;
   GroupCause cause = 9;
+  uint32 group_id = 10;
 }
 
 message CommandPolicyTelemetry {
-  string group = 1;
-  string motor_name = 2;
+  reserved 1, 2;
+  reserved "group", "motor_name";
   CommandPolicyCheck check = 3;
   CommandBehavior behavior = 4;
   string detail = 5;
   bool command_modified = 6;
   bool command_rejected = 7;
   FaultResponse fault_response = 8;
+  uint32 motor_id = 9;
 }
 
 message HealthTelemetry {
@@ -641,7 +646,9 @@ message WatchTelemetryResponse {
 }
 
 message GetStateFrameRequest {
-  repeated string groups = 1;
+  reserved 1;
+  reserved "groups";
+  repeated uint32 group_ids = 4;
   // Empty selects all configured IMUs unless exclude_imus is true.
   repeated string imus = 2;
   // Omit IMU samples from the frame. Requires an empty imus list.
@@ -649,8 +656,8 @@ message GetStateFrameRequest {
 }
 
 message StateMotor {
-  string group = 1;
-  string motor_name = 2;
+  reserved 1, 2;
+  reserved "group", "motor_name";
   double position = 3;
   double velocity = 4;
   double torque = 5;
@@ -672,7 +679,8 @@ message StateImu {
 }
 
 message StateGroup {
-  string group = 1;
+  reserved 1;
+  reserved "group";
   GroupState state = 2;
   uint64 command_count = 3;
   uint64 control_tick = 4;
@@ -681,11 +689,15 @@ message StateGroup {
   GroupCause cause = 7;
   uint64 sample_monotonic_ns = 8;
   uint64 sample_age_ns = 9;
+  uint32 group_id = 10;
+  bytes layout_fingerprint = 11;
+  repeated StateMotor motors = 12;
 }
 
 message GetStateFrameResponse {
   uint64 captured_monotonic_ns = 1;
-  repeated StateMotor motors = 2;
+  reserved 2;
+  reserved "motors";
   repeated StateImu imus = 3;
   repeated StateGroup groups = 4;
   uint64 oldest_sample_age_ns = 5;

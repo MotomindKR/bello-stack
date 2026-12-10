@@ -7,4 +7,4 @@ with (
     for event in events:
         if isinstance(event, TelemetryEvent) and isinstance(event.payload, MotorTelemetry):
             motor = event.payload
-            print(f"{motor.motor_name}: {motor.position:.3f} rad, {motor.velocity:.3f} rad/s")
+            print(f"{event.motor_name}: {motor.position:.3f} rad, {motor.velocity:.3f} rad/s")

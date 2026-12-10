@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar
 import grpc  # type: ignore[import-untyped]
 from bello_hardware_api import hardware_pb2 as proto
 
-from .errors import ProtocolError, rpc_error
+from .errors import ProtocolError, RequestError, rpc_error
 
 if TYPE_CHECKING:
     from .robot import Robot
@@ -42,6 +42,8 @@ class TelemetryEvent:
 
     monotonic_ns: int
     payload: TelemetryPayload
+    group: str | None = None
+    motor_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,7 +145,13 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
             include_power_boards="power_board" in kinds,
             include_command_policy_events="command_policy" in kinds,
         )
-        super().__init__(robot, "watch telemetry", lambda: robot._stub.WatchTelemetry(request))
+        self._inventory = robot.inventory
+
+        def subscribe() -> Any:
+            request.inventory_fingerprint = self._inventory.fingerprint
+            return robot._stub.WatchTelemetry(request)
+
+        super().__init__(robot, "watch telemetry", subscribe)
 
     def _read(self) -> Iterator[TelemetryEvent | TelemetryReconnected]:
         while not self._closed.is_set():
@@ -154,12 +162,35 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
                         raise ProtocolError("telemetry event is missing its payload")
                     lagged = kind == "health" and reply.health.dropped_events > 0
                     if kind in self._kinds or lagged:
-                        yield TelemetryEvent(reply.monotonic_ns, getattr(reply, kind))
+                        group = motor_name = None
+                        if kind in ("motor", "command_policy"):
+                            motor_id = getattr(reply, kind).motor_id
+                            motor = self._inventory._motor_ids.get(motor_id)
+                            if motor is None:
+                                raise ProtocolError(f"unknown telemetry motor ID {motor_id}")
+                            group, motor_name = motor.group, motor.name
+                        elif kind == "group":
+                            layout = self._inventory._group_ids.get(reply.group.group_id)
+                            if layout is None:
+                                raise ProtocolError(
+                                    f"unknown telemetry group ID {reply.group.group_id}"
+                                )
+                            group = layout.name
+                        yield TelemetryEvent(
+                            reply.monotonic_ns, getattr(reply, kind), group, motor_name
+                        )
                 return
             except grpc.RpcError as error:
                 if not self._reconnect or error.code() != grpc.StatusCode.UNAVAILABLE:
                     raise
-            if self._closed.wait(self._delay):
+            while not self._closed.wait(self._delay):
+                try:
+                    self._inventory = self._robot.refresh_inventory()
+                    break
+                except RequestError as error:
+                    if error.code != "UNAVAILABLE":
+                        raise
+            else:
                 return
             with self._lock:
                 if self._closed.is_set():

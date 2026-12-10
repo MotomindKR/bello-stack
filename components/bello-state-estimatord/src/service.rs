@@ -255,7 +255,6 @@ async fn monitor_hardware(
             )
             .await
             .map_err(|_| HardwareError::Unavailable("hardware connection timed out".into()))??;
-            validate_inventory(&robot, &config, &model)?;
             consume_hardware(
                 robot,
                 &config,
@@ -312,6 +311,7 @@ async fn consume_hardware(
     .await
     .map_err(|_| HardwareError::Unavailable("open hardware stream timed out".into()))?
     .context("open hardware state stream")?;
+    validate_inventory(states.latest().robot(), config, model)?;
     info!("hardware telemetry connected; preserving pose and discarding outage time");
     let mut imu_low_pass = ImuLowPass::new(
         config.orientation_lpf_cutoff_hz,

@@ -213,6 +213,7 @@ mod tests {
         ]
         .into();
         GroupDefinition {
+            id: 1,
             name: "pair".into(),
             control_rate_hz: 250.0,
             initial_state: crate::EnumValue::Known(GroupState::Idle),

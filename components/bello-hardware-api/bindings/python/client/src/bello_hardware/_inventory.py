@@ -21,6 +21,7 @@ from .types import (
 
 if TYPE_CHECKING:
     from .control import ControlSession
+    from .frames import StateFrameReader
     from .robot import Robot
 
 
@@ -58,6 +59,9 @@ class Inventory:
     """Hardware metadata indexed at connection time."""
 
     def __init__(self, response: proto.ListHardwareResponse) -> None:
+        if len(response.inventory_fingerprint) != 32:
+            raise InventoryError("invalid inventory fingerprint")
+        self.fingerprint = response.inventory_fingerprint
         self.power_boards = tuple(
             PowerBoard(
                 b.name,
@@ -197,9 +201,10 @@ class Inventory:
 class MotorGroup:
     """A configured motor group resolved from daemon inventory."""
 
-    def __init__(self, robot: Robot, definition: _GroupDefinition) -> None:
+    def __init__(self, robot: Robot, inventory: Inventory, name: str) -> None:
         self._robot = robot
-        self._definition = definition
+        self._inventory = inventory
+        self._definition = inventory._definitions[name]
 
     @property
     def name(self) -> str:
@@ -224,6 +229,14 @@ class MotorGroup:
     @property
     def coordinates(self) -> tuple[str, ...]:
         return tuple(motor.coordinate for motor in self.motors)
+
+    def state_frame_reader(self) -> StateFrameReader:
+        """Read this group's motor slots using the same layout as its command vectors."""
+        from .frames import StateFrameReader
+
+        return StateFrameReader(
+            self._robot, groups=(self.name,), imus=(), exclude_imus=True, inventory=self._inventory
+        )
 
     def control(
         self,

@@ -80,6 +80,11 @@ impl HardwareService for HardwareGrpc {
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
         let request = request.into_inner();
+        if request.inventory_fingerprint != self.daemon.topology.inventory_fingerprint {
+            return Err(Status::failed_precondition(
+                "telemetry inventory changed; refresh inventory",
+            ));
+        }
         self.validate_telemetry_selectors(&request)?;
         Ok(Response::new(telemetry_stream::watch(
             self.daemon.clone(),
@@ -343,7 +348,7 @@ impl HardwareGrpc {
     }
 
     fn validate_state_frame_selectors(&self, request: &GetStateFrameRequest) -> Result<(), Status> {
-        if has_duplicates(&request.groups) {
+        if has_duplicates(&request.group_ids) {
             return Err(Status::invalid_argument(
                 "state frame group selectors must be unique",
             ));
@@ -358,20 +363,23 @@ impl HardwareGrpc {
                 "state frame IMU selectors must be unique",
             ));
         }
+        if request.group_ids.iter().any(|id| {
+            self.daemon
+                .topology
+                .groups()
+                .all(|(_, group)| group.group_id != *id)
+        }) {
+            return Err(Status::invalid_argument("unknown state frame group ID"));
+        }
         self.validate_telemetry_selectors(&WatchTelemetryRequest {
-            groups: request.groups.clone(),
-            include_motors: true,
             include_imu: true,
-            include_health: false,
             imus: request.imus.clone(),
-            include_command_policy_events: false,
-            include_power_boards: false,
-            power_boards: Vec::new(),
+            ..Default::default()
         })
     }
 }
 
-fn has_duplicates(values: &[String]) -> bool {
+fn has_duplicates<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
     let mut seen = std::collections::HashSet::with_capacity(values.len());
     values.iter().any(|value| !seen.insert(value))
 }

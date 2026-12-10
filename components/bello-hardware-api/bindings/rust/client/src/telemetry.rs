@@ -43,12 +43,12 @@ impl Default for TelemetryOptions {
 
 /// Drop the stream to cancel the subscription.
 pub struct TelemetryStream {
-    robot: Robot,
+    pub(crate) robot: Robot,
     request: WatchTelemetryRequest,
     include_groups: bool,
     reconnect_delay: Option<Duration>,
     stream: Option<tonic::Streaming<WatchTelemetryResponse>>,
-    retryable: fn(&tonic::Status) -> bool,
+    retryable: fn(tonic::Code) -> bool,
 }
 
 impl Robot {
@@ -56,10 +56,7 @@ impl Robot {
         &self,
         options: TelemetryOptions,
     ) -> Result<TelemetryStream, Error> {
-        TelemetryStream::open(self, options, |status| {
-            status.code() == tonic::Code::Unavailable
-        })
-        .await
+        TelemetryStream::open(self, options, |code| code == tonic::Code::Unavailable).await
     }
 }
 
@@ -67,7 +64,7 @@ impl TelemetryStream {
     pub(crate) async fn open(
         robot: &Robot,
         options: TelemetryOptions,
-        retryable: fn(&tonic::Status) -> bool,
+        retryable: fn(tonic::Code) -> bool,
     ) -> Result<Self, Error> {
         let reconnect_delay = options
             .reconnect_on_unavailable
@@ -79,6 +76,7 @@ impl TelemetryStream {
         }
         let include_groups = options.kinds.contains(&TelemetryKind::Group);
         let request = WatchTelemetryRequest {
+            inventory_fingerprint: Vec::new(),
             groups: options.groups,
             imus: options.imus,
             power_boards: options.power_boards,
@@ -88,24 +86,34 @@ impl TelemetryStream {
             include_command_policy_events: options.kinds.contains(&TelemetryKind::CommandPolicy),
             include_power_boards: options.kinds.contains(&TelemetryKind::PowerBoard),
         };
-        let stream = match robot
-            .hardware
-            .clone()
-            .watch_telemetry(request.clone())
-            .await
-        {
-            Ok(response) => Some(response.into_inner()),
-            Err(status) if reconnect_delay.is_some() && retryable(&status) => None,
-            Err(status) => return Err(status.into()),
-        };
-        Ok(Self {
+        let mut subscription = Self {
             robot: robot.clone(),
             retryable,
             request,
             include_groups,
             reconnect_delay,
-            stream,
-        })
+            stream: None,
+        };
+        if let Err(error) = subscription.subscribe().await
+            && !(reconnect_delay.is_some() && error.rpc_code().is_some_and(retryable))
+        {
+            return Err(error);
+        }
+        Ok(subscription)
+    }
+
+    async fn subscribe(&mut self) -> Result<(), Error> {
+        self.robot.refresh_inventory().await?;
+        self.request.inventory_fingerprint = self.robot.inventory.fingerprint.to_vec();
+        self.stream = Some(
+            self.robot
+                .hardware
+                .clone()
+                .watch_telemetry(self.request.clone())
+                .await?
+                .into_inner(),
+        );
+        Ok(())
     }
 
     /// Return the next event. Normal shutdown returns `None`. A successful reconnection
@@ -124,28 +132,21 @@ impl TelemetryStream {
                         return TelemetryEvent::decode(&self.robot, message).map(Some);
                     }
                     Ok(None) => return Ok(None),
-                    Err(error) if self.reconnect_delay.is_some() && (self.retryable)(&error) => {
+                    Err(error)
+                        if self.reconnect_delay.is_some() && (self.retryable)(error.code()) =>
+                    {
                         self.stream = None;
                     }
                     Err(error) => return Err(error.into()),
                 }
             } else if let Some(delay) = self.reconnect_delay {
                 tokio::time::sleep(delay).await;
-                match self
-                    .robot
-                    .hardware
-                    .clone()
-                    .watch_telemetry(self.request.clone())
-                    .await
-                {
-                    Ok(response) => {
-                        self.stream = Some(response.into_inner());
-                        return Ok(Some(TelemetryEvent::Reconnected));
-                    }
-                    Err(error) if (self.retryable)(&error) => continue,
+                match self.subscribe().await {
+                    Ok(()) => return Ok(Some(TelemetryEvent::Reconnected)),
+                    Err(error) if error.rpc_code().is_some_and(self.retryable) => continue,
                     Err(error) => {
                         self.reconnect_delay = None;
-                        return Err(error.into());
+                        return Err(error);
                     }
                 }
             } else {

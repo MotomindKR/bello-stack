@@ -74,8 +74,16 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
         .await?;
     wait_for_named_motors_online(&mut client, &fixture.motor_names, Duration::from_secs(5)).await?;
 
+    let inventory = support::scenario::inventory(&client).await?;
+    let names_by_id = inventory
+        .motors
+        .iter()
+        .filter(|motor| motor.group == GROUP)
+        .map(|motor| (motor.motor_id, motor.name.clone()))
+        .collect();
     let mut telemetry = client
         .watch_telemetry(WatchTelemetryRequest {
+            inventory_fingerprint: inventory.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
             include_imu: false,
@@ -88,8 +96,7 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
         .await?
         .into_inner();
     let initial_positions =
-        wait_for_motor_positions(&mut telemetry, &fixture.motor_names, Duration::from_secs(1))
-            .await?;
+        wait_for_motor_positions(&mut telemetry, &names_by_id, Duration::from_secs(1)).await?;
     let initial = canonical_lower_body_command(1, &fixture.motor_names, &initial_positions, 0.0);
     client
         .start_control(StartControlRequest {
@@ -188,12 +195,12 @@ fn canonical_lower_body_command(
 
 async fn wait_for_motor_positions(
     telemetry: &mut tonic::Streaming<bello_hardware_api::WatchTelemetryResponse>,
-    motor_names: &[String],
+    names_by_id: &HashMap<u32, String>,
     duration: Duration,
 ) -> Result<HashMap<String, f64>> {
     let deadline = Instant::now() + duration;
-    let mut positions = HashMap::with_capacity(motor_names.len());
-    while positions.len() < motor_names.len() {
+    let mut positions = HashMap::with_capacity(names_by_id.len());
+    while positions.len() < names_by_id.len() {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             bail!("timed out waiting for complete initial motor feedback");
@@ -203,9 +210,9 @@ async fn wait_for_motor_positions(
             .context("waiting for initial motor feedback")??
             .context("telemetry stream closed")?;
         if let Some(Payload::Motor(motor)) = event.payload
-            && motor_names.contains(&motor.motor_name)
+            && let Some(name) = names_by_id.get(&motor.motor_id)
         {
-            positions.insert(motor.motor_name, motor.position);
+            positions.insert(name.clone(), motor.position);
         }
     }
     Ok(positions)

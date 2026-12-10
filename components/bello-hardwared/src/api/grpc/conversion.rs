@@ -147,6 +147,7 @@ pub fn vector3(value: [f64; 3]) -> proto::Vector3 {
 }
 
 pub fn telemetry_event(
+    source_id: u32,
     value: TelemetryEvent,
     observed_monotonic_ns: u64,
 ) -> proto::WatchTelemetryResponse {
@@ -159,8 +160,7 @@ pub fn telemetry_event(
         }
         TelemetryPayload::Motor(value) => {
             proto::watch_telemetry_response::Payload::Motor(proto::MotorTelemetry {
-                group: value.group.to_string(),
-                motor_name: value.motor.to_string(),
+                motor_id: source_id,
                 position: value.position,
                 velocity: value.velocity,
                 torque: value.torque,
@@ -182,7 +182,7 @@ pub fn telemetry_event(
         }
         TelemetryPayload::Group(value) => {
             proto::watch_telemetry_response::Payload::Group(proto::GroupTelemetry {
-                group: value.group.to_string(),
+                group_id: source_id,
                 state: group_state(value.state),
                 command_count: value.command_count,
                 control_tick: value.control_tick,
@@ -193,8 +193,7 @@ pub fn telemetry_event(
         }
         TelemetryPayload::CommandPolicy(value) => {
             proto::watch_telemetry_response::Payload::CommandPolicy(proto::CommandPolicyTelemetry {
-                group: value.group.to_string(),
-                motor_name: value.motor.to_string(),
+                motor_id: source_id,
                 check: command_check(value.check),
                 behavior: command_behavior(value.behavior),
                 detail: value.detail,
@@ -223,16 +222,17 @@ pub fn telemetry_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{GroupName, ImuName, ImuTelemetry, MotorName, MotorTelemetry};
+    use crate::domain::{GroupName, ImuName, ImuTelemetry, MotorTelemetry};
 
     #[test]
     fn telemetry_age_includes_time_waiting_for_the_subscriber() {
         let response = telemetry_event(
+            1,
             TelemetryEvent {
                 monotonic_ns: 1_000_000,
                 payload: TelemetryPayload::Motor(MotorTelemetry {
                     group: GroupName::from("group"),
-                    motor: MotorName::from("motor"),
+                    motor: crate::domain::MotorName::from("motor"),
                     position: 0.0,
                     velocity: 0.0,
                     torque: 0.0,
@@ -257,7 +257,7 @@ mod tests {
             monotonic_ns: 100_000_000,
             payload: TelemetryPayload::Motor(MotorTelemetry {
                 group: GroupName::from("upper_body"),
-                motor: MotorName::from("right_elbow_pitch_motor"),
+                motor: crate::domain::MotorName::from("right_elbow_pitch_motor"),
                 position: 0.,
                 velocity: 0.,
                 torque: 0.,
@@ -268,7 +268,7 @@ mod tests {
             }),
         };
         for queued_ns in [0, 1, 5_000_000, 5_200_000, 25_000_000, 60_000_000] {
-            let response = telemetry_event(event(), 100_000_000 + queued_ns);
+            let response = telemetry_event(1, event(), 100_000_000 + queued_ns);
             let Some(proto::watch_telemetry_response::Payload::Motor(motor)) = response.payload
             else {
                 panic!("expected motor telemetry");
@@ -286,6 +286,7 @@ mod tests {
     #[test]
     fn imu_arrays_have_fixed_shape_on_the_wire() {
         let response = telemetry_event(
+            1,
             TelemetryEvent {
                 monotonic_ns: 1,
                 payload: TelemetryPayload::Imu(ImuTelemetry {

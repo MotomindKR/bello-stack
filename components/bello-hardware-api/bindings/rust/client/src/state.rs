@@ -103,6 +103,11 @@ pub struct RobotState {
 }
 
 impl RobotState {
+    /// Inventory used to decode this subscription's current generation.
+    pub fn robot(&self) -> &Robot {
+        &self.robot
+    }
+
     fn new(robot: Robot) -> Self {
         Self {
             robot,
@@ -285,29 +290,11 @@ impl TelemetryEvent {
                 )?)
             }
             Payload::Motor(motor) => {
-                let configured =
-                    robot
-                        .inventory
-                        .motors
-                        .get(&motor.motor_name)
-                        .ok_or_else(|| {
-                            Error::Protocol(format!(
-                                "telemetry references unknown motor {:?}",
-                                motor.motor_name
-                            ))
-                        })?;
-                if configured.group() != motor.group {
-                    return Err(Error::Protocol(format!(
-                        "motor {:?} telemetry names group {:?}, expected {:?}",
-                        motor.motor_name,
-                        motor.group,
-                        configured.group()
-                    )));
-                }
+                let configured = robot.inventory.motor_by_id(motor.motor_id)?;
                 Self::Motor(MotorSnapshot {
                     monotonic_ns: event.monotonic_ns,
-                    group: motor.group,
-                    motor: motor.motor_name,
+                    group: configured.group().into(),
+                    motor: configured.name().into(),
                     coordinate: configured.coordinate().into(),
                     position: motor.position,
                     velocity: motor.velocity,
@@ -345,15 +332,10 @@ impl TelemetryEvent {
                 })
             }
             Payload::Group(group) => {
-                if !robot.inventory.groups.contains_key(&group.group) {
-                    return Err(Error::Protocol(format!(
-                        "telemetry references unknown motor group {:?}",
-                        group.group
-                    )));
-                }
+                let configured = robot.inventory.group_by_id(group.group_id)?;
                 Self::Group(GroupSnapshot {
                     monotonic_ns: event.monotonic_ns,
-                    group: group.group,
+                    group: configured.name.clone(),
                     state: EnumValue::from_raw(group.state),
                     detail: group.detail,
                     cause: EnumValue::from_raw(group.cause),
@@ -369,30 +351,12 @@ impl TelemetryEvent {
                 dropped_events: health.dropped_events,
             }),
             Payload::CommandPolicy(policy) => {
-                let configured =
-                    robot
-                        .inventory
-                        .motors
-                        .get(&policy.motor_name)
-                        .ok_or_else(|| {
-                            Error::Protocol(format!(
-                                "command-policy telemetry references unknown motor {:?}",
-                                policy.motor_name
-                            ))
-                        })?;
-                if configured.group() != policy.group {
-                    return Err(Error::Protocol(format!(
-                        "motor {:?} command-policy telemetry names group {:?}, expected {:?}",
-                        policy.motor_name,
-                        policy.group,
-                        configured.group()
-                    )));
-                }
+                let configured = robot.inventory.motor_by_id(policy.motor_id)?;
                 let check = EnumValue::from_raw(policy.check);
                 Self::CommandPolicy(CommandPolicySnapshot {
                     monotonic_ns: event.monotonic_ns,
-                    group: policy.group,
-                    motor: policy.motor_name,
+                    group: configured.group().into(),
+                    motor: configured.name().into(),
                     check,
                     behavior: EnumValue::from_raw(policy.behavior),
                     detail: policy.detail,
@@ -452,8 +416,8 @@ impl RobotStates {
         )
         .await?;
         Ok(Self {
+            state: RobotState::new(telemetry.robot.clone()),
             telemetry,
-            state: RobotState::new(robot),
         })
     }
 
@@ -464,6 +428,9 @@ impl RobotStates {
     /// Applies the next event and returns the updated aggregate. Normal server EOF returns `None`.
     pub async fn changed(&mut self) -> Result<Option<&RobotState>, Error> {
         while let Some(event) = self.telemetry.next().await? {
+            if matches!(event, TelemetryEvent::Reconnected) {
+                self.state.robot = self.telemetry.robot.clone();
+            }
             self.state.apply(event);
             if self.state.last_change.is_some() {
                 return Ok(Some(&self.state));

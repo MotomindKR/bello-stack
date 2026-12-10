@@ -4,7 +4,9 @@ use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::{Duration, Instant};
 
-use bello_hardware_api::{GetStateFrameRequest, hardware_service_client::HardwareServiceClient};
+use bello_hardware_api::{
+    GetStateFrameRequest, ListHardwareRequest, hardware_service_client::HardwareServiceClient,
+};
 use tonic::transport::Endpoint;
 
 #[tokio::main(worker_threads = 2)]
@@ -29,8 +31,20 @@ async fn main() -> Result<(), Box<dyn Error>> {
         HardwareServiceClient::new(tcp),
         HardwareServiceClient::new(uds),
     ];
+    let inventory = clients[0]
+        .list_hardware(ListHardwareRequest {})
+        .await?
+        .into_inner();
+    let group_ids = ["lower_body", "upper_body"].map(|name| {
+        inventory
+            .groups
+            .iter()
+            .find(|g| g.name == name)
+            .map(|g| g.group_id)
+            .ok_or_else(|| format!("missing group {name}"))
+    });
     let request = GetStateFrameRequest {
-        groups: vec!["lower_body".into(), "upper_body".into()],
+        group_ids: group_ids.into_iter().collect::<Result<_, _>>()?,
         imus: vec!["imu".into()],
         ..Default::default()
     };
@@ -67,8 +81,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     .into_inner();
                 let elapsed = started.elapsed();
                 let oldest = response
-                    .motors
+                    .groups
                     .iter()
+                    .flat_map(|group| &group.motors)
                     .map(|m| m.sample_age_ns)
                     .max()
                     .unwrap_or(0);
