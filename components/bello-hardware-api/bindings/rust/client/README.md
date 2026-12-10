@@ -9,8 +9,10 @@ use bello_hardware_client::{Robot, StateFrameOptions};
 async fn main() -> Result<(), bello_hardware_client::Error> {
     let robot = Robot::connect("http://127.0.0.1:50051").await?;
     let frame = robot.state_frame(StateFrameOptions::default()).await?;
-    for motor in frame.motors {
-        println!("{}: {} rad", motor.coordinate, motor.position);
+    for group in frame.groups {
+        for motor in group.motors {
+            println!("{}: {} rad", motor.coordinate, motor.position);
+        }
     }
     Ok(())
 }
@@ -20,7 +22,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 - Set `ConnectOptions::connect_timeout` for connection setup including initial inventory. Set `ConnectOptions::read_timeout` for inventory, camera catalog, and hand-state reads. Both default to five seconds.
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
-- `StateFrameOptions` selects motor groups and IMUs and sets a deadline for a complete snapshot. Set `exclude_imus: true` for a motor and group snapshot that can complete before an IMU reports. Check sample ages and span when freshness matters.
+- `StateFrameOptions` sets a deadline for a complete snapshot. Leave `groups` empty to read all groups, or pass handles from `robot.group(...)`. For `imus`, use `None` for all IMUs, `Some(vec![])` to omit them, or `Some(names)` to select by name. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
@@ -39,7 +41,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_state(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_latest_state(Default::default())` and `changed()` for the latest known values. The view can be partial, and its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;
@@ -59,7 +61,7 @@ Use `FrameMode::Ordered` for recording. A slow recording subscriber gets an erro
 
 ## Control a motor group
 
-Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Each command and group state frame follows `group.motors()` order.
+Use `robot.group(None)` when inventory has exactly one group or `robot.group(Some("arms"))` to select by name. Command targets and each group's motor samples follow `group.motors()` order. Build targets with `CoordinateTarget` fields in SI units. Omitted fields filled by `Default::default()` are zero.
 
 ```rust
 use bello_hardware_client::{CoordinateTarget, Robot};
@@ -67,28 +69,36 @@ use bello_hardware_client::{CoordinateTarget, Robot};
 #[tokio::main]
 async fn main() -> Result<(), bello_hardware_client::Error> {
     let robot = Robot::connect("http://127.0.0.1:50051").await?;
-    let group = robot.single_group()?;
-    let frame = group.frame(group.motors().iter().map(|_| CoordinateTarget::damping(1.0)))?;
+    let group = robot.group(None)?;
+    let frame = group.frame(group.motors().iter().map(|_| CoordinateTarget {
+        kd: 1.0,
+        ..Default::default()
+    }))?;
 
-    let mut control = group.control("example").await?;
-    control.start(frame.clone()).await?;
-    control.send(frame).await?;
-    control.shutdown().await
+    let mut control = group.acquire_control("example").await?;
+    control.enable().await?;
+    control.start(frame).await?;
+    control.disable().await?;
+    control.release().await
 }
 ```
 
 | Operation | Behavior |
 | --- | --- |
+| `group.acquire_control("example").await?` | Acquire the group lease and start automatic renewal. The session is `Ready`. |
+| `enable().await?` | Enter or confirm damping, then mark the session `Damped`. |
+| `start(frame).await?` | Start from `Damped`. The daemon applies the initial frame atomically with start. |
 | `set_hand_positions("left", [64; 6], Duration::from_millis(200)).await?` | Send a one-shot O6 target on the running arm session. |
-| `send(frame).await?` | Wait for capacity and daemon acknowledgement. |
-| `try_submit(frame)?` | Return an awaitable receipt or `Error::QueueFull`. Default capacity is one. |
-| `stop().await?` / `resume(frame).await?` | Hold damping or resume with fresh targets. Repeated stops keep the group damped. |
-| `disable().await?` | Disable the motors directly and keep the lease. |
-| `shutdown().await?` / `release().await?` | Shut down to disable and release. Use release alone to leave a running group damped. |
+| `submit(frame)?` | Queue a frame while running and return a receipt. If the queue is full, the call returns `Error::QueueFull`. Default capacity is one. |
+| `receipt.await?` | Wait for the daemon's acknowledgement. |
+| `damp().await?` | Leave the group damped and keep the lease. |
+| `disable().await?` | Disable the motors, return to `Ready`, and keep the lease. |
+| `recover().await?` | Recover a faulted group and return to `Ready`. |
+| `release().await?` | Release the lease. The daemon damps a running group and preserves Idle, Damped, or Fault. |
 
-Use `group.state_frame(timeout).await?.motors` for observations in target order. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
+For observations in target order, pass `groups: vec![group.clone()]` to `robot.state_frame(options)` and read `frame.groups[0].motors`. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
-A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
+A rejection closes the command stream. If the start RPC fails or the command stream becomes uncertain during start, the SDK attempts to return the group to damping. Check `session_state()` for the current session state. After confirmed damping, call `start` with a fresh initial frame. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
 
 ## Motor maintenance
 

@@ -100,11 +100,11 @@ imus:
     let robot = Robot::connect(endpoint).await?;
     let frame = robot
         .state_frame(StateFrameOptions {
-            exclude_imus: true,
+            imus: Some(vec![]),
             ..Default::default()
         })
         .await?;
-    assert_eq!(frame.motors.len(), 2);
+    assert_eq!(frame.groups[0].motors.len(), 2);
     assert_eq!(frame.groups[0].group, "e2e_group");
     assert!(frame.imus.is_empty());
 

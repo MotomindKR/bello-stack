@@ -4,56 +4,21 @@ use crate::inventory::{GroupDefinition, Motor};
 use crate::{Error, MotorGroup};
 
 /// One coordinate's hybrid impedance target, expressed in SI units.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct CoordinateTarget {
-    position: f64,
-    velocity: f64,
-    torque_feedforward: f64,
-    kp: f64,
-    kd: f64,
+    /// Position target in radians.
+    pub position: f64,
+    /// Velocity target in radians per second.
+    pub velocity: f64,
+    /// Feed-forward torque in newton-metres.
+    pub torque_feedforward: f64,
+    /// Position gain in newton-metres per radian.
+    pub kp: f64,
+    /// Velocity gain in newton-metre-seconds per radian.
+    pub kd: f64,
 }
 
 impl CoordinateTarget {
-    pub fn position(position_radians: f64, kp: f64, kd: f64) -> Self {
-        Self::hybrid(position_radians, 0.0, 0.0, kp, kd)
-    }
-
-    /// Creates a pure feed-forward torque target with zero feedback gains.
-    pub fn torque(torque_newton_metres: f64) -> Self {
-        Self::hybrid(0.0, 0.0, torque_newton_metres, 0.0, 0.0)
-    }
-
-    /// Creates zero-velocity damping with no position stiffness.
-    pub fn damping(kd: f64) -> Self {
-        Self::hybrid(0.0, 0.0, 0.0, 0.0, kd)
-    }
-
-    pub fn hybrid(
-        position_radians: f64,
-        velocity_radians_per_second: f64,
-        torque_feedforward_newton_metres: f64,
-        kp: f64,
-        kd: f64,
-    ) -> Self {
-        Self {
-            position: position_radians,
-            velocity: velocity_radians_per_second,
-            torque_feedforward: torque_feedforward_newton_metres,
-            kp,
-            kd,
-        }
-    }
-
-    pub fn velocity(mut self, velocity_radians_per_second: f64) -> Self {
-        self.velocity = velocity_radians_per_second;
-        self
-    }
-
-    pub fn torque_feedforward(mut self, torque_newton_metres: f64) -> Self {
-        self.torque_feedforward = torque_newton_metres;
-        self
-    }
-
     fn into_command(self, motor: &Motor) -> Result<MotorTarget, Error> {
         let coordinate = motor.coordinate();
         for (field, value) in [
@@ -228,8 +193,16 @@ mod tests {
         let frame = CommandFrame::new(
             &group,
             [
-                CoordinateTarget::position(1.0, 20.0, 1.0),
-                CoordinateTarget::torque(2.0),
+                CoordinateTarget {
+                    position: 1.0,
+                    kp: 20.0,
+                    kd: 1.0,
+                    ..Default::default()
+                },
+                CoordinateTarget {
+                    torque_feedforward: 2.0,
+                    ..Default::default()
+                },
             ],
         )
         .unwrap();
@@ -240,8 +213,35 @@ mod tests {
     #[test]
     fn wrong_target_counts_fail_locally() {
         let group = group();
-        let target = CoordinateTarget::damping(1.);
+        let target = CoordinateTarget {
+            kd: 1.0,
+            ..Default::default()
+        };
         assert!(CommandFrame::new(&group, [target]).is_err());
         assert!(CommandFrame::new(&group, [target; 3]).is_err());
+    }
+
+    #[test]
+    fn rejects_nonfinite_values_and_negative_gains() {
+        let group = group();
+        for invalid in [
+            CoordinateTarget {
+                torque_feedforward: f64::INFINITY,
+                ..Default::default()
+            },
+            CoordinateTarget {
+                kp: -1.0,
+                ..Default::default()
+            },
+            CoordinateTarget {
+                kd: -1.0,
+                ..Default::default()
+            },
+        ] {
+            assert!(matches!(
+                CommandFrame::new(&group, [invalid, CoordinateTarget::default()]),
+                Err(Error::InvalidTarget { .. })
+            ));
+        }
     }
 }

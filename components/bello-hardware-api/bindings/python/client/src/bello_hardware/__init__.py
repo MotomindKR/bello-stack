@@ -34,7 +34,6 @@ from .errors import (
     RequestError,
     RobotCleanupError,
 )
-from .frames import StateFrameReader
 from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
     PowerBattery,
@@ -148,7 +147,6 @@ __all__ = [
     "StateFrameGroup",
     "StateFrameImu",
     "StateFrameMotor",
-    "StateFrameReader",
     "TelemetryEvent",
     "TelemetryKind",
     "TelemetryReconnected",

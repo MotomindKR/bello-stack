@@ -167,10 +167,18 @@ async fn tcp_and_unix_share_inventory_and_control_leases() -> Result<()> {
             .collect()
     }
     assert_eq!(addresses(&tcp), addresses(&unix));
-    let lease = tcp.group("e2e_group")?.control("tcp").await?;
-    assert!(unix.group("e2e_group")?.control("unix").await.is_err());
+    let lease = tcp.group(Some("e2e_group"))?.acquire_control("tcp").await?;
+    assert!(
+        unix.group(Some("e2e_group"))?
+            .acquire_control("unix")
+            .await
+            .is_err()
+    );
     lease.release().await?;
-    let lease = unix.group("e2e_group")?.control("unix").await?;
+    let lease = unix
+        .group(Some("e2e_group"))?
+        .acquire_control("unix")
+        .await?;
     lease.release().await?;
     drop(tcp);
     drop(unix);

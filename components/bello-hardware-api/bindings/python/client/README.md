@@ -14,22 +14,23 @@ from bello_hardware import Robot
 with Robot.connect() as robot:
     print(robot.inventory.group_names)
     frame = robot.state_frame(timeout=1.0)
-    for motor in frame.motors:
-        print(motor.coordinate, motor.position)
+    for group in frame.groups:
+        for motor in group.motors:
+            print(group.group, motor.coordinate, motor.position)
 ```
 
 | Call | Result |
 | --- | --- |
 | `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
-| `robot.refresh_inventory()` | Fetch and cache new inventory. Existing groups and readers keep their snapshot. |
-| `robot.state_frame(groups=..., imus=..., timeout=...)` | One complete frame for the selection. Pass `exclude_imus=True` to read motor and group state without waiting for IMUs. Check sample ages, round-trip time, and sample span before using it for control. |
+| `robot.refresh_inventory()` | Fetch and cache new inventory. Existing group handles keep their layout. |
+| `robot.state_frame(groups=..., imus=..., timeout=...)` | Wait for a complete frame. Omit `groups` or pass an empty sequence to read all groups. Pass `imus=None` for all IMUs or `imus=()` to skip IMUs. |
 | `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
 
 The default endpoint is `http://127.0.0.1:50051`. Pass an HTTPS URL or Unix socket path such as `unix:///run/bello/hardwared.sock` to `Robot.connect()`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
 
-Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. Use `robot.state_frame_reader(...).read()` when repeatedly polling the same snapshot selection. [Live motor example](examples/watch_states.py)
+Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. [Live motor example](examples/watch_states.py)
 
 ```python
 with Robot.connect() as robot:
@@ -47,30 +48,45 @@ Use `mode="ordered"` for recording. A slow recording subscriber gets an error if
 Replace `leg` with a configured group. Each command supplies one target per coordinate.
 
 ```python
+from time import sleep
+
 from bello_hardware import CoordinateTarget, Robot
 
 with Robot.connect() as robot:
     group = robot.group("leg")
-    targets = [CoordinateTarget.damping(kd=1.0) for _ in group.motors]
-    with group.control("example") as control:
-        control.start(targets)
-        control.send(targets)
+    period = 1.0 / group.control_rate_hz
+    targets = [CoordinateTarget(kd=1.0) for _ in group.motors]
+    with group.acquire_control("example") as control:
+        try:
+            control.enable()
+            control.start(targets)
+            for _ in range(10):
+                sleep(period)
+                control.submit(targets).result()
+        finally:
+            control.disable()
 ```
 
-Targets follow `group.coordinates` in configured order. `robot.group()` selects the only group on a single-group robot. Record `group.layout_fingerprint` with a trained policy and pass it to `group.control(owner, expected_layout=fingerprint)` to reject a changed action layout before enabling the drives.
+Targets follow `group.coordinates` in configured order. Each `CoordinateTarget` has `position` in radians, `velocity` in rad/s, `torque_feedforward` in N·m, and gains `kp` and `kd`. All five fields default to zero.
 
-Use `group.state_frame_reader().read().motors` for observations in the same slot order. A reader rejects a changed layout.
+`robot.group()` selects the only group on a single-group robot. Record `group.layout_fingerprint` with a trained policy and pass it to `group.acquire_control(owner, expected_layout=fingerprint)` to reject a changed action layout before enabling the drives.
+
+Use `robot.state_frame(groups=(group,), imus=()).groups[0].motors` for observations in the same slot order. The snapshot validates the group's pinned layout. Check sample ages, round-trip time, and sample span before using a frame for control.
 
 | Operation | Behavior |
 | --- | --- |
+| `group.acquire_control(owner)` | Acquire and automatically renew a control lease. |
+| `control.enable()` | Enable the drives with damping. |
+| `control.start(targets)` | Start control from damping with fresh initial targets. |
 | `control.set_hand_positions("left", bytes([64] * 6), valid_for=0.2)` | Send a one-shot O6 target on the running arm session. Validity is in seconds. |
-| `control.send(targets)` | Wait for capacity and daemon acknowledgement. |
-| `control.try_submit(targets)` | Return a receipt or raise `CommandQueueFullError`. Call `receipt.result()` to wait. Default capacity is one. |
-| `control.stop()` / `control.resume(targets)` | Hold damping or resume with fresh targets. Repeated stops keep the group damped. |
-| `control.disable()` | Disable the motors directly and keep the lease. |
-| Exit the control context | Stop, disable, and release. Use `control.close(preserve_damping=True)` to release with damping. |
+| `control.submit(targets)` | Queue a command on a running session or raise `CommandQueueFullError`. Default capacity is one. |
+| `receipt.result()` | Wait for the daemon's acknowledgement of the queued command. |
+| `control.damp()` | Apply damping and keep the lease. |
+| `control.disable()` | Disable the drives and keep the lease. |
+| `control.release()` | Release the lease. The daemon applies damping if the group is running. |
+| `control.recover()` | Recover a faulted group to Idle. |
 
-A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md)
+Exiting a control or robot context releases each active lease. Call `control.disable()` before exiting if you want the drives disabled. A failed start attempts to return the group to damping. A rejected command closes the command stream. Check `control.session_state` for the client's view of the session. After confirmed damping, call `control.start(targets)` with fresh targets. After an ambiguous result, read the group state before attempting recovery. [Control and safety](../../../../../docs/control-and-safety.md)
 
 [Record state frames](examples/log_hardware.py) · [View a recording](examples/view_hardware_log.py) · [Hardware client guide](../../../../../docs/api.md) · [Development](../../../../../docs/development.md)
 

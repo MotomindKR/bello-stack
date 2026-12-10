@@ -314,23 +314,23 @@ async fn run_python_smoke(endpoint: &str) -> Result<()> {
 
 async fn run_ergonomic_smoke(endpoint: &str) -> Result<()> {
     let robot = Robot::connect(endpoint).await?;
-    let group = robot.group(GROUP)?;
+    let group = robot.group(Some(GROUP))?;
     let mut control = group
-        .control(
+        .acquire_control(
             ControlOptions::new("bello-hardware-e2e-ergonomic")
                 .lease_duration(Duration::from_secs(10))
                 .command_validity(Duration::from_millis(200)),
         )
         .await?;
+    control.enable().await?;
     control.start(ergonomic_frame(&group, 0.0)?).await?;
-    control.send(ergonomic_frame(&group, 0.01)?).await?;
-    let ack = control.try_submit(ergonomic_frame(&group, 0.0)?)?;
-    ack.await?;
-    control.stop().await?;
-    control.stop().await?;
-    control.resume(ergonomic_frame(&group, 0.0)?).await?;
+    let receipt = control.submit(ergonomic_frame(&group, 0.01)?)?;
+    receipt.await?;
+    control.damp().await?;
+    control.damp().await?;
+    control.start(ergonomic_frame(&group, 0.0)?).await?;
     control.disable().await?;
-    control.shutdown().await?;
+    control.release().await?;
     Ok(())
 }
 
@@ -338,7 +338,13 @@ fn ergonomic_frame(
     group: &bello_hardware_client::MotorGroup,
     position: f64,
 ) -> Result<CommandFrame> {
-    Ok(group.frame([CoordinateTarget::position(position, 20.0, 1.0); 2])?)
+    let target = CoordinateTarget {
+        position,
+        kp: 20.0,
+        kd: 1.0,
+        ..Default::default()
+    };
+    Ok(group.frame([target; 2])?)
 }
 
 pub struct CommandStream(JoinHandle<()>);

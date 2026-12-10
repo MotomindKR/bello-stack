@@ -1,18 +1,19 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bello_hardware_api::{GetStateFrameRequest, GetStateFrameResponse};
 use tonic::Code;
 
-use crate::{EnumValue, Error, GroupCause, GroupState, Quaternion, Robot, Vector3};
+use crate::{EnumValue, Error, GroupCause, GroupState, MotorGroup, Quaternion, Robot, Vector3};
 
-/// Empty selectors include all configured devices by default. The timeout covers all attempts.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct StateFrameOptions {
-    pub groups: Vec<String>,
-    pub imus: Vec<String>,
-    /// Omit IMUs entirely, including any that have yet to produce a sample. Requires an empty `imus`.
-    pub exclude_imus: bool,
+    /// Motor groups from this robot connection. An empty list selects all configured groups.
+    pub groups: Vec<MotorGroup>,
+    /// `None` selects all configured IMUs. `Some(vec![])` excludes IMUs.
+    pub imus: Option<Vec<String>>,
+    /// Time to wait for a complete snapshot, including retry attempts.
     pub timeout: Duration,
 }
 
@@ -20,8 +21,7 @@ impl Default for StateFrameOptions {
     fn default() -> Self {
         Self {
             groups: vec![],
-            imus: vec![],
-            exclude_imus: false,
+            imus: None,
             timeout: Duration::from_secs(5),
         }
     }
@@ -31,7 +31,6 @@ impl Default for StateFrameOptions {
 pub struct StateFrameMotor {
     pub sample_monotonic_ns: u64,
     pub sample_age_ns: u64,
-    pub group: String,
     pub motor: String,
     pub coordinate: String,
     pub position: f64,
@@ -64,11 +63,12 @@ pub struct StateFrameGroup {
     pub command_count: u64,
     pub control_tick: u64,
     pub jitter_us: i64,
+    /// Motor samples in the same slot order as `MotorGroup::motors()`.
+    pub motors: Vec<StateFrameMotor>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HardwareStateFrame {
-    pub motors: Vec<StateFrameMotor>,
     pub imus: Vec<StateFrameImu>,
     pub groups: Vec<StateFrameGroup>,
     /// Daemon monotonic clock when hardwared collected the samples.
@@ -79,20 +79,6 @@ pub struct HardwareStateFrame {
     pub received_at: Instant,
     /// Full duration of the read, including any wait for the first complete frame.
     pub round_trip: Duration,
-}
-
-impl crate::MotorGroup {
-    /// Read this group's motors in the same slot order used for command targets.
-    pub async fn state_frame(&self, timeout: Duration) -> Result<HardwareStateFrame, Error> {
-        self.robot
-            .state_frame(StateFrameOptions {
-                groups: vec![self.name().into()],
-                exclude_imus: true,
-                timeout,
-                ..Default::default()
-            })
-            .await
-    }
 }
 
 impl Robot {
@@ -114,16 +100,28 @@ impl Robot {
             group_ids: options
                 .groups
                 .iter()
-                .map(|name| {
-                    self.inventory
+                .map(|group| {
+                    let name = group.name();
+                    if !Arc::ptr_eq(&self.reads, &group.robot.reads) {
+                        return Err(Error::InvalidArgument(format!(
+                            "group {name:?} belongs to another robot connection"
+                        )));
+                    }
+                    let configured = self
+                        .inventory
                         .groups
                         .get(name)
-                        .map(|g| g.id)
-                        .ok_or_else(|| Error::UnknownGroup(name.clone()))
+                        .ok_or_else(|| Error::UnknownGroup(name.into()))?;
+                    if configured.fingerprint != group.layout_fingerprint() {
+                        return Err(Error::InvalidArgument(format!(
+                            "layout fingerprint changed for group {name:?}"
+                        )));
+                    }
+                    Ok(configured.id)
                 })
                 .collect::<Result<_, _>>()?,
-            imus: options.imus,
-            exclude_imus: options.exclude_imus,
+            exclude_imus: options.imus.as_ref().is_some_and(Vec::is_empty),
+            imus: options.imus.unwrap_or_default(),
         };
         let mut client = self.hardware.clone();
         let response = tokio::time::timeout_at(deadline.into(), async {
@@ -169,7 +167,6 @@ impl Robot {
             &imus,
             response.imus.iter().map(|imu| imu.imu_name.as_str()),
         )?;
-        let mut motors = Vec::new();
         let mut group_states = Vec::with_capacity(response.groups.len());
         for group in response.groups {
             let configured = self.inventory.group_by_id(group.group_id)?;
@@ -181,11 +178,13 @@ impl Robot {
                     configured.name
                 )));
             }
-            for (motor, slot) in group.motors.into_iter().zip(configured.motors.iter()) {
-                motors.push(StateFrameMotor {
+            let motors = group
+                .motors
+                .into_iter()
+                .zip(configured.motors.iter())
+                .map(|(motor, slot)| StateFrameMotor {
                     sample_monotonic_ns: motor.sample_monotonic_ns,
                     sample_age_ns: motor.sample_age_ns,
-                    group: configured.name.clone(),
                     motor: slot.name().into(),
                     coordinate: slot.coordinate().into(),
                     position: motor.position,
@@ -194,8 +193,8 @@ impl Robot {
                     temperature: motor.temperature,
                     fault_bits: motor.fault_bits,
                     mode_status: motor.mode_status,
-                });
-            }
+                })
+                .collect();
             group_states.push(StateFrameGroup {
                 sample_monotonic_ns: group.sample_monotonic_ns,
                 sample_age_ns: group.sample_age_ns,
@@ -206,6 +205,7 @@ impl Robot {
                 command_count: group.command_count,
                 control_tick: group.control_tick,
                 jitter_us: group.jitter_us,
+                motors,
             });
         }
         let imus = response
@@ -234,7 +234,6 @@ impl Robot {
             })
             .collect::<Result<_, Error>>()?;
         Ok(HardwareStateFrame {
-            motors,
             imus,
             groups: group_states,
             captured_monotonic_ns: response.captured_monotonic_ns,

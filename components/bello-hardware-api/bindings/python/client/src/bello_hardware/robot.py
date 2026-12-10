@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import threading
 import warnings
+from collections.abc import Callable, Sequence
 from contextlib import suppress
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 import grpc  # type: ignore[import-untyped]
 from bello_hardware_api import hardware_pb2 as proto
@@ -12,16 +13,12 @@ from bello_hardware_api import hardware_pb2_grpc
 from ._channel import create_channel
 from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
-from .frames import StateFrameReader
+from .frames import _read_state_frame
 from .maintenance import MotorMaintenance
 from .power import PowerBoardReader
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
 from .types import HandSample, HandState, HardwareStateFrame
-
-
-class _Closeable(Protocol):
-    def close(self) -> None: ...
 
 
 class Robot:
@@ -37,7 +34,7 @@ class Robot:
         )
         self._maintenance = MotorMaintenance(self)
         self._rpc_timeout = rpc_timeout
-        self._children: set[_Closeable] = set()
+        self._child_cleanups: set[Callable[[], None]] = set()
         self._lifecycle = threading.Condition()
         self._state = "open"
         self._pending_children = 0
@@ -93,34 +90,19 @@ class Robot:
             raise KeyError(f"unknown motor group {name!r}")
         return MotorGroup(self, inventory, name)
 
-    def state_frame_reader(
-        self,
-        *,
-        groups: tuple[str, ...] = (),
-        imus: tuple[str, ...] = (),
-        exclude_imus: bool = False,
-    ) -> StateFrameReader:
-        """Create a synchronous complete-state reader for selected devices."""
-        self._ensure_open()
-        return StateFrameReader(
-            self,
-            groups=groups,
-            imus=imus,
-            exclude_imus=exclude_imus,
-        )
-
     def state_frame(
         self,
         *,
-        groups: tuple[str, ...] = (),
-        imus: tuple[str, ...] = (),
-        exclude_imus: bool = False,
+        groups: Sequence[MotorGroup] = (),
+        imus: Sequence[str] | None = None,
         timeout: float | None = None,
     ) -> HardwareStateFrame:
-        """Read one complete frame, including the selected motors, groups, and IMUs."""
-        return self.state_frame_reader(groups=groups, imus=imus, exclude_imus=exclude_imus).read(
-            timeout=timeout
-        )
+        """Read a complete frame. An empty group selection reads all groups.
+
+        Pass imus=None for all IMUs or imus=() to skip IMUs.
+        """
+        self._ensure_open()
+        return _read_state_frame(self, groups=groups, imus=imus, timeout=timeout)
 
     def watch_telemetry(
         self,
@@ -191,11 +173,11 @@ class Robot:
                 return
             self._state = "closing"
             self._lifecycle.wait_for(lambda: self._pending_children == 0)
-            children = tuple(self._children)
+            cleanups = tuple(self._child_cleanups)
         errors: list[BaseException] = []
-        for child in children:
+        for cleanup in cleanups:
             try:
-                child.close()
+                cleanup()
             except BaseException as error:
                 errors.append(error)
         try:
@@ -230,18 +212,18 @@ class Robot:
                 raise BelloError("robot connection is closing or closed")
             self._pending_children += 1
 
-    def _finish_child(self, child: _Closeable | None) -> None:
+    def _finish_child(self, cleanup: Callable[[], None] | None) -> None:
         with self._lifecycle:
             if self._pending_children == 0:
                 raise RuntimeError("child admission was not reserved")
-            if child is not None:
-                self._children.add(child)
+            if cleanup is not None:
+                self._child_cleanups.add(cleanup)
             self._pending_children -= 1
             self._lifecycle.notify_all()
 
-    def _unregister(self, child: _Closeable) -> None:
+    def _unregister(self, cleanup: Callable[[], None]) -> None:
         with self._lifecycle:
-            self._children.discard(child)
+            self._child_cleanups.discard(cleanup)
 
     def _ensure_open(self) -> None:
         with self._lifecycle:

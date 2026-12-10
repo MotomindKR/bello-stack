@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,6 +45,9 @@ struct FakeSettings {
     renew_in_flight: AtomicBool,
     fail_renew: AtomicBool,
     stall_reads: AtomicBool,
+    group_id: AtomicU32,
+    group_layout: AtomicU8,
+    group_state: AtomicI32,
     interrupt_telemetry: AtomicBool,
     remap_telemetry: AtomicBool,
     fail_start: AtomicBool,
@@ -53,9 +56,16 @@ struct FakeSettings {
     wrong_sequence: AtomicBool,
     revoke_commands: AtomicBool,
     next_acknowledgement_pause: Mutex<Option<AcknowledgementPause>>,
-    fail_release: AtomicBool,
-    faulted: AtomicBool,
-    released_damped: AtomicBool,
+}
+
+impl FakeSettings {
+    fn group_state(&self) -> GroupState {
+        self.group_state.load(Ordering::Relaxed).try_into().unwrap()
+    }
+
+    fn set_group_state(&self, state: GroupState) {
+        self.group_state.store(state as i32, Ordering::Relaxed);
+    }
 }
 
 impl Default for FakeHardware {
@@ -69,6 +79,9 @@ impl Default for FakeHardware {
                 renew_in_flight: AtomicBool::new(false),
                 fail_renew: AtomicBool::new(false),
                 stall_reads: AtomicBool::new(false),
+                group_id: AtomicU32::new(1),
+                group_layout: AtomicU8::new(3),
+                group_state: AtomicI32::new(GroupState::Idle as i32),
                 interrupt_telemetry: AtomicBool::new(false),
                 remap_telemetry: AtomicBool::new(false),
                 fail_start: AtomicBool::new(false),
@@ -77,9 +90,6 @@ impl Default for FakeHardware {
                 wrong_sequence: AtomicBool::new(false),
                 revoke_commands: AtomicBool::new(false),
                 next_acknowledgement_pause: Mutex::new(None),
-                fail_release: AtomicBool::new(false),
-                faulted: AtomicBool::new(false),
-                released_damped: AtomicBool::new(false),
             }),
         }
     }
@@ -170,15 +180,11 @@ impl HardwareService for FakeHardware {
                 }),
             }],
             groups: vec![GroupInfo {
-                group_id: 1,
-                layout_fingerprint: vec![3; 32],
+                group_id: self.settings.group_id.load(Ordering::Relaxed),
+                layout_fingerprint: vec![self.settings.group_layout.load(Ordering::Relaxed); 32],
                 name: GROUP.into(),
                 control_rate_hz: 250.0,
-                state: if self.settings.faulted.load(Ordering::Relaxed) {
-                    GroupState::Fault
-                } else {
-                    GroupState::Idle
-                } as i32,
+                state: self.settings.group_state() as i32,
                 motors: vec![MotorAddress {
                     bus: "test_bus".into(),
                     id: 1,
@@ -485,19 +491,13 @@ impl HardwareService for FakeHardware {
         if self.settings.renew_in_flight.load(Ordering::SeqCst) {
             return Err(Status::aborted("release raced renewal"));
         }
-        if self.settings.fail_release.load(Ordering::Relaxed) {
-            return Err(Status::failed_precondition(
-                "release reaction entered fault",
-            ));
-        }
+        let state = match self.settings.group_state() {
+            GroupState::Running => GroupState::Damped,
+            current => current,
+        };
+        self.settings.set_group_state(state);
         Ok(Response::new(ReleaseLeaseResponse {
-            state: if self.settings.faulted.load(Ordering::Relaxed) {
-                GroupState::Fault
-            } else if self.settings.released_damped.load(Ordering::Relaxed) {
-                GroupState::Damped
-            } else {
-                GroupState::Idle
-            } as i32,
+            state: state as i32,
         }))
     }
 
@@ -508,6 +508,15 @@ impl HardwareService for FakeHardware {
         let request = request.into_inner();
         assert_eq!(request.layout_fingerprint, vec![3; 32]);
         self.record_lifecycle("enable", request.group, request.lease_token);
+        if !matches!(
+            self.settings.group_state(),
+            GroupState::Idle | GroupState::Damped
+        ) {
+            return Err(Status::failed_precondition(
+                "enable requires Idle or Damped",
+            ));
+        }
+        self.settings.set_group_state(GroupState::Damped);
         Ok(Response::new(EnableGroupResponse {
             state: GroupState::Damped as i32,
         }))
@@ -525,6 +534,10 @@ impl HardwareService for FakeHardware {
             .expect("fake state mutex poisoned")
             .starts
             .push(request);
+        if self.settings.group_state() != GroupState::Damped {
+            return Err(Status::failed_precondition("start requires Damped"));
+        }
+        self.settings.set_group_state(GroupState::Running);
         if self
             .settings
             .close_stream_during_start
@@ -546,9 +559,15 @@ impl HardwareService for FakeHardware {
     ) -> Result<Response<StopControlResponse>, Status> {
         let request = request.into_inner();
         self.record_lifecycle("stop", request.group, request.lease_token);
-        if self.settings.faulted.load(Ordering::Relaxed) {
-            return Err(Status::failed_precondition("stop is not allowed in Fault"));
+        if !matches!(
+            self.settings.group_state(),
+            GroupState::Running | GroupState::Damped
+        ) {
+            return Err(Status::failed_precondition(
+                "stop requires Running or Damped",
+            ));
         }
+        self.settings.set_group_state(GroupState::Damped);
         Ok(Response::new(StopControlResponse {
             state: GroupState::Damped as i32,
         }))
@@ -560,11 +579,12 @@ impl HardwareService for FakeHardware {
     ) -> Result<Response<DisableGroupResponse>, Status> {
         let request = request.into_inner();
         self.record_lifecycle("disable", request.group, request.lease_token);
-        if self.settings.faulted.load(Ordering::Relaxed) {
+        if self.settings.group_state() == GroupState::Fault {
             return Err(Status::failed_precondition(
                 "disable is not allowed in Fault",
             ));
         }
+        self.settings.set_group_state(GroupState::Idle);
         Ok(Response::new(DisableGroupResponse {
             state: GroupState::Idle as i32,
         }))
@@ -576,6 +596,7 @@ impl HardwareService for FakeHardware {
     ) -> Result<Response<RecoverGroupResponse>, Status> {
         let request = request.into_inner();
         self.record_lifecycle("recover", request.group, request.lease_token);
+        self.settings.set_group_state(GroupState::Idle);
         Ok(Response::new(RecoverGroupResponse {
             state: GroupState::Idle as i32,
         }))
@@ -638,8 +659,6 @@ impl HardwareService for FakeHardware {
                     },
                     state: if lease_lost {
                         GroupState::Damped as i32
-                    } else if rejected {
-                        GroupState::Fault as i32
                     } else {
                         GroupState::Running as i32
                     },
@@ -810,8 +829,8 @@ async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
         );
     }
 
-    let group = robot.group(&hand.group).unwrap();
-    let mut session = group.control("test").await.unwrap();
+    let group = robot.group(Some(&hand.group)).unwrap();
+    let mut session = group.acquire_control("test").await.unwrap();
     let positions = [0, 1, 2, 3, 128, 255];
     let valid_for = Duration::from_micros(100_100);
     assert!(matches!(
@@ -820,20 +839,21 @@ async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
             .await,
         Err(Error::InvalidSessionState { .. })
     ));
-    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    session.enable().await.unwrap();
     session.start(frame).await.unwrap();
     session
         .set_hand_positions(&hand.name, positions, valid_for)
         .await
         .unwrap();
-    session.stop().await.unwrap();
+    session.damp().await.unwrap();
     assert!(matches!(
         session
             .set_hand_positions(&hand.name, positions, valid_for)
             .await,
         Err(Error::InvalidSessionState { .. })
     ));
-    session.shutdown().await.unwrap();
+    session.release().await.unwrap();
 
     {
         let recorded = server.state.lock().unwrap();
@@ -852,16 +872,16 @@ async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
 }
 
 #[tokio::test]
-async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
+async fn managed_calls_issue_the_requested_operations() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("load robot inventory");
-    let group = robot.single_group().expect("resolve the only group");
+    let group = robot.group(None).expect("resolve the only group");
     assert_eq!(group.layout_fingerprint(), [3; 32]);
     assert!(matches!(
         group
-            .control(ControlOptions::new("policy").expected_layout([8; 32]))
+            .acquire_control(ControlOptions::new("policy").expected_layout([8; 32]))
             .await,
         Err(Error::InvalidArgument(_))
     ));
@@ -892,23 +912,69 @@ async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
     assert_eq!(imu.output_frame, "imu_link");
 
     let initial = group
-        .frame([CoordinateTarget::position(0.0, 20.0, 1.0)])
+        .frame([CoordinateTarget {
+            kp: 20.0,
+            kd: 1.0,
+            ..Default::default()
+        }])
         .expect("build initial frame");
     let next = group
-        .frame([CoordinateTarget::position(0.1, 20.0, 1.0)])
+        .frame([CoordinateTarget {
+            position: 0.1,
+            kp: 20.0,
+            kd: 1.0,
+            ..Default::default()
+        }])
         .expect("build next frame");
 
     let mut control = group
-        .control(
+        .acquire_control(
             ControlOptions::new("ergonomic-test")
                 .lease_duration(Duration::from_secs(1))
                 .command_validity(Duration::from_micros(1_500)),
         )
         .await
         .expect("acquire control");
+    assert_eq!(control.session_state(), ControlState::Ready);
+    assert!(matches!(
+        control.start(initial.clone()).await,
+        Err(Error::InvalidSessionState { .. })
+    ));
+    assert!(matches!(
+        control.submit(next.clone()),
+        Err(Error::InvalidSessionState { .. })
+    ));
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.acquired.len(), 1);
+        assert!(recorded.lifecycle.is_empty());
+        assert!(recorded.commands.is_empty());
+        assert!(recorded.released.is_empty());
+    }
+    control.enable().await.expect("enable damping");
+    assert_eq!(control.session_state(), ControlState::Damped);
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.lifecycle.len(), 1);
+        assert_eq!(recorded.lifecycle[0].action, "enable");
+        assert!(recorded.commands.is_empty());
+    }
     control.start(initial).await.expect("start control");
-    control.send(next).await.expect("send accepted frame");
-    control.shutdown().await.expect("clean shutdown");
+    assert_eq!(control.session_state(), ControlState::Running);
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.lifecycle.len(), 2);
+        assert_eq!(recorded.lifecycle[1].action, "start");
+        assert!(recorded.commands.is_empty());
+    }
+    control
+        .submit(next)
+        .unwrap()
+        .await
+        .expect("acknowledge frame");
+    control.damp().await.unwrap();
+    control.disable().await.unwrap();
+    control.release().await.unwrap();
 
     {
         let recorded = server.state.lock().expect("fake state mutex poisoned");
@@ -935,20 +1001,20 @@ async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
 async fn refreshing_inventory_updates_new_groups_and_preserves_the_last_successful_snapshot() {
     let server = FakeServer::start().await;
     let mut robot = Robot::connect(&server.endpoint).await.unwrap();
-    let original = robot.group(GROUP).unwrap();
-    server.settings.faulted.store(true, Ordering::Relaxed);
+    let original = robot.group(Some(GROUP)).unwrap();
+    server.settings.set_group_state(GroupState::Fault);
 
     robot.refresh_inventory().await.unwrap();
     assert_eq!(original.initial_state().known(), Some(GroupState::Idle));
     assert_eq!(
-        robot.group(GROUP).unwrap().initial_state().known(),
+        robot.group(Some(GROUP)).unwrap().initial_state().known(),
         Some(GroupState::Fault)
     );
 
     server.stop().await;
     assert!(robot.refresh_inventory().await.is_err());
     assert_eq!(
-        robot.group(GROUP).unwrap().initial_state().known(),
+        robot.group(Some(GROUP)).unwrap().initial_state().known(),
         Some(GroupState::Fault)
     );
 }
@@ -960,7 +1026,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
         .await
         .expect("connect robot");
     let mut states = robot
-        .watch_state(Default::default())
+        .watch_latest_state(Default::default())
         .await
         .expect("open robot state stream");
     let state = states
@@ -1053,32 +1119,6 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
 }
 
 #[tokio::test]
-async fn shutdown_releases_faulted_group_without_recovering_or_disabling_it() {
-    let server = FakeServer::start().await;
-    let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let mut control = group.control("fault-cleanup").await.unwrap();
-    let frame = group
-        .frame([CoordinateTarget::position(0.0, 20.0, 1.0)])
-        .unwrap();
-    control.start(frame).await.unwrap();
-    server.settings.faulted.store(true, Ordering::Relaxed);
-    control.shutdown().await.unwrap();
-    {
-        let recorded = server.state.lock().unwrap();
-        assert_eq!(recorded.released.len(), 1);
-        assert!(
-            !recorded
-                .lifecycle
-                .iter()
-                .any(|call| matches!(call.action, "disable" | "recover"))
-        );
-    }
-    assert!(server.settings.faulted.load(Ordering::Relaxed));
-    server.stop().await;
-}
-
-#[tokio::test]
 async fn release_waits_for_automatic_renewal_in_flight() {
     let server = FakeServer::start().await;
     server
@@ -1089,9 +1129,11 @@ async fn release_waits_for_automatic_renewal_in_flight() {
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("connect robot");
-    let group = robot.group(GROUP).expect("resolve group");
+    let group = robot.group(Some(GROUP)).expect("resolve group");
     let control = group
-        .control(ControlOptions::new("automatic-renewal").lease_duration(Duration::from_millis(40)))
+        .acquire_control(
+            ControlOptions::new("automatic-renewal").lease_duration(Duration::from_millis(40)),
+        )
         .await
         .expect("acquire control");
 
@@ -1116,14 +1158,20 @@ async fn ergonomic_control_surfaces_automatic_renewal_failure() {
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("connect robot");
-    let group = robot.group(GROUP).expect("resolve group");
+    let group = robot.group(Some(GROUP)).expect("resolve group");
     let mut control = group
-        .control(ControlOptions::new("failed-renewal").lease_duration(Duration::from_millis(40)))
+        .acquire_control(
+            ControlOptions::new("failed-renewal").lease_duration(Duration::from_millis(40)),
+        )
         .await
         .expect("acquire control");
     let frame = group
-        .frame([CoordinateTarget::damping(1.0)])
+        .frame([CoordinateTarget {
+            kd: 1.0,
+            ..Default::default()
+        }])
         .expect("build frame");
+    control.enable().await.expect("enable damping");
 
     tokio::time::timeout(Duration::from_secs(1), async {
         loop {
@@ -1147,7 +1195,8 @@ async fn ergonomic_control_surfaces_automatic_renewal_failure() {
         control.start(frame).await,
         Err(Error::RenewalFailed { .. })
     ));
-    let _ = control.shutdown().await;
+    assert!(server.state.lock().unwrap().starts.is_empty());
+    let _ = control.release().await;
     server.stop().await;
 }
 
@@ -1157,16 +1206,20 @@ async fn ergonomic_control_never_retries_after_a_rejected_running_command() {
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("connect robot");
-    let group = robot.group(GROUP).expect("resolve group");
+    let group = robot.group(Some(GROUP)).expect("resolve group");
     let frame = || {
         group
-            .frame([CoordinateTarget::damping(1.0)])
+            .frame([CoordinateTarget {
+                kd: 1.0,
+                ..Default::default()
+            }])
             .expect("build frame")
     };
     let mut control = group
-        .control("rejection-test")
+        .acquire_control("rejection-test")
         .await
         .expect("acquire control");
+    control.enable().await.expect("enable damping");
     control.start(frame()).await.expect("start control");
     server
         .settings
@@ -1174,24 +1227,27 @@ async fn ergonomic_control_never_retries_after_a_rejected_running_command() {
         .store(true, Ordering::Relaxed);
 
     assert!(matches!(
-        control.send(frame()).await,
+        control.submit(frame()).unwrap().await,
         Err(Error::RejectedCommand { .. })
     ));
     assert_eq!(
-        control.state(),
+        control.session_state(),
         bello_hardware_client::ControlState::Uncertain
     );
     assert!(matches!(
-        control.send(frame()).await,
+        control.submit(frame()),
         Err(Error::InvalidSessionState { .. })
     ));
 
     control
-        .stop()
+        .damp()
         .await
         .expect("uncertain control can still request damping");
-    assert_eq!(control.state(), bello_hardware_client::ControlState::Damped);
-    control.shutdown().await.expect("clean up control");
+    assert_eq!(
+        control.session_state(),
+        bello_hardware_client::ControlState::Damped
+    );
+    control.release().await.expect("clean up control");
     server.stop().await;
 }
 
@@ -1211,11 +1267,31 @@ async fn running_control(
     bello_hardware_client::CommandFrame,
 ) {
     let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let mut control = group.control(options).await.unwrap();
-    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let mut control = group.acquire_control(options).await.unwrap();
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    control.enable().await.unwrap();
     control.start(frame.clone()).await.unwrap();
     (control, frame)
+}
+
+#[tokio::test]
+async fn submit_returns_a_receipt_before_acknowledgement() {
+    let server = FakeServer::start().await;
+    let (mut control, frame) = running_control(&server, ControlOptions::new("submit")).await;
+    let (received, unpause) = pause_next_ack(&server);
+    let mut receipt = control.submit(frame.clone()).unwrap();
+    received.await.unwrap();
+    assert!(matches!(control.submit(frame), Err(Error::QueueFull)));
+    assert!(
+        tokio::time::timeout(Duration::ZERO, &mut receipt)
+            .await
+            .is_err()
+    );
+    unpause.send(()).unwrap();
+    receipt.await.unwrap();
+    control.release().await.unwrap();
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -1224,17 +1300,17 @@ async fn receipts_bound_inflight_commands_until_ack_even_if_dropped() {
     let (mut control, frame) =
         running_control(&server, ControlOptions::new("receipts").max_pending(2)).await;
     let (received, unpause) = pause_next_ack(&server);
-    drop(control.try_submit(frame.clone()).unwrap());
+    drop(control.submit(frame.clone()).unwrap());
     received.await.unwrap();
-    let second = control.try_submit(frame.clone()).unwrap();
+    let second = control.submit(frame.clone()).unwrap();
     assert!(matches!(
-        control.try_submit(frame.clone()),
+        control.submit(frame.clone()),
         Err(Error::QueueFull)
     ));
     unpause.send(()).unwrap();
     second.await.unwrap();
-    control.send(frame).await.unwrap();
-    assert_eq!(control.state(), ControlState::Running);
+    control.submit(frame).unwrap().await.unwrap();
+    assert_eq!(control.session_state(), ControlState::Running);
     let sequences: Vec<_> = server
         .state
         .lock()
@@ -1244,7 +1320,7 @@ async fn receipts_bound_inflight_commands_until_ack_even_if_dropped() {
         .map(|c| c.sequence)
         .collect();
     assert_eq!(sequences, [1, 2, 3]);
-    control.shutdown().await.unwrap();
+    control.release().await.unwrap();
     server.stop().await;
 }
 
@@ -1261,11 +1337,7 @@ async fn wrong_acknowledgements_and_revocation_invalidate_managed_control() {
             .settings
             .wrong_sequence
             .store(!revoked, Ordering::Relaxed);
-        let error = control
-            .try_submit(frame.clone())
-            .unwrap()
-            .await
-            .unwrap_err();
+        let error = control.submit(frame.clone()).unwrap().await.unwrap_err();
         if revoked {
             assert!(matches!(
                 error,
@@ -1277,9 +1349,9 @@ async fn wrong_acknowledgements_and_revocation_invalidate_managed_control() {
         } else {
             assert!(matches!(error, Error::Protocol(_)));
         }
-        assert_eq!(control.state(), ControlState::Uncertain);
+        assert_eq!(control.session_state(), ControlState::Uncertain);
         assert!(matches!(
-            control.try_submit(frame),
+            control.submit(frame),
             Err(Error::InvalidSessionState { .. })
         ));
         drop(control);
@@ -1296,25 +1368,25 @@ async fn dropped_receipt_timeout_invalidates_only_its_stream() {
     )
     .await;
     let (received, unpause) = pause_next_ack(&server);
-    drop(control.try_submit(frame.clone()).unwrap());
+    drop(control.submit(frame.clone()).unwrap());
     received.await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while control.state() == ControlState::Running {
+        while control.session_state() == ControlState::Running {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
     })
     .await
     .unwrap();
-    assert_eq!(control.state(), ControlState::Uncertain);
+    assert_eq!(control.session_state(), ControlState::Uncertain);
     assert!(matches!(
-        control.try_submit(frame.clone()),
+        control.submit(frame.clone()),
         Err(Error::InvalidSessionState { .. })
     ));
-    control.stop().await.unwrap();
-    control.resume(frame.clone()).await.unwrap();
+    control.damp().await.unwrap();
+    control.start(frame.clone()).await.unwrap();
     let _ = unpause.send(());
-    control.send(frame).await.unwrap();
-    assert_eq!(control.state(), ControlState::Running);
+    control.submit(frame).unwrap().await.unwrap();
+    assert_eq!(control.session_state(), ControlState::Running);
     let commands = &server
         .state
         .lock()
@@ -1324,34 +1396,57 @@ async fn dropped_receipt_timeout_invalidates_only_its_stream() {
         .map(|command| command.sequence)
         .collect::<Vec<_>>();
     assert_eq!(commands, &[1, 2]);
-    control.shutdown().await.unwrap();
+    control.release().await.unwrap();
     server.stop().await;
 }
 
 #[tokio::test]
-async fn ergonomic_resume_rolls_an_ambiguous_start_back_to_damped() {
+async fn restart_rolls_an_ambiguous_start_back_to_damped() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("connect robot");
-    let group = robot.group(GROUP).expect("resolve group");
+    let group = robot.group(Some(GROUP)).expect("resolve group");
     let frame = || {
         group
-            .frame([CoordinateTarget::damping(1.0)])
+            .frame([CoordinateTarget {
+                kd: 1.0,
+                ..Default::default()
+            }])
             .expect("build frame")
     };
     let mut control = group
-        .control("resume-rollback")
+        .acquire_control("resume-rollback")
         .await
         .expect("acquire control");
 
+    control.enable().await.expect("enable damping");
     control.start(frame()).await.expect("start control");
-    control.stop().await.expect("stop control");
+    control.damp().await.expect("stop control");
+    assert!(matches!(
+        control.submit(frame()),
+        Err(Error::InvalidSessionState { .. })
+    ));
     server.settings.fail_start.store(true, Ordering::Relaxed);
-    assert!(control.resume(frame()).await.is_err());
-    assert_eq!(control.state(), bello_hardware_client::ControlState::Damped);
+    assert!(control.start(frame()).await.is_err());
+    assert_eq!(
+        control.session_state(),
+        bello_hardware_client::ControlState::Damped
+    );
+    {
+        let recorded = server.state.lock().unwrap();
+        assert!(recorded.commands.is_empty());
+        assert_eq!(
+            recorded
+                .lifecycle
+                .iter()
+                .map(|call| call.action)
+                .collect::<Vec<_>>(),
+            ["enable", "start", "stop", "start", "stop"]
+        );
+    }
 
-    control.shutdown().await.expect("shutdown damped control");
+    control.release().await.expect("shutdown damped control");
     server.stop().await;
 }
 
@@ -1359,22 +1454,23 @@ async fn ergonomic_resume_rolls_an_ambiguous_start_back_to_damped() {
 async fn rejected_disable_leaves_running_control_uncertain() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let mut control = group.control("rejected-disable").await.unwrap();
-    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let mut control = group.acquire_control("rejected-disable").await.unwrap();
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    control.enable().await.unwrap();
     control.start(frame.clone()).await.unwrap();
-    server.settings.faulted.store(true, Ordering::Relaxed);
+    server.settings.set_group_state(GroupState::Fault);
 
     let error = control.disable().await.unwrap_err();
     assert!(matches!(error, Error::PreconditionFailed(_)));
-    assert_eq!(control.state(), ControlState::Uncertain);
+    assert_eq!(control.session_state(), ControlState::Uncertain);
     assert!(matches!(
-        control.send(frame).await,
+        control.submit(frame),
         Err(Error::InvalidSessionState { .. })
     ));
-    server.settings.faulted.store(false, Ordering::Relaxed);
+    server.settings.set_group_state(GroupState::Running);
     control.disable().await.unwrap();
-    assert_eq!(control.state(), ControlState::Ready);
+    assert_eq!(control.session_state(), ControlState::Ready);
     control.release().await.unwrap();
     server.stop().await;
 }
@@ -1383,13 +1479,17 @@ async fn rejected_disable_leaves_running_control_uncertain() {
 async fn running_control_disables_directly_without_a_damping_stop() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let mut control = group.control("torque-release").await.unwrap();
-    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let mut control = group.acquire_control("torque-release").await.unwrap();
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    control.enable().await.unwrap();
     control.start(frame.clone()).await.unwrap();
-    control.send(frame).await.unwrap();
+    control.submit(frame).unwrap().await.unwrap();
     control.disable().await.unwrap();
-    assert_eq!(control.state(), bello_hardware_client::ControlState::Ready);
+    assert_eq!(
+        control.session_state(),
+        bello_hardware_client::ControlState::Ready
+    );
     control.release().await.unwrap();
     {
         let recorded = server.state.lock().unwrap();
@@ -1408,63 +1508,93 @@ async fn running_control_disables_directly_without_a_damping_stop() {
 }
 
 #[tokio::test]
-async fn release_preserves_damping_and_fault_without_disable() {
-    for faulted in [false, true] {
+async fn release_applies_only_the_daemons_lease_loss_reaction() {
+    for (before, after) in [
+        (GroupState::Idle, GroupState::Idle),
+        (GroupState::Damped, GroupState::Damped),
+        (GroupState::Running, GroupState::Damped),
+        (GroupState::Fault, GroupState::Fault),
+    ] {
         let server = FakeServer::start().await;
         let robot = Robot::connect(&server.endpoint).await.unwrap();
-        let group = robot.group(GROUP).unwrap();
-        let mut control = group.control("damping-release").await.unwrap();
-        let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
-        control.start(frame).await.unwrap();
-        server.settings.faulted.store(faulted, Ordering::Relaxed);
-        server
-            .settings
-            .released_damped
-            .store(true, Ordering::Relaxed);
+        let group = robot.group(Some(GROUP)).unwrap();
+        let mut control = group.acquire_control("damping-release").await.unwrap();
+        if before != GroupState::Idle {
+            control.enable().await.unwrap();
+        }
+        if matches!(before, GroupState::Running | GroupState::Fault) {
+            let frame = group.frame([CoordinateTarget::default()]).unwrap();
+            control.start(frame).await.unwrap();
+        }
+        if before == GroupState::Fault {
+            server.settings.set_group_state(GroupState::Fault);
+        }
+        assert_eq!(server.settings.group_state(), before);
+        let lifecycle_calls = server.state.lock().unwrap().lifecycle.len();
         control.release().await.unwrap();
+        assert_eq!(server.settings.group_state(), after);
         {
             let recorded = server.state.lock().unwrap();
-            assert_eq!(recorded.released.len(), 1);
-            assert!(
-                !recorded
-                    .lifecycle
-                    .iter()
-                    .any(|call| matches!(call.action, "disable" | "recover"))
+            assert_eq!(
+                recorded.released,
+                [ReleaseLeaseRequest {
+                    token: TOKEN.into()
+                }]
             );
+            assert_eq!(recorded.lifecycle.len(), lifecycle_calls);
         }
         server.stop().await;
     }
 }
 
 #[tokio::test]
-async fn closed_command_stream_prevents_start_and_resume() {
+async fn an_already_damped_group_can_be_enabled_and_started_under_a_new_lease() {
+    let server = FakeServer::start().await;
+    server.settings.set_group_state(GroupState::Damped);
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    assert_eq!(group.initial_state().known(), Some(GroupState::Damped));
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    let mut control = group.acquire_control("damped-group").await.unwrap();
+    assert_eq!(control.session_state(), ControlState::Ready);
+    control.enable().await.unwrap();
+    assert_eq!(control.session_state(), ControlState::Damped);
+    control.start(frame).await.unwrap();
+    assert_eq!(control.session_state(), ControlState::Running);
+    control.release().await.unwrap();
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn closed_command_stream_rolls_start_back_to_damped() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
-    let mut control = group.control("closed-stream").await.unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let frame = group
+        .frame([CoordinateTarget {
+            kd: 1.0,
+            ..Default::default()
+        }])
+        .unwrap();
+    let mut control = group.acquire_control("closed-stream").await.unwrap();
+    control.enable().await.unwrap();
     server
         .settings
         .close_stream_during_start
         .store(true, Ordering::Relaxed);
-    for resuming in [false, true] {
-        let result = if resuming {
-            control.resume(frame.clone()).await
-        } else {
-            control.start(frame.clone()).await
-        };
-        assert!(
-            matches!(result, Err(Error::CommandStreamClosed)),
-            "{result:?}"
-        );
-        assert_eq!(control.state(), ControlState::Damped);
-    }
+    let result = control.start(frame.clone()).await;
+    assert!(
+        matches!(result, Err(Error::CommandStreamClosed)),
+        "{result:?}"
+    );
+    assert_eq!(control.session_state(), ControlState::Damped);
+    assert_eq!(server.settings.group_state(), GroupState::Damped);
     server
         .settings
         .close_stream_during_start
         .store(false, Ordering::Relaxed);
-    control.resume(frame).await.unwrap();
-    control.shutdown().await.unwrap();
+    control.start(frame).await.unwrap();
+    control.release().await.unwrap();
     server.stop().await;
 }
 
@@ -1472,12 +1602,25 @@ async fn closed_command_stream_prevents_start_and_resume() {
 async fn failed_start_rolls_back_to_damping() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(&server.endpoint).await.unwrap();
-    let group = robot.group(GROUP).unwrap();
-    let mut control = group.control("failed-start-damping").await.unwrap();
-    let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let mut control = group.acquire_control("failed-start-damping").await.unwrap();
+    let frame = group
+        .frame([CoordinateTarget {
+            kd: 1.0,
+            ..Default::default()
+        }])
+        .unwrap();
+    control.enable().await.unwrap();
     server.settings.fail_start.store(true, Ordering::Relaxed);
-    assert!(control.start(frame).await.is_err());
-    assert_eq!(control.state(), bello_hardware_client::ControlState::Damped);
+    assert!(matches!(
+        control.start(frame).await,
+        Err(Error::Unavailable(_))
+    ));
+    assert_eq!(
+        control.session_state(),
+        bello_hardware_client::ControlState::Damped
+    );
+    assert_eq!(server.settings.group_state(), GroupState::Damped);
     control.release().await.unwrap();
     assert!(
         !server
@@ -1536,14 +1679,15 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
     ]);
     let frame = robot
         .state_frame(StateFrameOptions {
-            groups: vec![GROUP.into()],
-            imus: vec!["test_imu".into()],
+            groups: vec![robot.group(Some(GROUP)).unwrap()],
+            imus: Some(vec!["test_imu".into()]),
             ..Default::default()
         })
         .await
         .unwrap();
-    assert_eq!(frame.motors[0].coordinate, "coordinate_a");
-    assert_eq!(frame.motors[0].sample_age_ns, 6);
+    assert_eq!(frame.groups[0].motors[0].coordinate, "coordinate_a");
+    assert_eq!(frame.groups[0].motors[0].sample_age_ns, 6);
+    assert_eq!(frame.groups[0].motors[0].position, 0.25);
     assert_eq!(frame.groups[0].group, GROUP);
     assert_eq!(frame.imus[0].orientation.w, 1.0);
     assert_eq!(frame.captured_monotonic_ns, 100);
@@ -1556,9 +1700,101 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
             recorded
                 .state_frame_requests
                 .iter()
-                .all(|req| req.group_ids == [1] && req.imus == ["test_imu"])
+                .all(|req| req.group_ids == [1] && req.imus == ["test_imu"] && !req.exclude_imus)
         );
         assert!(recorded.telemetry.is_empty());
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn state_frame_defaults_to_all_devices_and_can_omit_imus() {
+    use bello_hardware_client::StateFrameOptions;
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let mut without_imus = complete_state_frame();
+    without_imus.imus.clear();
+    server
+        .state
+        .lock()
+        .unwrap()
+        .state_frame_replies
+        .extend([Ok(complete_state_frame()), Ok(without_imus)]);
+
+    let all = robot
+        .state_frame(StateFrameOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(all.groups[0].group, GROUP);
+    assert_eq!(all.imus[0].imu, "test_imu");
+    let groups_only = robot
+        .state_frame(StateFrameOptions {
+            imus: Some(Vec::new()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(groups_only.groups, all.groups);
+    assert!(groups_only.imus.is_empty());
+    {
+        let recorded = server.state.lock().unwrap();
+        let requests = &recorded.state_frame_requests;
+        assert!(
+            requests
+                .iter()
+                .all(|req| req.group_ids.is_empty() && req.imus.is_empty())
+        );
+        assert!(!requests[0].exclude_imus);
+        assert!(requests[1].exclude_imus);
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn state_frame_validates_group_connection_and_layout_after_refresh() {
+    use bello_hardware_client::StateFrameOptions;
+    let server = FakeServer::start().await;
+    let mut robot = Robot::connect(&server.endpoint).await.unwrap();
+    let original_group = robot.group(None).unwrap();
+    let other_connection = Robot::connect(&server.endpoint).await.unwrap();
+    let options = |group| StateFrameOptions {
+        groups: vec![group],
+        ..Default::default()
+    };
+    assert!(matches!(
+        other_connection
+            .state_frame(options(original_group.clone()))
+            .await,
+        Err(Error::InvalidArgument(_))
+    ));
+
+    server.settings.group_id.store(2, Ordering::Relaxed);
+    robot.refresh_inventory().await.unwrap();
+    let mut remapped = complete_state_frame();
+    remapped.groups[0].group_id = 2;
+    server
+        .state
+        .lock()
+        .unwrap()
+        .state_frame_replies
+        .push_back(Ok(remapped));
+
+    let frame = robot
+        .state_frame(options(original_group.clone()))
+        .await
+        .unwrap();
+    assert_eq!(frame.groups[0].group, GROUP);
+
+    server.settings.group_layout.store(6, Ordering::Relaxed);
+    robot.refresh_inventory().await.unwrap();
+    assert!(matches!(
+        robot.state_frame(options(original_group)).await,
+        Err(Error::InvalidArgument(_))
+    ));
+    {
+        let recorded = server.state.lock().unwrap();
+        assert_eq!(recorded.state_frame_requests.len(), 1);
+        assert_eq!(recorded.state_frame_requests[0].group_ids, [2]);
     }
     server.stop().await;
 }

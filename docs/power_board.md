@@ -63,9 +63,9 @@ frequently cannot make battery, rail, or temperature measurements fresher than
 the board provides. Verify the installed firmware's sustained response rate on
 hardware before relying on a particular update frequency.
 
-Rust `Robot::power_boards()` returns metadata; `Robot::watch_state()` includes latest
-board snapshots. Python `robot.power().read(timeout=1)` returns bounded
-snapshots without acquiring control. Rust sample readings use the generated
+In Rust, `Robot::power_boards()` returns board metadata and
+`Robot::watch_latest_state()` streams the latest board samples. In Python,
+`robot.power().read(timeout=1)` returns bounded snapshots without acquiring control. Rust sample readings use the generated
 `PowerReading` variants, such as `PowerReading::Battery(battery)`. Python
 `sample.reading` holds a Python reading object, such as `PowerBattery`, or an
 integer tick count. `PowerBattery.soc_percent` and `PowerGpi.second_bits`

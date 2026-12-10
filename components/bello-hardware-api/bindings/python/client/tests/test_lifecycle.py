@@ -10,22 +10,9 @@ from bello_hardware import Robot
 from .conftest import RunningServer
 
 
-class _Child:
-    def __init__(self) -> None:
-        self.closed = threading.Event()
-
-    def close(self) -> None:
-        self.closed.set()
-
-
-class _FailingChild:
-    def close(self) -> None:
-        raise RuntimeError("child cleanup failed")
-
-
 def test_robot_close_waits_for_reserved_child_admission(hardware_server: RunningServer) -> None:
     robot = Robot.connect(hardware_server.endpoint)
-    child = _Child()
+    closed = threading.Event()
     robot._begin_child()
 
     closer = threading.Thread(target=robot.close)
@@ -35,16 +22,19 @@ def test_robot_close_waits_for_reserved_child_admission(hardware_server: Running
         time.sleep(0.001)
     assert closer.is_alive()
 
-    robot._finish_child(child)
+    robot._finish_child(closed.set)
     closer.join(timeout=1.0)
     assert not closer.is_alive()
-    assert child.closed.is_set()
+    assert closed.is_set()
 
 
 def test_robot_cleanup_does_not_mask_a_body_error(hardware_server: RunningServer) -> None:
+    def fail_cleanup() -> None:
+        raise RuntimeError("child cleanup failed")
+
     robot = Robot.connect(hardware_server.endpoint)
     robot._begin_child()
-    robot._finish_child(_FailingChild())
+    robot._finish_child(fail_cleanup)
 
     with (
         pytest.warns(RuntimeWarning, match="robot cleanup failed"),

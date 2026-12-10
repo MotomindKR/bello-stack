@@ -98,7 +98,6 @@ impl GroupLease {
 
     pub(crate) async fn start(
         &self,
-        operation: &'static str,
         valid_for_ms: u64,
         commands: Vec<MotorTarget>,
     ) -> Result<(), Error> {
@@ -115,10 +114,10 @@ impl GroupLease {
             .await
             .map_err(|status| self.rpc_error(status))?
             .into_inner();
-        self.confirm_state(operation, GroupState::Running, response.state)
+        self.confirm_state("start", GroupState::Running, response.state)
     }
 
-    pub(crate) async fn stop(&self) -> Result<(), Error> {
+    pub(crate) async fn damp(&self) -> Result<(), Error> {
         ensure_owned(&self.health)?;
         let mut client = self.client.clone();
         let response = client
@@ -129,7 +128,7 @@ impl GroupLease {
             .await
             .map_err(|status| self.rpc_error(status))?
             .into_inner();
-        self.confirm_state("stop", GroupState::Damped, response.state)
+        self.confirm_state("damp", GroupState::Damped, response.state)
     }
 
     pub(crate) async fn disable(&self) -> Result<(), Error> {
