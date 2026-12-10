@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bello-hardware-api"
-version = "0.2.0"
+version = "0.1.0"
 description = "Generated Python gRPC and protobuf bindings for Bello hardware"
 requires-python = ">=3.10"
 license = "MIT"

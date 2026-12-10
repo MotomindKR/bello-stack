@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "bello-hardware"
-version = "0.2.0"
+version = "0.1.0"
 description = "Blocking Python client for the Bello hardware daemon"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -13,7 +13,7 @@ license-files = ["LICENSE"]
 classifiers = ["Private :: Do Not Upload"]
 dependencies = [
   "grpcio>=1.85.1,<2",
-  "bello-hardware-api==0.2.0",
+  "bello-hardware-api==0.1.0",
 ]
 
 [tool.hatch.build.targets.wheel]
