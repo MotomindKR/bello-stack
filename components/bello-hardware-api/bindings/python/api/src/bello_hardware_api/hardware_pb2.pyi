@@ -725,14 +725,14 @@ class ReleaseLeaseResponse(_message.Message):
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class EnableGroupRequest(_message.Message):
-    __slots__ = ("group", "layout_fingerprint", "lease_token")
+    __slots__ = ("group", "lease_token", "layout_fingerprint")
     GROUP_FIELD_NUMBER: _ClassVar[int]
-    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
+    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     group: str
-    layout_fingerprint: bytes
     lease_token: str
-    def __init__(self, group: _Optional[str] = ..., layout_fingerprint: _Optional[bytes] = ..., lease_token: _Optional[str] = ...) -> None: ...
+    layout_fingerprint: bytes
+    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., layout_fingerprint: _Optional[bytes] = ...) -> None: ...
 
 class EnableGroupResponse(_message.Message):
     __slots__ = ("state",)
