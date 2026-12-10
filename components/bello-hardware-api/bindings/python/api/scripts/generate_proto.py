@@ -13,7 +13,7 @@ from pathlib import Path
 PACKAGE = Path(__file__).resolve().parents[1]
 SCHEMAS = PACKAGE.parents[2] / "proto"
 OUTPUT = PACKAGE / "src" / "bello_hardware_api"
-PROTO = Path("bello/hardware/v1/hardware.proto")
+PROTO = Path("bello/hardware/v2/hardware.proto")
 
 
 def generate(generated: Path, output: Path) -> None:
@@ -38,7 +38,7 @@ def generate(generated: Path, output: Path) -> None:
     for source in generated.rglob("*_pb2*"):
         contents = source.read_text()
         contents = contents.replace(
-            "from bello.hardware.v1 import hardware_pb2", "from . import hardware_pb2"
+            "from bello.hardware.v2 import hardware_pb2", "from . import hardware_pb2"
         )
         if source.name.endswith("_pb2.py"):
             module = ".".join(source.relative_to(generated).with_suffix("").parts)

@@ -1,6 +1,6 @@
 # Hardware client guide
 
-Connect with the Rust or Python SDK to read hardware, control a group, or maintain a motor. Upgrade the daemon, SDK and raw protobuf clients together when moving from named commands to ordered commands. [Rust setup and examples](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python setup and examples](../components/bello-hardware-api/bindings/python/client/README.md)
+Connect with the Rust or Python SDK to read hardware, control a group, or maintain a motor. Ordered control and observations use the `bello.hardware.v2` gRPC service. Upgrade the daemon, SDKs, estimator and raw clients together. [Rust setup and examples](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python setup and examples](../components/bello-hardware-api/bindings/python/client/README.md)
 
 ## Managed clients
 
