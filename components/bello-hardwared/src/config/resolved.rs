@@ -691,9 +691,15 @@ motor_groups:
 
         commands.get_mut(&first).unwrap().position = -0.25;
         commands.get_mut(&second).unwrap().position = 0.5;
-        group.mechanical.validate_targets(&commands).unwrap();
+        group
+            .mechanical
+            .validate_targets(|name| commands[name])
+            .unwrap();
         commands.get_mut(&second).unwrap().position = 0.6;
-        let error = group.mechanical.validate_targets(&commands).unwrap_err();
+        let error = group
+            .mechanical
+            .validate_targets(|name| commands[name])
+            .unwrap_err();
         assert!(error.detail.contains("targets disagree"));
         assert_eq!(error.affected_motors, vec![first, second.clone()]);
 
@@ -779,12 +785,18 @@ motor_groups:
         let mut commands = neutral_commands(group);
         let first = MotorName::from("diff_a");
         let second = MotorName::from("diff_b");
-        group.mechanical.validate_targets(&commands).unwrap();
+        group
+            .mechanical
+            .validate_targets(|name| commands[name])
+            .unwrap();
 
         for (a, b, joint) in [(0.5, 0.5, "roll_joint"), (0.625, -0.625, "pitch_joint")] {
             commands.get_mut(&first).unwrap().position = a;
             commands.get_mut(&second).unwrap().position = b;
-            let error = group.mechanical.validate_targets(&commands).unwrap_err();
+            let error = group
+                .mechanical
+                .validate_targets(|name| commands[name])
+                .unwrap_err();
             assert_eq!(error.violation, SafetyViolation::PositionLimit);
             assert!(error.detail.contains(joint));
         }
@@ -793,7 +805,10 @@ motor_groups:
             command.position = 0.0;
             command.velocity = 3.0;
         }
-        let velocity = group.mechanical.validate_targets(&commands).unwrap_err();
+        let velocity = group
+            .mechanical
+            .validate_targets(|name| commands[name])
+            .unwrap_err();
         assert_eq!(velocity.violation, SafetyViolation::VelocityLimit);
         assert!(velocity.detail.contains("roll_joint"));
     }

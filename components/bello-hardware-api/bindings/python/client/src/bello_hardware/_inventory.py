@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -250,27 +250,15 @@ class MotorGroup:
             rpc_timeout=rpc_timeout,
         )
 
-    def _commands(self, targets: Mapping[str, CoordinateTarget]) -> list[proto.MotorCommand]:
-        expected = set(self.coordinates)
-        actual = set(targets)
-        unknown = sorted(actual - expected)
-        missing = sorted(expected - actual)
-        if unknown:
-            raise InvalidTargetError(f"unknown coordinates for group {self.name!r}: {unknown}")
-        if missing:
-            raise InvalidTargetError(f"incomplete frame for group {self.name!r}: missing {missing}")
-
+    def _commands(self, targets: Sequence[CoordinateTarget]) -> list[proto.MotorTarget]:
+        if len(targets) != len(self.motors):
+            raise InvalidTargetError(f"group {self.name!r} needs {len(self.motors)} targets")
         commands = []
-        for motor in self.motors:
-            coordinate = motor.coordinate
-            target = targets[coordinate]
+        for motor, target in zip(self.motors, targets, strict=True):
             if not isinstance(target, CoordinateTarget):
-                raise InvalidTargetError(
-                    f"target for coordinate {coordinate!r} is not a CoordinateTarget"
-                )
+                raise InvalidTargetError(f"expected CoordinateTarget for {motor.coordinate!r}")
             commands.append(
-                proto.MotorCommand(
-                    motor_name=motor.name,
+                proto.MotorTarget(
                     position=target.position_radians,
                     velocity=target.velocity_radians_per_second,
                     torque_feedforward=target.torque_feedforward_newton_metres,

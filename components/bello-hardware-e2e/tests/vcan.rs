@@ -16,8 +16,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, EnableGroupRequest, GetStateFrameRequest, GroupState, MotorCommand,
-    RenewLeaseRequest, StartControlRequest, StopControlRequest, StreamCommandsRequest,
+    AcquireLeaseRequest, EnableGroupRequest, GetStateFrameRequest, GroupState, MotorTarget,
+    OrderedCommandFrame, RenewLeaseRequest, StartControlRequest, StopControlRequest,
     WatchTelemetryRequest,
 };
 use robstride_protocol::{
@@ -158,23 +158,23 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     )
     .await?;
     let commands = || {
-        ["e2e_motor_1", "e2e_motor_2"]
-            .into_iter()
-            .map(|name| MotorCommand {
-                motor_name: name.into(),
-                position: 0.0,
-                velocity: 0.0,
-                torque_feedforward: 0.0,
-                kp: 20.0,
-                kd: 1.0,
-            })
-            .collect::<Vec<_>>()
+        vec![
+            MotorTarget {
+                kp: 20.,
+                kd: 1.,
+                ..Default::default()
+            };
+            2
+        ]
     };
     let validity = 80;
     let lease = acquire(&client, "e2e_group", "300hz-test", 10000).await?;
     enable(&client, &lease).await?;
     start_control(&client, &lease, validity, commands()).await?;
     let (sender, rx) = mpsc::channel(1);
+    sender
+        .send(support::scenario::bind_commands(&client, &lease).await?)
+        .await?;
     let mut replies = client
         .stream_commands(ReceiverStream::new(rx))
         .await?
@@ -185,13 +185,11 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     for sequence in 1..=50 {
         timer.tick().await;
         sender
-            .send(StreamCommandsRequest {
-                group: lease.group.clone(),
-                lease_token: lease.token.clone(),
+            .send(support::scenario::ordered_frame(OrderedCommandFrame {
                 sequence,
                 valid_for_ms: validity,
-                commands: commands(),
-            })
+                targets: commands(),
+            }))
             .await?;
         support::scenario::require_accepted(&mut replies, sequence).await?;
     }
@@ -405,9 +403,11 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         })
         .await?
         .into_inner();
+    let fingerprint = support::scenario::layout_fingerprint(&client, GROUP).await?;
     let startup: Result<()> = async {
         let enabled = client
             .enable_group(EnableGroupRequest {
+                layout_fingerprint: fingerprint.clone(),
                 group: GROUP.into(),
                 lease_token: lease.token.clone(),
             })
@@ -416,13 +416,14 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         if enabled.state() != GroupState::Damped {
             bail!("enable returned {:?}", enabled.state());
         }
-        let initial = latency_command(&lease.token, 1, 0.0);
+        let initial = latency_command(1, 0.0);
         client
             .start_control(StartControlRequest {
+                layout_fingerprint: fingerprint,
                 group: GROUP.into(),
                 lease_token: lease.token.clone(),
                 valid_for_ms: initial.valid_for_ms,
-                commands: initial.commands,
+                targets: initial.targets,
             })
             .await?;
         Ok(())
@@ -450,6 +451,9 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         return Err(error);
     }
     let (command_tx, command_rx) = mpsc::channel(1);
+    command_tx
+        .send(support::scenario::bind_commands(&client, &lease).await?)
+        .await?;
     let mut responses = client
         .stream_commands(ReceiverStream::new(command_rx))
         .await?
@@ -494,7 +498,9 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         );
         let started = Instant::now();
         command_tx
-            .send(latency_command(&lease.token, sequence, position))
+            .send(support::scenario::ordered_frame(latency_command(
+                sequence, position,
+            )))
             .await
             .context("submitting measured command")?;
         let observed = monitor
@@ -605,23 +611,18 @@ fn latency_triangle(index: usize) -> f64 {
     phase.min(800 - phase) as f64 * 0.0015
 }
 
-fn latency_command(token: &str, sequence: u64, position: f64) -> StreamCommandsRequest {
-    StreamCommandsRequest {
-        group: "e2e_group".into(),
-        lease_token: token.into(),
+fn latency_command(sequence: u64, position: f64) -> OrderedCommandFrame {
+    OrderedCommandFrame {
         sequence,
         valid_for_ms: 200,
-        commands: ["e2e_motor_1", "e2e_motor_2"]
-            .into_iter()
-            .map(|motor_name| MotorCommand {
-                motor_name: motor_name.into(),
+        targets: vec![
+            MotorTarget {
                 position,
-                velocity: 0.0,
-                torque_feedforward: 0.0,
-                kp: 0.0,
                 kd: 1.0,
-            })
-            .collect(),
+                ..Default::default()
+            };
+            2
+        ],
     }
 }
 

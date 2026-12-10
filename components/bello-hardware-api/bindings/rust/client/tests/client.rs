@@ -95,7 +95,7 @@ struct Recorded {
     released: Vec<ReleaseLeaseRequest>,
     lifecycle: Vec<LifecycleCall>,
     starts: Vec<StartControlRequest>,
-    commands: Vec<StreamCommandsRequest>,
+    commands: Vec<OrderedCommandFrame>,
     telemetry: Vec<WatchTelemetryRequest>,
     subscription_errors: VecDeque<Status>,
     maintenance_calls: Vec<&'static str>,
@@ -500,6 +500,7 @@ impl HardwareService for FakeHardware {
         request: Request<EnableGroupRequest>,
     ) -> Result<Response<EnableGroupResponse>, Status> {
         let request = request.into_inner();
+        assert_eq!(request.layout_fingerprint, vec![3; 32]);
         self.record_lifecycle("enable", request.group, request.lease_token);
         Ok(Response::new(EnableGroupResponse {
             state: GroupState::Damped as i32,
@@ -511,6 +512,7 @@ impl HardwareService for FakeHardware {
         request: Request<StartControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
         let request = request.into_inner();
+        assert_eq!(request.layout_fingerprint, vec![3; 32]);
         self.record_lifecycle("start", request.group.clone(), request.lease_token.clone());
         self.state
             .lock()
@@ -585,10 +587,21 @@ impl HardwareService for FakeHardware {
             return Ok(Response::new(Box::pin(tokio_stream::empty())));
         }
         let mut requests = request.into_inner();
+        let bind = requests
+            .message()
+            .await?
+            .and_then(|message| message.payload);
+        let Some(stream_commands_request::Payload::Bind(bind)) = bind else {
+            return Err(Status::invalid_argument("expected stream binding"));
+        };
+        assert_eq!(bind.layout_fingerprint, vec![3; 32]);
+        assert_eq!(bind.group, GROUP);
+        assert_eq!(bind.lease_token, TOKEN);
         let state = Arc::clone(&self.state);
         let settings = Arc::clone(&self.settings);
         let output = async_stream::try_stream! {
-            while let Some(command) = requests.message().await? {
+            while let Some(request) = requests.message().await? {
+                let command = match request.payload {Some(stream_commands_request::Payload::Frame(frame))=>frame, _=>Err(Status::invalid_argument("expected ordered frame"))?};
                 state
                     .lock()
                     .expect("fake state mutex poisoned")
@@ -602,7 +615,6 @@ impl HardwareService for FakeHardware {
                 let lease_lost = settings.revoke_commands.load(Ordering::Relaxed);
                 let rejected = settings.reject_commands.load(Ordering::Relaxed);
                 yield StreamCommandsResponse {
-                    group: command.group,
                     sequence: command.sequence + u64::from(settings.wrong_sequence.load(Ordering::Relaxed)),
                     result: if lease_lost {
                         CommandResult::LeaseLost as i32
@@ -802,9 +814,7 @@ async fn hand_samples_and_one_shot_command_use_the_current_group_lease() {
             .await,
         Err(Error::InvalidSessionState { .. })
     ));
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(0.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
     session.start(frame).await.unwrap();
     session
         .set_hand_positions(&hand.name, positions, valid_for)
@@ -876,10 +886,10 @@ async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
     assert_eq!(imu.output_frame, "imu_link");
 
     let initial = group
-        .frame([("coordinate_a", CoordinateTarget::position(0.0, 20.0, 1.0))])
+        .frame([CoordinateTarget::position(0.0, 20.0, 1.0)])
         .expect("build initial frame");
     let next = group
-        .frame([("coordinate_a", CoordinateTarget::position(0.1, 20.0, 1.0))])
+        .frame([CoordinateTarget::position(0.1, 20.0, 1.0)])
         .expect("build next frame");
 
     let mut control = group
@@ -897,10 +907,10 @@ async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
     {
         let recorded = server.state.lock().expect("fake state mutex poisoned");
         assert_eq!(recorded.starts.len(), 1);
-        assert_eq!(recorded.starts[0].commands[0].motor_name, "motor_a");
+        assert_eq!(recorded.starts[0].targets[0].position, 0.0);
         assert_eq!(recorded.starts[0].valid_for_ms, 2);
         assert_eq!(recorded.commands.len(), 1);
-        assert_eq!(recorded.commands[0].commands[0].motor_name, "motor_a");
+        assert_eq!(recorded.commands[0].targets[0].position, 0.1);
         assert_eq!(
             recorded
                 .lifecycle
@@ -1043,7 +1053,7 @@ async fn shutdown_releases_faulted_group_without_recovering_or_disabling_it() {
     let group = robot.group(GROUP).unwrap();
     let mut control = group.control("fault-cleanup").await.unwrap();
     let frame = group
-        .frame([("coordinate_a", CoordinateTarget::position(0.0, 20.0, 1.0))])
+        .frame([CoordinateTarget::position(0.0, 20.0, 1.0)])
         .unwrap();
     control.start(frame).await.unwrap();
     server.settings.faulted.store(true, Ordering::Relaxed);
@@ -1106,7 +1116,7 @@ async fn ergonomic_control_surfaces_automatic_renewal_failure() {
         .await
         .expect("acquire control");
     let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
+        .frame([CoordinateTarget::damping(1.0)])
         .expect("build frame");
 
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -1144,7 +1154,7 @@ async fn ergonomic_control_never_retries_after_a_rejected_running_command() {
     let group = robot.group(GROUP).expect("resolve group");
     let frame = || {
         group
-            .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
+            .frame([CoordinateTarget::damping(1.0)])
             .expect("build frame")
     };
     let mut control = group
@@ -1197,9 +1207,7 @@ async fn running_control(
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
     let mut control = group.control(options).await.unwrap();
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(0.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
     control.start(frame.clone()).await.unwrap();
     (control, frame)
 }
@@ -1323,7 +1331,7 @@ async fn ergonomic_resume_rolls_an_ambiguous_start_back_to_damped() {
     let group = robot.group(GROUP).expect("resolve group");
     let frame = || {
         group
-            .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
+            .frame([CoordinateTarget::damping(1.0)])
             .expect("build frame")
     };
     let mut control = group
@@ -1347,9 +1355,7 @@ async fn rejected_disable_leaves_running_control_uncertain() {
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
     let mut control = group.control("rejected-disable").await.unwrap();
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(0.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
     control.start(frame.clone()).await.unwrap();
     server.settings.faulted.store(true, Ordering::Relaxed);
 
@@ -1373,9 +1379,7 @@ async fn running_control_disables_directly_without_a_damping_stop() {
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
     let mut control = group.control("torque-release").await.unwrap();
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(0.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(0.0)]).unwrap();
     control.start(frame.clone()).await.unwrap();
     control.send(frame).await.unwrap();
     control.disable().await.unwrap();
@@ -1404,9 +1408,7 @@ async fn release_preserves_damping_and_fault_without_disable() {
         let robot = Robot::connect(&server.endpoint).await.unwrap();
         let group = robot.group(GROUP).unwrap();
         let mut control = group.control("damping-release").await.unwrap();
-        let frame = group
-            .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
-            .unwrap();
+        let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
         control.start(frame).await.unwrap();
         server.settings.faulted.store(faulted, Ordering::Relaxed);
         server
@@ -1433,9 +1435,7 @@ async fn closed_command_stream_prevents_start_and_resume() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
     let mut control = group.control("closed-stream").await.unwrap();
     server
         .settings
@@ -1468,9 +1468,7 @@ async fn failed_start_rolls_back_to_damping() {
     let robot = Robot::connect(&server.endpoint).await.unwrap();
     let group = robot.group(GROUP).unwrap();
     let mut control = group.control("failed-start-damping").await.unwrap();
-    let frame = group
-        .frame([("coordinate_a", CoordinateTarget::damping(1.0))])
-        .unwrap();
+    let frame = group.frame([CoordinateTarget::damping(1.0)]).unwrap();
     server.settings.fail_start.store(true, Ordering::Relaxed);
     assert!(control.start(frame).await.is_err());
     assert_eq!(control.state(), bello_hardware_client::ControlState::Damped);

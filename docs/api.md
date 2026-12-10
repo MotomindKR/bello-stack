@@ -37,7 +37,7 @@ Use latest mode for a preview and ordered mode for recording. Frames contain JPE
 ## Normal control workflow
 
 1. Open a control session with `group.control`. The SDK acquires and renews the group lease.
-2. Call `start` with one target per coordinate. Use `send` for subsequent targets. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
+2. Call `start` with one target per coordinate in the discovered order. The SDK binds the command stream to the group, lease and layout once. Subsequent `send` calls carry ordered targets, sequence and validity. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
 3. Call `stop` to enter damping and `resume` with fresh targets to run again.
 4. Call `shutdown().await` in Rust or exit the Python control context to disable the group and release the lease.
 

@@ -166,6 +166,11 @@ impl HardwareService for HardwareGrpc {
         request: Request<EnableGroupRequest>,
     ) -> Result<Response<EnableGroupResponse>, Status> {
         let request = request.into_inner();
+        command_stream::check_layout(
+            &self.daemon,
+            &GroupName::from(request.group.as_str()),
+            &request.layout_fingerprint,
+        )?;
         let transition = self
             .group_operation(
                 &request.group,
@@ -180,7 +185,16 @@ impl HardwareService for HardwareGrpc {
         &self,
         request: Request<StartControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
-        let batch = conversion::start_command_batch(request.into_inner())?;
+        let request = request.into_inner();
+        let group = GroupName::from(request.group);
+        command_stream::check_layout(&self.daemon, &group, &request.layout_fingerprint)?;
+        let batch = conversion::command_batch(
+            group,
+            conversion::lease_token(&request.lease_token)?,
+            0,
+            request.valid_for_ms,
+            request.targets,
+        );
         let transition = self
             .daemon
             .start_control(batch)

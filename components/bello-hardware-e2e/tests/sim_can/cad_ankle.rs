@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bello_hardware_api::{
-    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorCommand,
-    StreamCommandsRequest,
+    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorTarget, OrderedCommandFrame,
 };
 use bello_robot_description::{CoordinateState, KinematicModel};
 use bello_sim_can::SimBus;
@@ -42,6 +41,8 @@ const SUPPORT: [[f64; 3]; 2] = [
 const STAGGERED_FEEDBACK: [f64; 4] = [0.3257735777, 0.3428304922, 0.0, 0.0];
 const LEFT_ROLL_20_DEG: [f64; 4] = [0.4406771354, 0.4361267397, MIXED[2], MIXED[3]];
 const UNREACHABLE: [f64; 4] = [1.2, 1.2, MIXED[2], MIXED[3]];
+// Group slots interleave buses and differ from CAN ID and motor declaration order.
+const SLOTS: [usize; 4] = [2, 0, 3, 1];
 const REFERENCE_VELOCITY: f64 = 1.0;
 
 #[derive(Clone, Copy)]
@@ -86,7 +87,7 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
             index / 2,
         ));
     }
-    let motor_names = MOTORS.map(|(name, _)| name).join(", ");
+    let motor_names = SLOTS.map(|i| MOTORS[i].0).join(", ");
     hardware_yaml.push_str(&format!(
         "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    command_transmission: periodic\n    periodic_feedback_during_control: false\n",
     ));
@@ -118,18 +119,29 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
     let ids = MOTORS.map(|(_, id)| id);
     expect_can_references(&mut observed_commands, &ids, &LEFT_ROLL_20_DEG).await?;
     let (submit, commands) = mpsc::channel(1);
+    submit
+        .send(scenario::bind_commands(&client, &lease).await?)
+        .await?;
     let mut replies = client
         .stream_commands(ReceiverStream::new(commands))
         .await?
         .into_inner();
+    for count in [3, 5] {
+        submit
+            .send(scenario::ordered_frame(OrderedCommandFrame {
+                sequence: 1,
+                valid_for_ms: 500,
+                targets: vec![MotorTarget::default(); count],
+            }))
+            .await?;
+        scenario::require_command_result(&mut replies, 1, CommandResult::IncompleteGroup).await?;
+    }
     let send = |sequence, position| {
-        submit.send(StreamCommandsRequest {
-            group: GROUP.into(),
-            lease_token: lease.token.clone(),
+        submit.send(scenario::ordered_frame(OrderedCommandFrame {
             sequence,
             valid_for_ms: 500,
-            commands: targets(position),
-        })
+            targets: targets(position),
+        }))
     };
     send(2, UNREACHABLE).await?;
     scenario::require_accepted(&mut replies, 2).await?;
@@ -141,6 +153,11 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
         missing: Some(66),
     })?;
     wait_for_fault(&client, GroupCause::StaleFeedback).await?;
+    client
+        .release_lease(bello_hardware_api::ReleaseLeaseRequest { token: lease.token })
+        .await?;
+    send(4, MIXED).await?;
+    scenario::require_command_result(&mut replies, 4, CommandResult::LeaseLost).await?;
     drop(replies);
     drop(submit);
     drop(client);
@@ -269,13 +286,11 @@ async fn connect(process: &mut ManagedProcess, endpoint: &str) -> Result<Hardwar
     Ok(client)
 }
 
-fn targets(position: [f64; 4]) -> Vec<MotorCommand> {
-    MOTORS
+fn targets(position: [f64; 4]) -> Vec<MotorTarget> {
+    SLOTS
         .into_iter()
-        .zip(position)
-        .map(|((name, _), position)| MotorCommand {
-            motor_name: name.into(),
-            position,
+        .map(|slot| MotorTarget {
+            position: position[slot],
             velocity: REFERENCE_VELOCITY,
             kp: 20.0,
             kd: 1.0,
@@ -286,7 +301,49 @@ fn targets(position: [f64; 4]) -> Vec<MotorCommand> {
 
 async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLeaseResponse> {
     let lease = scenario::acquire(client, GROUP, "cad-ankles-e2e", 10_000).await?;
+    let mut raw = client.clone();
+    let stale = raw
+        .enable_group(bello_hardware_api::EnableGroupRequest {
+            group: GROUP.into(),
+            lease_token: lease.token.clone(),
+            layout_fingerprint: vec![],
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
     assert_eq!(scenario::enable(client, &lease).await?, GroupState::Damped);
+    let stale = raw
+        .start_control(bello_hardware_api::StartControlRequest {
+            group: GROUP.into(),
+            lease_token: lease.token.clone(),
+            layout_fingerprint: vec![0; 32],
+            targets: targets(position),
+            valid_for_ms: 500,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+
+    let bind = scenario::bind_commands(client, &lease).await?;
+    let frame = scenario::ordered_frame(OrderedCommandFrame::default());
+    let mut stale = bind.clone();
+    if let Some(bello_hardware_api::stream_commands_request::Payload::Bind(binding)) =
+        &mut stale.payload
+    {
+        binding.layout_fingerprint.clear();
+    }
+    for (requests, expected) in [
+        (vec![], tonic::Code::InvalidArgument),
+        (vec![frame], tonic::Code::InvalidArgument),
+        (vec![bind.clone(), bind], tonic::Code::InvalidArgument),
+        (vec![stale], tonic::Code::FailedPrecondition),
+    ] {
+        let status = match raw.stream_commands(tokio_stream::iter(requests)).await {
+            Ok(stream) => stream.into_inner().message().await.unwrap_err(),
+            Err(status) => status,
+        };
+        assert_eq!(status.code(), expected);
+    }
     let state = scenario::start_control(client, &lease, 500, targets(position)).await?;
     assert_eq!(state, GroupState::Running);
     Ok(lease)

@@ -461,8 +461,11 @@ message ReleaseLeaseResponse {
 }
 
 message EnableGroupRequest {
+  // A daemon that predates layout checks must see an empty lease token.
+  reserved 2;
   string group = 1;
-  string lease_token = 2;
+  bytes layout_fingerprint = 3;
+  string lease_token = 4;
 }
 
 message EnableGroupResponse {
@@ -474,7 +477,10 @@ message StartControlRequest {
   string lease_token = 2;
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
   uint64 valid_for_ms = 3;
-  repeated MotorCommand commands = 4;
+  reserved 4;
+  reserved "commands";
+  repeated MotorTarget targets = 5;
+  bytes layout_fingerprint = 6;
 }
 
 message StartControlResponse {
@@ -508,8 +514,8 @@ message RecoverGroupResponse {
   GroupState state = 1;
 }
 
-message MotorCommand {
-  string motor_name = 1;
+message MotorTarget {
+  reserved 1;
   double position = 2;
   double velocity = 3;
   double torque_feedforward = 4;
@@ -517,17 +523,29 @@ message MotorCommand {
   double kd = 6;
 }
 
-message StreamCommandsRequest {
+message CommandStreamBinding {
   string group = 1;
   string lease_token = 2;
-  uint64 sequence = 3;
-  // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
-  uint64 valid_for_ms = 4;
-  repeated MotorCommand commands = 5;
+  bytes layout_fingerprint = 3;
+}
+
+message OrderedCommandFrame {
+  uint64 sequence = 1;
+  uint64 valid_for_ms = 2;
+  repeated MotorTarget targets = 3;
+}
+
+message StreamCommandsRequest {
+  reserved 1 to 5;
+  oneof payload {
+    CommandStreamBinding bind = 6;
+    OrderedCommandFrame frame = 7;
+  }
 }
 
 message StreamCommandsResponse {
-  string group = 1;
+  reserved 1;
+  reserved "group";
   uint64 sequence = 2;
   CommandResult result = 3;
   string detail = 4;

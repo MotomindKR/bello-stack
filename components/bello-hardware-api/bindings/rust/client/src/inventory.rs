@@ -99,7 +99,6 @@ pub(crate) struct GroupDefinition {
     pub(crate) control_rate_hz: f64,
     pub(crate) initial_state: EnumValue<GroupState>,
     pub(crate) motors: Arc<[Motor]>,
-    pub(crate) coordinate_indices: BTreeMap<String, usize>,
     pub(crate) fingerprint: [u8; 32],
 }
 
@@ -253,11 +252,6 @@ impl Inventory {
                     name: group.name,
                     control_rate_hz: group.control_rate_hz,
                     initial_state: EnumValue::from_raw(group.state),
-                    coordinate_indices: members
-                        .iter()
-                        .enumerate()
-                        .map(|(index, motor)| (motor.coordinate.clone(), index))
-                        .collect(),
                     motors: members.into(),
                     fingerprint,
                 }),

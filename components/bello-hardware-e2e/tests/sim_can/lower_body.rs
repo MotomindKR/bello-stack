@@ -5,8 +5,8 @@ use anyhow::{Context, Result, bail};
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorCommand,
-    StartControlRequest, StopControlRequest, StreamCommandsRequest, WatchTelemetryRequest,
+    AcquireLeaseRequest, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorTarget,
+    OrderedCommandFrame, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -64,8 +64,10 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
         })
         .await?
         .into_inner();
+    let fingerprint = support::scenario::layout_fingerprint(&client, GROUP).await?;
     client
         .enable_group(EnableGroupRequest {
+            layout_fingerprint: fingerprint.clone(),
             group: GROUP.into(),
             lease_token: lease.token.clone(),
         })
@@ -88,22 +90,20 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     let initial_positions =
         wait_for_motor_positions(&mut telemetry, &fixture.motor_names, Duration::from_secs(1))
             .await?;
-    let initial = canonical_lower_body_command(
-        &lease.token,
-        1,
-        &fixture.motor_names,
-        &initial_positions,
-        0.0,
-    );
+    let initial = canonical_lower_body_command(1, &fixture.motor_names, &initial_positions, 0.0);
     client
         .start_control(StartControlRequest {
+            layout_fingerprint: fingerprint,
             group: GROUP.into(),
             lease_token: lease.token.clone(),
             valid_for_ms: initial.valid_for_ms,
-            commands: initial.commands,
+            targets: initial.targets,
         })
         .await?;
     let (command_tx, command_rx) = mpsc::channel(1);
+    command_tx
+        .send(support::scenario::bind_commands(&client, &lease).await?)
+        .await?;
     let mut responses = client
         .stream_commands(ReceiverStream::new(command_rx))
         .await?
@@ -111,23 +111,20 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
 
     for (sequence, ankle_position) in [(2, 0.04), (3, 0.08)] {
         command_tx
-            .send(canonical_lower_body_command(
-                &lease.token,
-                sequence,
-                &fixture.motor_names,
-                &initial_positions,
-                ankle_position,
+            .send(support::scenario::ordered_frame(
+                canonical_lower_body_command(
+                    sequence,
+                    &fixture.motor_names,
+                    &initial_positions,
+                    ankle_position,
+                ),
             ))
             .await?;
         support::scenario::require_accepted(&mut responses, sequence).await?;
     }
     command_tx
-        .send(canonical_lower_body_command(
-            &lease.token,
-            4,
-            &fixture.motor_names,
-            &initial_positions,
-            0.20,
+        .send(support::scenario::ordered_frame(
+            canonical_lower_body_command(4, &fixture.motor_names, &initial_positions, 0.20),
         ))
         .await?;
     support::scenario::require_command_result(&mut responses, 4, CommandResult::Unsafe).await?;
@@ -165,21 +162,17 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     Ok(())
 }
 fn canonical_lower_body_command(
-    token: &str,
     sequence: u64,
     motor_names: &[String],
     initial_positions: &HashMap<String, f64>,
     left_ankle_offset: f64,
-) -> StreamCommandsRequest {
-    StreamCommandsRequest {
-        group: "lower_body".into(),
-        lease_token: token.into(),
+) -> OrderedCommandFrame {
+    OrderedCommandFrame {
         sequence,
         valid_for_ms: 500,
-        commands: motor_names
+        targets: motor_names
             .iter()
-            .map(|motor_name| MotorCommand {
-                motor_name: motor_name.clone(),
+            .map(|motor_name| MotorTarget {
                 position: initial_positions[motor_name]
                     + matches!(motor_name.as_str(), "left_ankle_1" | "left_ankle_2")
                         .then_some(left_ankle_offset)

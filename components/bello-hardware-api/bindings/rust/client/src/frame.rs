@@ -1,4 +1,4 @@
-use bello_hardware_api::MotorCommand;
+use bello_hardware_api::MotorTarget;
 
 use crate::inventory::{GroupDefinition, Motor};
 use crate::{Error, MotorGroup};
@@ -54,7 +54,7 @@ impl CoordinateTarget {
         self
     }
 
-    fn into_command(self, motor: &Motor) -> Result<MotorCommand, Error> {
+    fn into_command(self, motor: &Motor) -> Result<MotorTarget, Error> {
         let coordinate = motor.coordinate();
         for (field, value) in [
             ("position", self.position),
@@ -76,8 +76,7 @@ impl CoordinateTarget {
                 detail: "kp and kd must be non-negative".into(),
             });
         }
-        Ok(MotorCommand {
-            motor_name: motor.name().into(),
+        Ok(MotorTarget {
             position: self.position,
             velocity: self.velocity,
             torque_feedforward: self.torque_feedforward,
@@ -90,49 +89,37 @@ impl CoordinateTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommandFrame {
     group: String,
-    commands: Vec<MotorCommand>,
+    fingerprint: [u8; 32],
+    commands: Vec<MotorTarget>,
 }
 
 impl CommandFrame {
     fn new(
         group: &GroupDefinition,
-        targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
+        targets: impl IntoIterator<Item = CoordinateTarget>,
     ) -> Result<Self, Error> {
-        let mut commands = vec![None; group.motors.len()];
-        for (coordinate, target) in targets {
-            let coordinate = coordinate.as_ref();
-            let Some(&index) = group.coordinate_indices.get(coordinate) else {
-                return Err(Error::UnknownCoordinate {
-                    group: group.name.clone(),
-                    coordinate: coordinate.into(),
-                });
-            };
-            if commands[index].is_some() {
-                return Err(Error::DuplicateCoordinate {
-                    group: group.name.clone(),
-                    coordinate: coordinate.into(),
-                });
-            }
-            commands[index] = Some(target.into_command(&group.motors[index])?);
+        let mut targets = targets.into_iter();
+        let mut commands = Vec::with_capacity(group.motors.len());
+        for motor in group.motors.iter() {
+            let target = targets.next().ok_or_else(|| {
+                Error::InvalidArgument(format!(
+                    "expected {} targets for group {:?}",
+                    group.motors.len(),
+                    group.name
+                ))
+            })?;
+            commands.push(target.into_command(motor)?);
         }
-
-        let missing = group
-            .motors
-            .iter()
-            .zip(&commands)
-            .filter(|(_, command)| command.is_none())
-            .map(|(motor, _)| motor.coordinate().to_owned())
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            return Err(Error::IncompleteFrame {
-                group: group.name.clone(),
-                missing,
-            });
+        if targets.next().is_some() {
+            return Err(Error::InvalidArgument(format!(
+                "too many targets for group {:?}",
+                group.name
+            )));
         }
-
         Ok(Self {
             group: group.name.clone(),
-            commands: commands.into_iter().flatten().collect(),
+            fingerprint: group.fingerprint,
+            commands,
         })
     }
 
@@ -148,22 +135,27 @@ impl CommandFrame {
         self.commands.is_empty()
     }
 
-    pub(crate) fn into_commands(self, expected_group: &str) -> Result<Vec<MotorCommand>, Error> {
-        if self.group != expected_group {
+    pub(crate) fn into_commands(self, group: &MotorGroup) -> Result<Vec<MotorTarget>, Error> {
+        if self.group != group.name() {
             return Err(Error::FrameGroupMismatch {
-                expected: expected_group.into(),
+                expected: group.name().into(),
                 actual: self.group,
             });
+        }
+        if self.fingerprint != group.layout_fingerprint() {
+            return Err(Error::InvalidArgument(
+                "command frame was built for another layout".into(),
+            ));
         }
         Ok(self.commands)
     }
 }
 
 impl MotorGroup {
-    /// Creates a command frame from one target for each coordinate in the group.
+    /// Creates a command frame from one target per slot in the group layout.
     pub fn frame(
         &self,
-        targets: impl IntoIterator<Item = (impl AsRef<str>, CoordinateTarget)>,
+        targets: impl IntoIterator<Item = CoordinateTarget>,
     ) -> Result<CommandFrame, Error> {
         CommandFrame::new(&self.definition, targets)
     }
@@ -171,7 +163,7 @@ impl MotorGroup {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::BTreeMap, sync::Arc};
+    use std::sync::Arc;
 
     use super::*;
     use crate::GroupState;
@@ -225,11 +217,6 @@ mod tests {
             control_rate_hz: 250.0,
             initial_state: crate::EnumValue::Known(GroupState::Idle),
             fingerprint: [0; 32],
-            coordinate_indices: motors
-                .iter()
-                .enumerate()
-                .map(|(index, motor)| (motor.coordinate().to_owned(), index))
-                .collect::<BTreeMap<_, _>>(),
             motors,
         }
     }
@@ -240,26 +227,20 @@ mod tests {
         let frame = CommandFrame::new(
             &group,
             [
-                ("coordinate_b", CoordinateTarget::torque(2.0)),
-                ("coordinate_a", CoordinateTarget::position(1.0, 20.0, 1.0)),
+                CoordinateTarget::position(1.0, 20.0, 1.0),
+                CoordinateTarget::torque(2.0),
             ],
         )
         .unwrap();
-        assert_eq!(frame.commands[0].motor_name, "motor_a");
         assert_eq!(frame.commands[0].position, 1.0);
-        assert_eq!(frame.commands[1].motor_name, "motor_b");
         assert_eq!(frame.commands[1].torque_feedforward, 2.0);
     }
 
     #[test]
-    fn incomplete_and_duplicate_frames_fail_locally() {
+    fn wrong_target_counts_fail_locally() {
         let group = group();
-        let target = CoordinateTarget::damping(1.0);
-        let incomplete = CommandFrame::new(&group, [("coordinate_a", target)]);
-        assert!(matches!(incomplete, Err(Error::IncompleteFrame { .. })));
-
-        let duplicate =
-            CommandFrame::new(&group, [("coordinate_a", target), ("coordinate_a", target)]);
-        assert!(matches!(duplicate, Err(Error::DuplicateCoordinate { .. })));
+        let target = CoordinateTarget::damping(1.);
+        assert!(CommandFrame::new(&group, [target]).is_err());
+        assert!(CommandFrame::new(&group, [target; 3]).is_err());
     }
 }

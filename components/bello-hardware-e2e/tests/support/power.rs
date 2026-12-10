@@ -5,7 +5,7 @@ use super::{
 };
 use anyhow::Result;
 use bello_hardware_api::{
-    AcquireLeaseRequest, AcquireLeaseResponse, GroupCause, GroupState, MotorCommand,
+    AcquireLeaseRequest, AcquireLeaseResponse, GroupCause, GroupState, MotorTarget,
     RenewLeaseRequest,
 };
 use bello_sim_can::SimBus;
@@ -60,15 +60,17 @@ power_boards:
         let group = "e2e_group";
         let lease = acquire(&client, group, "operator", lease_ms).await?;
         enable(&client, &lease).await?;
-        let commands = ["e2e_motor_1", "e2e_motor_2"].map(|name| MotorCommand {
-            motor_name: name.into(),
-            position: 0.05,
-            kp: 10.,
-            kd: 1.,
-            ..Default::default()
-        });
+        let commands = vec![
+            MotorTarget {
+                position: 0.05,
+                kp: 10.,
+                kd: 1.,
+                ..Default::default()
+            };
+            2
+        ];
         assert_eq!(
-            start_control(&client, &lease, 200, commands.into()).await?,
+            start_control(&client, &lease, 200, commands).await?,
             GroupState::Running
         );
 

@@ -51,11 +51,14 @@ from bello_hardware import CoordinateTarget, Robot
 
 with Robot.connect() as robot:
     group = robot.group("leg")
-    targets = {name: CoordinateTarget.damping(kd=1.0) for name in group.coordinates}
+    targets = [CoordinateTarget.damping(kd=1.0) for _ in group.motors]
     with group.control("example") as control:
         control.start(targets)
         control.send(targets)
 ```
+
+Targets follow `group.coordinates` in configured order. `robot.group()` selects the only group on a single-group robot. Record `group.layout_fingerprint` with a trained policy and pass it to `group.control(owner, expected_layout=fingerprint)` to reject a changed action layout before enabling the drives.
+
 
 | Operation | Behavior |
 | --- | --- |

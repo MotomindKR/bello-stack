@@ -303,6 +303,14 @@ impl HardwareDaemon {
         Ok(reply.await?)
     }
 
+    pub(crate) fn verify_command_lease(
+        &self,
+        group: &GroupName,
+        token: crate::domain::LeaseToken,
+    ) -> Result<u64, LeaseError> {
+        self.leases.verify(group, token)
+    }
+
     pub(crate) async fn start_control(&self, batch: CommandBatch) -> Result<Transition> {
         let submitted_at = Instant::now();
         if self.shutting_down.load(Ordering::Acquire) {

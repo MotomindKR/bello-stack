@@ -725,12 +725,14 @@ class ReleaseLeaseResponse(_message.Message):
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class EnableGroupRequest(_message.Message):
-    __slots__ = ("group", "lease_token")
+    __slots__ = ("group", "layout_fingerprint", "lease_token")
     GROUP_FIELD_NUMBER: _ClassVar[int]
+    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     group: str
+    layout_fingerprint: bytes
     lease_token: str
-    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ...) -> None: ...
+    def __init__(self, group: _Optional[str] = ..., layout_fingerprint: _Optional[bytes] = ..., lease_token: _Optional[str] = ...) -> None: ...
 
 class EnableGroupResponse(_message.Message):
     __slots__ = ("state",)
@@ -739,16 +741,18 @@ class EnableGroupResponse(_message.Message):
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class StartControlRequest(_message.Message):
-    __slots__ = ("group", "lease_token", "valid_for_ms", "commands")
+    __slots__ = ("group", "lease_token", "valid_for_ms", "targets", "layout_fingerprint")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
     VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
-    COMMANDS_FIELD_NUMBER: _ClassVar[int]
+    TARGETS_FIELD_NUMBER: _ClassVar[int]
+    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     group: str
     lease_token: str
     valid_for_ms: int
-    commands: _containers.RepeatedCompositeFieldContainer[MotorCommand]
-    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[MotorCommand, _Mapping]]] = ...) -> None: ...
+    targets: _containers.RepeatedCompositeFieldContainer[MotorTarget]
+    layout_fingerprint: bytes
+    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., valid_for_ms: _Optional[int] = ..., targets: _Optional[_Iterable[_Union[MotorTarget, _Mapping]]] = ..., layout_fingerprint: _Optional[bytes] = ...) -> None: ...
 
 class StartControlResponse(_message.Message):
     __slots__ = ("state",)
@@ -798,49 +802,59 @@ class RecoverGroupResponse(_message.Message):
     state: GroupState
     def __init__(self, state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
-class MotorCommand(_message.Message):
-    __slots__ = ("motor_name", "position", "velocity", "torque_feedforward", "kp", "kd")
-    MOTOR_NAME_FIELD_NUMBER: _ClassVar[int]
+class MotorTarget(_message.Message):
+    __slots__ = ("position", "velocity", "torque_feedforward", "kp", "kd")
     POSITION_FIELD_NUMBER: _ClassVar[int]
     VELOCITY_FIELD_NUMBER: _ClassVar[int]
     TORQUE_FEEDFORWARD_FIELD_NUMBER: _ClassVar[int]
     KP_FIELD_NUMBER: _ClassVar[int]
     KD_FIELD_NUMBER: _ClassVar[int]
-    motor_name: str
     position: float
     velocity: float
     torque_feedforward: float
     kp: float
     kd: float
-    def __init__(self, motor_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque_feedforward: _Optional[float] = ..., kp: _Optional[float] = ..., kd: _Optional[float] = ...) -> None: ...
+    def __init__(self, position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque_feedforward: _Optional[float] = ..., kp: _Optional[float] = ..., kd: _Optional[float] = ...) -> None: ...
 
-class StreamCommandsRequest(_message.Message):
-    __slots__ = ("group", "lease_token", "sequence", "valid_for_ms", "commands")
+class CommandStreamBinding(_message.Message):
+    __slots__ = ("group", "lease_token", "layout_fingerprint")
     GROUP_FIELD_NUMBER: _ClassVar[int]
     LEASE_TOKEN_FIELD_NUMBER: _ClassVar[int]
-    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
-    VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
-    COMMANDS_FIELD_NUMBER: _ClassVar[int]
+    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     group: str
     lease_token: str
+    layout_fingerprint: bytes
+    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., layout_fingerprint: _Optional[bytes] = ...) -> None: ...
+
+class OrderedCommandFrame(_message.Message):
+    __slots__ = ("sequence", "valid_for_ms", "targets")
+    SEQUENCE_FIELD_NUMBER: _ClassVar[int]
+    VALID_FOR_MS_FIELD_NUMBER: _ClassVar[int]
+    TARGETS_FIELD_NUMBER: _ClassVar[int]
     sequence: int
     valid_for_ms: int
-    commands: _containers.RepeatedCompositeFieldContainer[MotorCommand]
-    def __init__(self, group: _Optional[str] = ..., lease_token: _Optional[str] = ..., sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., commands: _Optional[_Iterable[_Union[MotorCommand, _Mapping]]] = ...) -> None: ...
+    targets: _containers.RepeatedCompositeFieldContainer[MotorTarget]
+    def __init__(self, sequence: _Optional[int] = ..., valid_for_ms: _Optional[int] = ..., targets: _Optional[_Iterable[_Union[MotorTarget, _Mapping]]] = ...) -> None: ...
+
+class StreamCommandsRequest(_message.Message):
+    __slots__ = ("bind", "frame")
+    BIND_FIELD_NUMBER: _ClassVar[int]
+    FRAME_FIELD_NUMBER: _ClassVar[int]
+    bind: CommandStreamBinding
+    frame: OrderedCommandFrame
+    def __init__(self, bind: _Optional[_Union[CommandStreamBinding, _Mapping]] = ..., frame: _Optional[_Union[OrderedCommandFrame, _Mapping]] = ...) -> None: ...
 
 class StreamCommandsResponse(_message.Message):
-    __slots__ = ("group", "sequence", "result", "detail", "state")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("sequence", "result", "detail", "state")
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     RESULT_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
-    group: str
     sequence: int
     result: CommandResult
     detail: str
     state: GroupState
-    def __init__(self, group: _Optional[str] = ..., sequence: _Optional[int] = ..., result: _Optional[_Union[CommandResult, str]] = ..., detail: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
+    def __init__(self, sequence: _Optional[int] = ..., result: _Optional[_Union[CommandResult, str]] = ..., detail: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class WatchTelemetryRequest(_message.Message):
     __slots__ = ("groups", "include_motors", "include_imu", "include_health", "imus", "include_command_policy_events", "include_power_boards", "power_boards")

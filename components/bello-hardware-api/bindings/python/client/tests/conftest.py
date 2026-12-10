@@ -235,7 +235,12 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         if self.close_stream_gate is not None:
             assert self.close_stream_gate.wait(5)
             return
+        binding = next(requests)
+        assert binding.WhichOneof("payload") == "bind"
+        assert binding.bind.group == "leg"
+        assert binding.bind.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
         for request in requests:
+            assert request.WhichOneof("payload") == "frame"
             if self.command_ack_gate is not None:
                 self.command_ack_gate.wait(2.0)
             if self.command_delay:
@@ -245,8 +250,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 override = self.next_command_result
                 self.next_command_result = None
                 state = self.state
-            names = {command.motor_name for command in request.commands}
-            complete = names == {"hip_motor", "knee_motor"}
+            complete = len(request.frame.targets) == 2
+            self.last_targets = tuple(t.position for t in request.frame.targets)
             result = proto.COMMAND_RESULT_ACCEPTED
             detail = ""
             if override is not None:
@@ -256,8 +261,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 result = proto.COMMAND_RESULT_INCOMPLETE_GROUP
                 detail = "incomplete"
             yield proto.StreamCommandsResponse(
-                group=request.group,
-                sequence=request.sequence,
+                sequence=request.frame.sequence,
                 result=result,
                 detail=detail,
                 state=state,

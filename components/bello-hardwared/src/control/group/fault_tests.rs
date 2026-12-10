@@ -5,7 +5,7 @@ use robstride_protocol::{Feedback, MotorParams, Request, feedback_frame, parse_r
 
 use super::*;
 use crate::config::{BusTransportConfig, Config, ResolvedTopology};
-use crate::domain::{MotorCommand, MotorName, MotorTelemetry, TelemetryEvent};
+use crate::domain::{MotorName, MotorTelemetry, TelemetryEvent};
 use crate::hardware::{can::BusManager, robstride::MotorManager};
 
 #[test]
@@ -150,10 +150,7 @@ motor_groups:
                     lease_token: Default::default(),
                     sequence: 1,
                     valid_for: None,
-                    commands: vec![MotorCommand {
-                        motor: motor.spec.name.clone(),
-                        impedance: ImpedanceCommand::default(),
-                    }],
+                    commands: vec![ImpedanceCommand::default()],
                 },
                 submitted_at: Instant::now(),
             },

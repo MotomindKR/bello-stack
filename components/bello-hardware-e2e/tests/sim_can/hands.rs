@@ -5,8 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bello_hardware_api::{
-    self as api, GetStateFrameRequest, GroupCause, GroupState, MotorCommand,
-    SetHandPositionsRequest,
+    self as api, GetStateFrameRequest, GroupCause, GroupState, MotorTarget, SetHandPositionsRequest,
 };
 use bello_sim_can::{SimSocket, StandardFrame, WireFrame};
 use robstride_emulator::emulator::Emulator;
@@ -198,14 +197,7 @@ async fn delayed_hand_feedback_supports_control_and_distinguishes_loss_from_moto
     };
     assert!(client.set_hand_positions(target(91)).await.is_err());
     scenario::enable(&client, &lease).await?;
-    let commands: Vec<_> = inventory
-        .motors
-        .iter()
-        .map(|motor| MotorCommand {
-            motor_name: motor.name.clone(),
-            ..Default::default()
-        })
-        .collect();
+    let commands = vec![MotorTarget::default(); inventory.motors.len()];
     scenario::start_control(&client, &lease, 100, commands.clone()).await?;
     let stream = CommandStream::with_commands(&client, &lease, commands.clone()).await?;
     let unowned = SetHandPositionsRequest {

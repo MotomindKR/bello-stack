@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bello_hardware_api::WatchTelemetryRequest;
 use bello_hardware_api::{
     self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GetStateFrameResponse,
-    GroupCause, GroupState, MotorCommand, hardware_service_client::HardwareServiceClient,
+    GroupCause, GroupState, MotorTarget, hardware_service_client::HardwareServiceClient,
     watch_telemetry_response::Payload,
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
@@ -336,16 +336,7 @@ fn ergonomic_frame(
     group: &bello_hardware_client::MotorGroup,
     position: f64,
 ) -> Result<CommandFrame> {
-    Ok(group.frame([
-        (
-            "e2e_joint_1",
-            CoordinateTarget::position(position, 20.0, 1.0),
-        ),
-        (
-            "e2e_joint_2",
-            CoordinateTarget::position(position, 20.0, 1.0),
-        ),
-    ])?)
+    Ok(group.frame([CoordinateTarget::position(position, 20.0, 1.0); 2])?)
 }
 
 pub struct CommandStream(JoinHandle<()>);
@@ -358,29 +349,28 @@ impl CommandStream {
     pub async fn with_commands(
         client: &HardwareClient,
         lease: &AcquireLeaseResponse,
-        commands: Vec<MotorCommand>,
+        targets: Vec<MotorTarget>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(1);
+        tx.send(bind_commands(client, lease).await?).await?;
         let mut replies = client
             .clone()
             .stream_commands(ReceiverStream::new(rx))
             .await?
             .into_inner();
-        let mut request = proto::StreamCommandsRequest {
-            group: lease.group.clone(),
-            lease_token: lease.token.clone(),
+        let mut request = proto::OrderedCommandFrame {
             sequence: 1,
             valid_for_ms: 200,
-            commands,
+            targets,
         };
-        tx.send(request.clone()).await?;
+        tx.send(ordered_frame(request.clone())).await?;
         require_accepted(&mut replies, request.sequence).await?;
         Ok(Self(tokio::spawn(async move {
             let mut ticks = tokio::time::interval(Duration::from_millis(20));
             loop {
                 ticks.tick().await;
                 request.sequence += 1;
-                if tx.send(request.clone()).await.is_err()
+                if tx.send(ordered_frame(request.clone())).await.is_err()
                     || require_accepted(&mut replies, request.sequence)
                         .await
                         .is_err()
@@ -423,10 +413,42 @@ pub async fn inventory(client: &HardwareClient) -> Result<proto::ListHardwareRes
         .into_inner())
 }
 
+pub async fn layout_fingerprint(client: &HardwareClient, group: &str) -> Result<Vec<u8>> {
+    Ok(inventory(client)
+        .await?
+        .groups
+        .into_iter()
+        .find(|g| g.name == group)
+        .with_context(|| format!("missing group {group}"))?
+        .layout_fingerprint)
+}
+
+pub async fn bind_commands(
+    client: &HardwareClient,
+    lease: &AcquireLeaseResponse,
+) -> Result<proto::StreamCommandsRequest> {
+    Ok(proto::StreamCommandsRequest {
+        payload: Some(proto::stream_commands_request::Payload::Bind(
+            proto::CommandStreamBinding {
+                group: lease.group.clone(),
+                lease_token: lease.token.clone(),
+                layout_fingerprint: layout_fingerprint(client, &lease.group).await?,
+            },
+        )),
+    })
+}
+
+pub fn ordered_frame(frame: proto::OrderedCommandFrame) -> proto::StreamCommandsRequest {
+    proto::StreamCommandsRequest {
+        payload: Some(proto::stream_commands_request::Payload::Frame(frame)),
+    }
+}
+
 pub async fn enable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
     Ok(client
         .clone()
         .enable_group(proto::EnableGroupRequest {
+            layout_fingerprint: layout_fingerprint(client, &lease.group).await?,
             group: lease.group.clone(),
             lease_token: lease.token.clone(),
         })
@@ -475,33 +497,31 @@ pub async fn start_control(
     client: &HardwareClient,
     lease: &AcquireLeaseResponse,
     valid_for_ms: u64,
-    commands: Vec<MotorCommand>,
+    targets: Vec<MotorTarget>,
 ) -> Result<GroupState> {
     Ok(client
         .clone()
         .start_control(proto::StartControlRequest {
+            layout_fingerprint: layout_fingerprint(client, &lease.group).await?,
             group: lease.group.clone(),
             lease_token: lease.token.clone(),
             valid_for_ms,
-            commands,
+            targets,
         })
         .await?
         .into_inner()
         .state())
 }
 
-fn command() -> Vec<MotorCommand> {
-    MOTORS
-        .into_iter()
-        .map(|motor_name| MotorCommand {
-            motor_name: motor_name.into(),
-            position: 0.0,
-            velocity: 0.0,
-            torque_feedforward: 0.0,
+fn command() -> Vec<MotorTarget> {
+    vec![
+        MotorTarget {
             kp: 20.0,
             kd: 1.0,
-        })
-        .collect()
+            ..Default::default()
+        };
+        MOTORS.len()
+    ]
 }
 
 async fn wait_for_fault(

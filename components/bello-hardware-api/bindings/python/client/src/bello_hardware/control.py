@@ -7,7 +7,7 @@ import threading
 import time
 import warnings
 from collections import deque
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator, Sequence
 from contextlib import suppress
 from itertools import count
 from typing import TYPE_CHECKING, Any, Literal
@@ -91,6 +91,13 @@ class _CommandStream:
         self._watchdog.start()
 
     def _request_iterator(self) -> Iterator[proto.StreamCommandsRequest]:
+        yield proto.StreamCommandsRequest(
+            bind=proto.CommandStreamBinding(
+                group=self._session.group.name,
+                lease_token=self._session._token,
+                layout_fingerprint=self._session.group.layout_fingerprint,
+            )
+        )
         while True:
             with self._changed:
                 self._changed.wait_for(lambda: self._closed is not None or bool(self._requests))
@@ -106,7 +113,7 @@ class _CommandStream:
             self._session._check_renewal()
             self._session._set_state(ControlState.RUNNING)
 
-    def submit(self, commands: list[proto.MotorCommand], *, wait: bool) -> CommandReceipt:
+    def submit(self, commands: list[proto.MotorTarget], *, wait: bool) -> CommandReceipt:
         session = self._session
         with self._changed:
             while self._closed is None and len(self._pending) >= session._max_pending:
@@ -122,11 +129,9 @@ class _CommandStream:
                 raise
             sequence = next(session._sequences)
             request = proto.StreamCommandsRequest(
-                group=session.group.name,
-                lease_token=session._token,
-                sequence=sequence,
-                valid_for_ms=session._command_validity_ms,
-                commands=commands,
+                frame=proto.OrderedCommandFrame(
+                    sequence=sequence, valid_for_ms=session._command_validity_ms, targets=commands
+                ),
             )
             receipt = CommandReceipt()
             self._pending[sequence] = receipt
@@ -162,9 +167,9 @@ class _CommandStream:
                         return
                     now = time.monotonic()
                     receipt = self._pending.get(response.sequence)
-                    if response.group != self._session.group.name or receipt is None:
+                    if receipt is None:
                         raise AcknowledgementError(
-                            f"unexpected acknowledgement {response.group!r}/{response.sequence}"
+                            f"unexpected acknowledgement for sequence {response.sequence}"
                         )
                     if now > receipt._submitted + self._session._acknowledgement_timeout:
                         raise self._timeout(response.sequence)
@@ -323,7 +328,7 @@ class ControlSession:
         with self._state_lock:
             return self._state
 
-    def start(self, targets: Mapping[str, CoordinateTarget]) -> None:
+    def start(self, targets: Sequence[CoordinateTarget]) -> None:
         commands = self._group._commands(targets)
         with self._operation_lock:
             self._require(ControlState.READY, "start")
@@ -332,20 +337,24 @@ class ControlSession:
             response = self._unary(
                 "enable group",
                 self._group._robot._stub.EnableGroup,
-                proto.EnableGroupRequest(group=self._group.name, lease_token=self._token),
+                proto.EnableGroupRequest(
+                    group=self._group.name,
+                    lease_token=self._token,
+                    layout_fingerprint=self._group.layout_fingerprint,
+                ),
             )
             self._expect("enable", proto.GROUP_STATE_DAMPED, response.state)
             self._set_state(ControlState.DAMPED)
             self._start_control("start", commands)
 
-    def resume(self, targets: Mapping[str, CoordinateTarget]) -> None:
+    def resume(self, targets: Sequence[CoordinateTarget]) -> None:
         commands = self._group._commands(targets)
         with self._operation_lock:
             self._require(ControlState.DAMPED, "resume")
             self._check_renewal()
             self._start_control("resume", commands)
 
-    def _start_control(self, operation: str, commands: list[proto.MotorCommand]) -> None:
+    def _start_control(self, operation: str, commands: list[proto.MotorTarget]) -> None:
         try:
             self._stream = _CommandStream(self)
             self._set_state(ControlState.UNCERTAIN)
@@ -356,7 +365,8 @@ class ControlSession:
                     group=self._group.name,
                     lease_token=self._token,
                     valid_for_ms=self._command_validity_ms,
-                    commands=commands,
+                    targets=commands,
+                    layout_fingerprint=self._group.layout_fingerprint,
                 ),
             )
             self._expect(operation, proto.GROUP_STATE_RUNNING, response.state)
@@ -368,7 +378,7 @@ class ControlSession:
                 raise CleanupError((primary, cleanup)) from primary
             raise
 
-    def send(self, targets: Mapping[str, CoordinateTarget]) -> None:
+    def send(self, targets: Sequence[CoordinateTarget]) -> None:
         """Wait for queue space and the daemon's acknowledgement."""
         self._submit(targets, wait=True).result()
 
@@ -388,7 +398,7 @@ class ControlSession:
                 ),
             )
 
-    def try_submit(self, targets: Mapping[str, CoordinateTarget]) -> CommandReceipt:
+    def try_submit(self, targets: Sequence[CoordinateTarget]) -> CommandReceipt:
         """Submit immediately or raise CommandQueueFullError when all slots are occupied."""
         return self._submit(targets, wait=False)
 
@@ -498,7 +508,7 @@ class ControlSession:
                 warnings.warn(str(cleanup), RuntimeWarning, stacklevel=2)
         return False
 
-    def _submit(self, targets: Mapping[str, CoordinateTarget], *, wait: bool) -> CommandReceipt:
+    def _submit(self, targets: Sequence[CoordinateTarget], *, wait: bool) -> CommandReceipt:
         commands = self._group._commands(targets)
         with self._state_lock:
             if self._state != ControlState.RUNNING or self._stream is None:
