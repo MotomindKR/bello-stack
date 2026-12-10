@@ -19,12 +19,14 @@ use crate::mechanics::{MechanicalEnvelope, apply_coordinate_limits};
 
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedMotor {
+    pub(crate) motor_id: u32,
     pub(crate) spec: MotorSpec,
     pub(crate) group: GroupName,
 }
 
 #[derive(Clone)]
 pub(crate) struct ResolvedTopology {
+    pub(crate) inventory_fingerprint: [u8; 32],
     pub(crate) hands: Vec<super::HandSpec>,
     pub(crate) cameras: Option<bello_hardware_api::camera::config::Source>,
     telemetry_capacity: usize,
@@ -242,7 +244,9 @@ impl ResolvedTopology {
         }
         let mut groups = HashMap::new();
         let mut membership = HashMap::<MotorName, GroupName>::new();
-        for raw in &config.motor_groups {
+        let mut motor_ids = HashMap::new();
+        let mut inventory = ring::digest::Context::new(&ring::digest::SHA256);
+        for (index, raw) in config.motor_groups.iter().enumerate() {
             let mut spec = GroupSpec::try_from(raw)?;
             for motor in &spec.motors {
                 if !motor_specs.contains_key(motor) {
@@ -250,6 +254,25 @@ impl ResolvedTopology {
                 }
                 if let Some(owner) = membership.insert(motor.clone(), spec.name.clone()) {
                     bail!("motor {motor} belongs to both {owner} and {}", spec.name);
+                }
+            }
+            spec.group_id = u32::try_from(index + 1)?;
+            let mut layout = ring::digest::Context::new(&ring::digest::SHA256);
+            for field in std::iter::once(spec.name.as_str()).chain(
+                spec.motors
+                    .iter()
+                    .flat_map(|name| [name.as_str(), motor_specs[name].coordinate.as_str()]),
+            ) {
+                layout.update(&(field.len() as u64).to_be_bytes());
+                layout.update(field.as_bytes());
+            }
+            spec.layout_fingerprint
+                .copy_from_slice(layout.finish().as_ref());
+            if !config.disabled_groups.contains(spec.name.as_str()) {
+                inventory.update(&spec.group_id.to_be_bytes());
+                inventory.update(&spec.layout_fingerprint);
+                for name in &spec.motors {
+                    motor_ids.insert(name.clone(), u32::try_from(motor_ids.len() + 1)?);
                 }
             }
             spec.mechanical = MechanicalEnvelope::build(
@@ -281,7 +304,15 @@ impl ResolvedTopology {
                 bail!("motor {name} id conflicts with bus host_id");
             }
             used_buses.insert(bus.clone());
-            motors.insert(name, ResolvedMotor { spec, group });
+            let motor_id = motor_ids[&name];
+            motors.insert(
+                name,
+                ResolvedMotor {
+                    motor_id,
+                    spec,
+                    group,
+                },
+            );
         }
         let mut hands = config.hands;
         for hand in &hands {
@@ -318,7 +349,10 @@ impl ResolvedTopology {
         }
 
         validate_bus_utilization(&buses, &motors, &groups, &hands)?;
+        let mut inventory_fingerprint = [0; 32];
+        inventory_fingerprint.copy_from_slice(inventory.finish().as_ref());
         Ok(Self {
+            inventory_fingerprint,
             hands,
             cameras,
             telemetry_capacity: config.runtime.telemetry_capacity,
@@ -374,6 +408,12 @@ impl ResolvedTopology {
 
     pub(crate) fn motors(&self) -> impl Iterator<Item = (&MotorName, &ResolvedMotor)> {
         self.motors.iter()
+    }
+
+    pub(crate) fn group(&self, name: &GroupName) -> Result<&GroupSpec> {
+        self.groups
+            .get(name)
+            .ok_or_else(|| anyhow!("unknown group {name}"))
     }
 
     pub(crate) fn groups(&self) -> impl Iterator<Item = (&GroupName, &GroupSpec)> {
@@ -553,6 +593,29 @@ motor_groups:
         config.robot_description = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../bello-robot-description/tests/fixtures/bello_mini_ankles.urdf");
         config
+    }
+
+    #[test]
+    fn fingerprints_follow_group_slots_independently_of_motor_declaration_order() {
+        let mut config = cad_ankle_config();
+        let resolve = |cfg| ResolvedTopology::resolve(cfg).unwrap();
+        let first = resolve(config.clone());
+        let name = GroupName::from("lower_body");
+        config.motors.reverse();
+        let same = resolve(config.clone());
+        assert_eq!(same.inventory_fingerprint, first.inventory_fingerprint);
+        assert_eq!(
+            same.groups[&name].layout_fingerprint,
+            first.groups[&name].layout_fingerprint
+        );
+        config.motor_groups[0].motors.swap(0, 1);
+        let swapped = resolve(config);
+        assert_ne!(swapped.inventory_fingerprint, first.inventory_fingerprint);
+        assert_ne!(
+            swapped.groups[&name].layout_fingerprint,
+            first.groups[&name].layout_fingerprint
+        );
+        assert_eq!(swapped.motors[&MotorName::from("second")].motor_id, 1);
     }
 
     #[test]

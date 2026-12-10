@@ -26,6 +26,7 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
     let mut motors: Vec<_> = topology
         .motors()
         .map(|(_, motor)| MotorInfo {
+            motor_id: motor.motor_id,
             name: motor.spec.name.to_string(),
             coordinate: motor.spec.coordinate.clone(),
             group: motor.group.to_string(),
@@ -59,6 +60,8 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
     let mut groups: Vec<_> = topology
         .groups()
         .map(|(_, group)| GroupInfo {
+            layout_fingerprint: group.layout_fingerprint.to_vec(),
+            group_id: group.group_id,
             name: group.name.to_string(),
             control_rate_hz: group.control_rate_hz,
             state: daemon
@@ -146,6 +149,7 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
         })
         .collect();
     ListHardwareResponse {
+        inventory_fingerprint: topology.inventory_fingerprint.to_vec(),
         hands,
         buses,
         motors,

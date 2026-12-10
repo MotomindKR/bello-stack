@@ -21,6 +21,7 @@ def valid_inventory_response() -> proto.ListHardwareResponse:
         motors=[
             proto.MotorInfo(
                 name="hip_motor",
+                motor_id=11,
                 coordinate="hip",
                 group="leg",
                 address=proto.MotorAddress(bus="main", id=1),
@@ -41,6 +42,7 @@ def valid_inventory_response() -> proto.ListHardwareResponse:
             ),
             proto.MotorInfo(
                 name="knee_motor",
+                motor_id=12,
                 coordinate="knee",
                 group="leg",
                 address=proto.MotorAddress(bus="main", id=2),
@@ -63,6 +65,8 @@ def valid_inventory_response() -> proto.ListHardwareResponse:
         groups=[
             proto.GroupInfo(
                 name="leg",
+                group_id=7,
+                layout_fingerprint=bytes(range(32)),
                 control_rate_hz=500.0,
                 state=proto.GROUP_STATE_IDLE,
                 motors=[

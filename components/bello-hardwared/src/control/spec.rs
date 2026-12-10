@@ -10,6 +10,8 @@ use crate::mechanics::MechanicalEnvelope;
 #[derive(Clone, Debug)]
 pub(crate) struct GroupSpec {
     pub(crate) name: GroupName,
+    pub(crate) group_id: u32,
+    pub(crate) layout_fingerprint: [u8; 32],
     pub(crate) motors: Vec<MotorName>,
     pub(crate) control_rate_hz: f64,
     pub(crate) command_refresh_rate_hz: f64,
@@ -52,6 +54,8 @@ impl TryFrom<&GroupConfig> for GroupSpec {
             );
         }
         Ok(Self {
+            group_id: 0,
+            layout_fingerprint: [0; 32],
             name: GroupName::from(config.name.as_str()),
             motors: config
                 .motors

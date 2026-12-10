@@ -15,6 +15,7 @@ use crate::{CommandFrame, EnumValue, Error, GroupLease, GroupState, MotorGroup};
 #[derive(Clone, Debug)]
 pub struct ControlOptions {
     owner: String,
+    expected_layout: Option<[u8; 32]>,
     lease_duration: Option<Duration>,
     command_validity: Option<Duration>,
     max_pending: usize,
@@ -26,12 +27,19 @@ impl ControlOptions {
     pub fn new(owner: impl Into<String>) -> Self {
         Self {
             owner: owner.into(),
+            expected_layout: None,
             lease_duration: None,
             command_validity: None,
             max_pending: 1,
             acknowledgement_timeout: Duration::from_secs(1),
             task_shutdown_timeout: Duration::from_secs(1),
         }
+    }
+
+    /// Require the fingerprint saved with a policy before acquiring its control lease.
+    pub fn expected_layout(mut self, fingerprint: [u8; 32]) -> Self {
+        self.expected_layout = Some(fingerprint);
+        self
     }
 
     pub fn lease_duration(mut self, duration: Duration) -> Self {
@@ -134,6 +142,15 @@ impl MotorGroup {
     ) -> Result<ControlSession, Error> {
         let options = options.into();
         options.validate()?;
+        if options
+            .expected_layout
+            .is_some_and(|expected| expected != self.layout_fingerprint())
+        {
+            return Err(Error::InvalidArgument(format!(
+                "unexpected layout fingerprint for group {:?}",
+                self.name()
+            )));
+        }
         let valid_for_ms = requested_milliseconds(options.command_validity, "command validity")?;
         let requested_duration_ms =
             requested_milliseconds(options.lease_duration, "lease duration")?;

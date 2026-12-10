@@ -82,11 +82,7 @@ fn collect(
     let mut motors = Vec::new();
     let mut group_states = Vec::with_capacity(groups.len());
     for group_name in groups {
-        let group = daemon
-            .topology
-            .groups()
-            .find(|(name, _)| *name == group_name)?
-            .1;
+        let group = daemon.topology.group(group_name).ok()?;
         for motor in &group.motors {
             motors.push(CollectedMotor {
                 group: group_name.clone(),

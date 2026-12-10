@@ -224,6 +224,7 @@ mod tests {
             name: "pair".into(),
             control_rate_hz: 250.0,
             initial_state: crate::EnumValue::Known(GroupState::Idle),
+            fingerprint: [0; 32],
             coordinate_indices: motors
                 .iter()
                 .enumerate()

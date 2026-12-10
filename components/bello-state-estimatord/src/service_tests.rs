@@ -27,6 +27,7 @@ impl HardwareService for Hardware {
     ) -> Result<Response<api::ListHardwareResponse>, Status> {
         self.inventories.fetch_add(1, Ordering::SeqCst);
         Ok(Response::new(api::ListHardwareResponse {
+            inventory_fingerprint: vec![1; 32],
             serial_devices: vec![api::SerialDeviceInfo {
                 name: "serial".into(),
                 port: "none".into(),
@@ -297,12 +298,15 @@ async fn watch_pose_reports_age_of_oldest_encoder_used() {
             }],
             groups: vec![api::GroupInfo {
                 name: "legs".into(),
+                group_id: 1,
+                layout_fingerprint: vec![2; 32],
                 control_rate_hz: 100.0,
                 motors: vec![address.clone()],
                 ..Default::default()
             }],
             motors: vec![api::MotorInfo {
                 name: "motor".into(),
+                motor_id: 1,
                 coordinate: "left_joint".into(),
                 group: "legs".into(),
                 address: Some(address),

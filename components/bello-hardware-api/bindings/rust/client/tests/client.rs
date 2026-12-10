@@ -147,6 +147,7 @@ impl HardwareService for FakeHardware {
     ) -> Result<Response<ListHardwareResponse>, Status> {
         self.stall_read(&request).await?;
         Ok(Response::new(ListHardwareResponse {
+            inventory_fingerprint: vec![4; 32],
             hands: vec![HandInfo {
                 name: "test_hand".into(),
                 group: GROUP.into(),
@@ -166,6 +167,8 @@ impl HardwareService for FakeHardware {
                 }),
             }],
             groups: vec![GroupInfo {
+                group_id: 1,
+                layout_fingerprint: vec![3; 32],
                 name: GROUP.into(),
                 control_rate_hz: 250.0,
                 state: if self.settings.faulted.load(Ordering::Relaxed) {
@@ -179,6 +182,7 @@ impl HardwareService for FakeHardware {
                 }],
             }],
             motors: vec![MotorInfo {
+                motor_id: 1,
                 name: "motor_a".into(),
                 coordinate: "coordinate_a".into(),
                 group: GROUP.into(),
@@ -837,7 +841,15 @@ async fn ergonomic_robot_api_hides_lease_stream_and_acknowledgement_workflow() {
     let robot = Robot::connect(server.endpoint.clone())
         .await
         .expect("load robot inventory");
-    let group = robot.group(GROUP).expect("resolve group");
+    let group = robot.single_group().expect("resolve the only group");
+    assert_eq!(group.layout_fingerprint(), [3; 32]);
+    assert!(matches!(
+        group
+            .control(ControlOptions::new("policy").expected_layout([8; 32]))
+            .await,
+        Err(Error::InvalidArgument(_))
+    ));
+    assert!(server.state.lock().unwrap().acquired.is_empty());
     assert_eq!(
         group.coordinate_names().collect::<Vec<_>>(),
         ["coordinate_a"]
