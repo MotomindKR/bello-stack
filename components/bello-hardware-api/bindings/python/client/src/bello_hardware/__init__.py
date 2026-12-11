@@ -37,7 +37,6 @@ from .errors import (
 )
 from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
-    PowerBoardReader,
     PowerBoardSnapshot,
     PowerReading,
     PowerSample,
@@ -118,7 +117,6 @@ __all__ = [
     "MotorMaintenance",
     "MotorTelemetry",
     "PowerBoard",
-    "PowerBoardReader",
     "PowerBoardSnapshot",
     "PowerBoardTelemetry",
     "PowerReading",

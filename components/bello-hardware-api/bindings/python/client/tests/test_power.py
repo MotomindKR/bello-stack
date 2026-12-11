@@ -16,7 +16,7 @@ from .conftest import FakeHardware
 
 
 @pytest.mark.parametrize("boards", [(), ("power", "power")])
-def test_power_reader_uses_telemetry_without_control_or_state_frame(
+def test_read_power_uses_telemetry_without_control_or_state_frame(
     boards: tuple[str, ...],
 ) -> None:
     class BoardHardware(FakeHardware):
@@ -58,7 +58,7 @@ def test_power_reader_uses_telemetry_without_control_or_state_frame(
     server.start()
     try:
         with Robot.connect(f"http://127.0.0.1:{port}") as robot:
-            (snapshot,) = robot.power(boards=boards).read(timeout=1)
+            (snapshot,) = robot.read_power(boards=boards, timeout=1)
             assert snapshot.connection_generation == 2
             assert snapshot.samples[0].kind == "battery"
             assert snapshot.samples[0].reading == proto.PowerBattery(
@@ -67,7 +67,7 @@ def test_power_reader_uses_telemetry_without_control_or_state_frame(
             assert snapshot.is_stale(snapshot.samples[0])
             assert service.command_count == 0 and service.state_frame_calls == 0
             with pytest.raises(ValueError, match="unknown"):
-                robot.power(boards=("missing",))
+                robot.read_power(boards=("missing",))
     finally:
         server.stop(0).wait()
 

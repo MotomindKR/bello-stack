@@ -108,72 +108,63 @@ def _validate_board(board: proto.PowerBoardTelemetry) -> list[str]:
     return kinds
 
 
-class PowerBoardReader:
-    """Fetch one snapshot per selected board. Each read opens a new stream.
-
-    A board may have no samples yet.
-    """
-
-    def __init__(self, robot: Robot, boards: tuple[str, ...]) -> None:
-        self._robot = robot
-        inventory = robot.inventory
-        self._fingerprint = inventory.fingerprint
-        known = {b.name: b for b in inventory.power_boards}
-        try:
-            self._boards = {name: known[name] for name in boards} if boards else known
-        except KeyError as error:
-            raise ValueError(f"unknown power board {error}") from error
-
-    def read(self, timeout: float | None = None) -> tuple[PowerBoardSnapshot, ...]:
-        self._robot._ensure_open()
-        timeout = self._robot._rpc_timeout if timeout is None else timeout
-        if not math.isfinite(timeout) or timeout <= 0:
-            raise ValueError("power telemetry timeout must be finite and positive")
-        if not self._boards:
-            return ()
-        started = time.monotonic()
-        stream = None
-        results: dict[str, PowerBoardSnapshot] = {}
-        try:
-            stream = self._robot._stub.WatchTelemetry(
-                proto.WatchTelemetryRequest(
-                    inventory_fingerprint=self._fingerprint,
-                    include_power_boards=True,
-                    power_boards=tuple(self._boards),
-                ),
-                timeout=timeout,
+def _read_power(
+    robot: Robot, boards: tuple[str, ...], timeout: float | None
+) -> tuple[PowerBoardSnapshot, ...]:
+    timeout = robot._rpc_timeout if timeout is None else timeout
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("power telemetry timeout must be finite and positive")
+    inventory = robot.inventory
+    known = {b.name: b for b in inventory.power_boards}
+    try:
+        selected = {name: known[name] for name in boards} if boards else known
+    except KeyError as error:
+        raise ValueError(f"unknown power board {error}") from error
+    if not selected:
+        return ()
+    started = time.monotonic()
+    stream = None
+    results: dict[str, PowerBoardSnapshot] = {}
+    try:
+        stream = robot._stub.WatchTelemetry(
+            proto.WatchTelemetryRequest(
+                inventory_fingerprint=inventory.fingerprint,
+                include_power_boards=True,
+                power_boards=tuple(selected),
+            ),
+            timeout=timeout,
+        )
+        for event in stream:
+            if event.WhichOneof("payload") != "power_board":
+                continue
+            b = event.power_board
+            if b.board_name not in selected:
+                raise ProtocolError("unexpected power board")
+            kinds = _validate_board(b)
+            received = time.monotonic()
+            # Conservatively include this request's complete elapsed time.
+            elapsed_ms = (received - started) * 1000
+            samples = tuple(
+                PowerSample(
+                    kind, s.sequence, s.sample_age_ms + elapsed_ms, s.stale, getattr(s, kind)
+                )
+                for s, kind in zip(b.samples, kinds, strict=True)
             )
-            for event in stream:
-                if event.WhichOneof("payload") != "power_board":
-                    continue
-                b = event.power_board
-                if b.board_name not in self._boards:
-                    raise ProtocolError("unexpected power board")
-                kinds = _validate_board(b)
-                received = time.monotonic()
-                # Conservatively include this request's complete elapsed time.
-                elapsed_ms = (received - started) * 1000
-                samples = tuple(
-                    PowerSample(
-                        kind, s.sequence, s.sample_age_ms + elapsed_ms, s.stale, getattr(s, kind)
-                    )
-                    for s, kind in zip(b.samples, kinds, strict=True)
-                )
-                results[b.board_name] = PowerBoardSnapshot(
-                    b.board_name,
-                    b.connection_generation,
-                    _status(b),
-                    samples,
-                    b.invalid_frames,
-                    b.unknown_frames,
-                    received,
-                    self._boards[b.board_name].stale_timeout_ms,
-                )
-                if results.keys() == self._boards.keys():
-                    return tuple(results[n] for n in sorted(results))
-        except grpc.RpcError as error:
-            raise rpc_error("power board telemetry", error) from error
-        finally:
-            if stream is not None:
-                stream.cancel()
-        raise ProtocolError("power telemetry stream ended before all boards responded")
+            results[b.board_name] = PowerBoardSnapshot(
+                b.board_name,
+                b.connection_generation,
+                _status(b),
+                samples,
+                b.invalid_frames,
+                b.unknown_frames,
+                received,
+                selected[b.board_name].stale_timeout_ms,
+            )
+            if results.keys() == selected.keys():
+                return tuple(results[n] for n in sorted(results))
+    except grpc.RpcError as error:
+        raise rpc_error("power board telemetry", error) from error
+    finally:
+        if stream is not None:
+            stream.cancel()
+    raise ProtocolError("power telemetry stream ended before all boards responded")

@@ -15,7 +15,7 @@ from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import _read_state_frame
 from .maintenance import MotorMaintenance
-from .power import PowerBoardReader
+from .power import PowerBoardSnapshot, _read_power
 from .state import RobotStates
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
@@ -153,10 +153,16 @@ class Robot:
             state.captured_monotonic_ns,
         )
 
-    def power(self, *, boards: tuple[str, ...] = ()) -> PowerBoardReader:
-        """Read board telemetry without changing control state or owning a UART."""
+    def read_power(
+        self, *, boards: tuple[str, ...] = (), timeout: float | None = None
+    ) -> tuple[PowerBoardSnapshot, ...]:
+        """Read board telemetry without changing control state or owning a UART.
+
+        Each call opens a new stream and returns one snapshot per selected board. A board may
+        have no samples yet.
+        """
         self._ensure_open()
-        return PowerBoardReader(self, boards)
+        return _read_power(self, boards, timeout)
 
     def close(self) -> None:
         with self._lifecycle:
