@@ -13,6 +13,8 @@ use crate::lease::{active_health, ensure_owned};
 use crate::unary::UnaryClient;
 use crate::{CommandFrame, EnumValue, Error, GroupLease, GroupState, MotorGroup};
 
+const TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[derive(Clone, Debug)]
 pub struct ControlOptions {
     owner: String,
@@ -21,7 +23,6 @@ pub struct ControlOptions {
     command_validity: Option<Duration>,
     max_pending: usize,
     acknowledgement_timeout: Duration,
-    task_shutdown_timeout: Duration,
     rpc_timeout: Duration,
 }
 
@@ -34,7 +35,6 @@ impl ControlOptions {
             command_validity: None,
             max_pending: 1,
             acknowledgement_timeout: Duration::from_secs(1),
-            task_shutdown_timeout: Duration::from_secs(1),
             rpc_timeout: Duration::from_secs(5),
         }
     }
@@ -66,11 +66,6 @@ impl ControlOptions {
         self
     }
 
-    pub fn task_shutdown_timeout(mut self, timeout: Duration) -> Self {
-        self.task_shutdown_timeout = timeout;
-        self
-    }
-
     /// Sets the deadline for each lease, lifecycle, and hand-position RPC (five seconds by
     /// default). The command stream has no deadline.
     pub fn rpc_timeout(mut self, timeout: Duration) -> Self {
@@ -87,11 +82,6 @@ impl ControlOptions {
         if self.acknowledgement_timeout.is_zero() {
             return Err(Error::InvalidArgument(
                 "acknowledgement timeout must be positive".into(),
-            ));
-        }
-        if self.task_shutdown_timeout.is_zero() {
-            return Err(Error::InvalidArgument(
-                "task shutdown timeout must be positive".into(),
             ));
         }
         check_rpc_deadline("RPC", self.rpc_timeout)
@@ -337,12 +327,8 @@ impl ControlSession {
     pub async fn release(mut self) -> Result<(), Error> {
         self.command_stream.take();
         let _ = self.renewal_cancel.send(true);
-        let actual = release_after_renewal(
-            Arc::clone(&self.lease),
-            self.renewal_task.take(),
-            self.options.task_shutdown_timeout,
-        )
-        .await?;
+        let actual =
+            release_after_renewal(Arc::clone(&self.lease), self.renewal_task.take()).await?;
         if matches!(
             actual,
             EnumValue::Known(GroupState::Idle | GroupState::Damped | GroupState::Fault)
@@ -407,11 +393,7 @@ impl Drop for ControlSession {
         let renewal = self.renewal_task.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) if ensure_owned(&self.lease.health).is_ok() => {
-                runtime.spawn(release_after_renewal(
-                    Arc::clone(&self.lease),
-                    renewal,
-                    self.options.task_shutdown_timeout,
-                ));
+                runtime.spawn(release_after_renewal(Arc::clone(&self.lease), renewal));
             }
             _ => {
                 if let Some(task) = renewal {
@@ -425,10 +407,9 @@ impl Drop for ControlSession {
 async fn release_after_renewal(
     lease: Arc<GroupLease>,
     renewal: Option<JoinHandle<()>>,
-    shutdown_timeout: Duration,
 ) -> Result<EnumValue<GroupState>, Error> {
     if let Some(mut task) = renewal
-        && tokio::time::timeout(shutdown_timeout, &mut task)
+        && tokio::time::timeout(TASK_SHUTDOWN_TIMEOUT, &mut task)
             .await
             .is_err()
     {
