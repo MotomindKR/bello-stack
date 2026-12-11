@@ -217,7 +217,8 @@ impl Robot {
         request.set_timeout(options.timeout);
         let read = async {
             let mut stream = self
-                .hardware
+                .reads
+                .client
                 .clone()
                 .watch_telemetry(request)
                 .await?

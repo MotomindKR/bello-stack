@@ -35,7 +35,7 @@ pub use power::{PowerBoard, PowerBoardSnapshot, PowerReadOptions, PowerReading, 
 pub use robot::{MotorGroup, Robot};
 pub use state::{
     CommandPolicySnapshot, GroupSnapshot, HealthSnapshot, ImuSnapshot, MotorSnapshot, Quaternion,
-    RobotState, RobotStateChange, RobotStates, StateStreamOptions, Vector3,
+    RobotState, RobotStates, StateStreamOptions, Vector3,
 };
 pub use tonic::Code as RpcCode;
 

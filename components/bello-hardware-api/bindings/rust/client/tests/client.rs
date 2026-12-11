@@ -1164,7 +1164,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     );
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Group(changed))
+        Some(bello_hardware_client::TelemetryEvent::Group(changed))
             if changed.group == GROUP
     ));
     let state = states
@@ -1179,7 +1179,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(coordinate.temperature, 32.0);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Motor(changed))
+        Some(bello_hardware_client::TelemetryEvent::Motor(changed))
             if changed.motor == "motor_a"
     ));
     let state = states
@@ -1192,7 +1192,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(imu.linear_acceleration.z, 9.81);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Imu(changed))
+        Some(bello_hardware_client::TelemetryEvent::Imu(changed))
             if changed.imu == "test_imu"
     ));
     let state = states
@@ -1211,7 +1211,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(state.health_snapshots().count(), 1);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Health(changed))
+        Some(bello_hardware_client::TelemetryEvent::Health(changed))
             if changed.component == "can/test_bus"
     ));
     let state = states
@@ -1233,7 +1233,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert!(!policies[0].command_rejected);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::CommandPolicy(changed))
+        Some(bello_hardware_client::TelemetryEvent::CommandPolicy(changed))
             if changed.motor == "motor_a"
     ));
 

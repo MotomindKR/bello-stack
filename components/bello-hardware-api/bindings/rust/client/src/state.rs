@@ -85,8 +85,6 @@ pub enum TelemetryEvent {
     CommandPolicy(CommandPolicySnapshot),
 }
 
-pub use TelemetryEvent as RobotStateChange;
-
 /// Latest-value aggregate built from the event-based telemetry stream.
 #[derive(Clone, Debug)]
 pub struct RobotState {
@@ -99,7 +97,7 @@ pub struct RobotState {
     power_boards: BTreeMap<String, crate::PowerBoardSnapshot>,
     health: BTreeMap<String, HealthSnapshot>,
     command_policies: BTreeMap<(String, Option<CommandPolicyCheck>), CommandPolicySnapshot>,
-    last_change: Option<RobotStateChange>,
+    last_change: Option<TelemetryEvent>,
 }
 
 impl RobotState {
@@ -132,18 +130,12 @@ impl RobotState {
     }
 
     /// Returns the exact entry updated by the most recent successful `changed` call.
-    pub fn last_change(&self) -> Option<&RobotStateChange> {
+    pub fn last_change(&self) -> Option<&TelemetryEvent> {
         self.last_change.as_ref()
     }
 
     pub fn motor(&self, name: impl AsRef<str>) -> Result<&MotorSnapshot, Error> {
         let name = name.as_ref();
-        if !self.robot.inventory.motors.contains_key(name) {
-            return Err(Error::StateUnavailable {
-                kind: "motor",
-                name: name.into(),
-            });
-        }
         self.motors
             .get(name)
             .ok_or_else(|| Error::StateUnavailable {

@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bello_hardware_client::{
-    ConnectOptions, Error as HardwareError, Robot, RobotStateChange, StateStreamOptions,
+    ConnectOptions, Error as HardwareError, Robot, StateStreamOptions, TelemetryEvent,
 };
 use bello_pose_api::pose_service_server::{PoseService, PoseServiceServer};
 use bello_pose_api::{
@@ -340,7 +340,7 @@ async fn consume_hardware(
             None => return Ok(()),
         };
         let imu = match state.last_change() {
-            Some(RobotStateChange::Motor(motor)) => {
+            Some(TelemetryEvent::Motor(motor)) => {
                 if model
                     .required_coordinates()
                     .iter()
@@ -356,7 +356,7 @@ async fn consume_hardware(
                 }
                 continue;
             }
-            Some(RobotStateChange::Imu(imu)) => imu,
+            Some(TelemetryEvent::Imu(imu)) => imu,
             _ => continue,
         };
         if imu.imu != config.imu || imu.sample_age > config.imu_stale() {

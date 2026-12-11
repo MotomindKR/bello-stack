@@ -107,7 +107,8 @@ impl TelemetryStream {
         self.request.inventory_fingerprint = self.robot.inventory.fingerprint.to_vec();
         self.stream = Some(
             self.robot
-                .hardware
+                .reads
+                .client
                 .clone()
                 .watch_telemetry(self.request.clone())
                 .await?

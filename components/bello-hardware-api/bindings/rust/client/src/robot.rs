@@ -16,7 +16,6 @@ use crate::{
 pub struct Robot {
     pub(crate) maintenance: Maintenance,
     pub(crate) reads: Arc<UnaryClient<HardwareServiceClient<Channel>>>,
-    pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
 
@@ -31,13 +30,14 @@ impl Robot {
         tokio::time::timeout(connect_timeout, async {
             let channel = endpoint.connect().await?;
             let maintenance = Maintenance::new(channel.clone(), maintenance_timeout);
-            let hardware = HardwareServiceClient::new(channel);
-            let reads = Arc::new(UnaryClient::new(hardware.clone(), read_timeout));
+            let reads = Arc::new(UnaryClient::new(
+                HardwareServiceClient::new(channel),
+                read_timeout,
+            ));
             let inventory = Arc::new(Inventory::from_proto(reads.list_hardware().await?)?);
             Ok(Self {
                 maintenance,
                 reads,
-                hardware,
                 inventory,
             })
         })

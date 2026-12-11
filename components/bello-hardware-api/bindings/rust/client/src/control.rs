@@ -106,17 +106,6 @@ pub enum ControlState {
     Uncertain,
 }
 
-impl ControlState {
-    fn description(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Damped => "damped",
-            Self::Running => "running",
-            Self::Uncertain => "uncertain",
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RenewalStatus {
     Running,
@@ -133,7 +122,7 @@ pub struct ControlSession {
     lease: Arc<GroupLease>,
     command_stream: Option<CommandStream>,
     state: ControlState,
-    next_sequence: Option<u64>,
+    next_sequence: u64,
     valid_for_ms: u64,
     renewal_cancel: watch::Sender<bool>,
     renewal_status: watch::Receiver<RenewalStatus>,
@@ -168,7 +157,7 @@ impl MotorGroup {
             requested_milliseconds(options.lease_duration, "lease duration")?;
         let lease = Arc::new(
             GroupLease::acquire(
-                UnaryClient::new(self.robot.hardware.clone(), options.rpc_timeout),
+                UnaryClient::new(self.robot.reads.client.clone(), options.rpc_timeout),
                 self.name(),
                 self.layout_fingerprint(),
                 &options.owner,
@@ -189,7 +178,7 @@ impl MotorGroup {
             lease,
             command_stream: None,
             state: ControlState::Ready,
-            next_sequence: Some(1),
+            next_sequence: 1,
             valid_for_ms,
             renewal_cancel,
             renewal_status,
@@ -299,7 +288,7 @@ impl ControlSession {
         self.require_state(ControlState::Running, "submit a command")?;
         self.check_renewal()?;
         active_health(&self.lease.health)?;
-        let sequence = self.next_sequence.ok_or(Error::SequenceExhausted)?;
+        let sequence = self.next_sequence;
         let commands = frame.into_commands(&self.group)?;
         let request = OrderedCommandFrame {
             sequence,
@@ -311,7 +300,7 @@ impl ControlSession {
             .as_ref()
             .ok_or(Error::CommandStreamClosed)?
             .submit(request, self.options.acknowledgement_timeout)?;
-        self.next_sequence = sequence.checked_add(1);
+        self.next_sequence += 1;
         Ok(receipt)
     }
 
@@ -395,7 +384,7 @@ impl ControlSession {
         Error::InvalidSessionState {
             group: self.group.name().into(),
             operation,
-            state: self.session_state().description(),
+            state: self.session_state(),
         }
     }
 }

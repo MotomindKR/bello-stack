@@ -123,7 +123,7 @@ impl Robot {
             exclude_imus: options.imus.as_ref().is_some_and(Vec::is_empty),
             imus: options.imus.unwrap_or_default(),
         };
-        let mut client = self.hardware.clone();
+        let mut client = self.reads.client.clone();
         let response = tokio::time::timeout_at(deadline.into(), async {
             loop {
                 match client.get_state_frame(selection.clone()).await {
