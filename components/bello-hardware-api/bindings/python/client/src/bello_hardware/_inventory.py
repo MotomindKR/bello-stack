@@ -96,67 +96,62 @@ class Inventory:
             for item in _index_unique_names(response.imus, "IMU").values()
         )
 
-        group_messages = _index_unique_names(response.groups, "motor group")
-        addresses: dict[tuple[str, int], Motor] = {}
-        self._motor_ids: dict[int, Motor] = {}
-        self._group_ids: dict[int, MotorGroup] = {}
-        motors: dict[str, Motor] = {}
-        self._coordinates: dict[str, Motor] = {}
+        unassigned: dict[int, Any] = {}
+        coordinates: set[str] = set()
         for item in _index_unique_names(response.motors, "motor").values():
-            if not item.coordinate.strip() or item.coordinate in self._coordinates:
+            if not item.coordinate.strip() or item.coordinate in coordinates:
                 raise InventoryError(f"invalid or duplicate coordinate {item.coordinate!r}")
-            if item.group not in group_messages:
-                raise InventoryError(f"motor {item.name!r} references unknown group {item.group!r}")
             if not item.HasField("address"):
                 raise InventoryError(f"motor {item.name!r} has no bus address")
             if not item.HasField("limits"):
                 raise InventoryError(f"motor {item.name!r} has no resolved command limits")
-            limits = MotorLimits(
-                item.limits.position_min,
-                item.limits.position_max,
-                item.limits.velocity_min,
-                item.limits.velocity_max,
-                item.limits.torque_min,
-                item.limits.torque_max,
-                item.limits.kp_min,
-                item.limits.kp_max,
-                item.limits.kd_min,
-                item.limits.kd_max,
-            )
-            motor = Motor(
-                item.name,
-                item.coordinate,
-                item.group,
-                item.address.bus,
-                item.address.id,
-                item.model,
-                item.direction,
-                limits,
-                _status(item),
-                item.firmware_version if item.HasField("firmware_version") else None,
-            )
-            motors[motor.name] = motor
-            self._coordinates[motor.coordinate] = motor
-            address = (motor.bus, motor.id)
-            if address in addresses:
-                raise InventoryError(f"duplicate motor address {address!r}")
-            if item.motor_id == 0 or item.motor_id in self._motor_ids:
+            if item.motor_id == 0 or item.motor_id in unassigned:
                 raise InventoryError(f"invalid or duplicate motor ID {item.motor_id}")
-            addresses[address] = motor
-            self._motor_ids[item.motor_id] = motor
+            coordinates.add(item.coordinate)
+            unassigned[item.motor_id] = item
 
+        self._motor_ids: dict[int, Motor] = {}
+        self._group_ids: dict[int, MotorGroup] = {}
+        self._coordinates: dict[str, Motor] = {}
+        motors: dict[str, Motor] = {}
         self._groups: dict[str, MotorGroup] = {}
-        for name, message in group_messages.items():
+        for name, message in _index_unique_names(response.groups, "motor group").items():
             if message.group_id == 0 or message.group_id in self._group_ids:
                 raise InventoryError(f"invalid or duplicate group ID {message.group_id}")
             if len(message.layout_fingerprint) != 32:
                 raise InventoryError(f"invalid layout fingerprint for {name!r}")
             members = []
-            for address in message.motors:
-                member = addresses.pop((address.bus, address.id), None)
-                if member is None or member.group != name:
-                    raise InventoryError(f"invalid motor address in layout for {name!r}")
-                members.append(member)
+            for motor_id in message.motor_ids:
+                item = unassigned.pop(motor_id, None)
+                if item is None:
+                    raise InventoryError(f"invalid motor ID {motor_id} in layout for {name!r}")
+                motor = Motor(
+                    item.name,
+                    item.coordinate,
+                    name,
+                    item.address.bus,
+                    item.address.id,
+                    item.model,
+                    item.direction,
+                    MotorLimits(
+                        item.limits.position_min,
+                        item.limits.position_max,
+                        item.limits.velocity_min,
+                        item.limits.velocity_max,
+                        item.limits.torque_min,
+                        item.limits.torque_max,
+                        item.limits.kp_min,
+                        item.limits.kp_max,
+                        item.limits.kd_min,
+                        item.limits.kd_max,
+                    ),
+                    _status(item),
+                    item.firmware_version if item.HasField("firmware_version") else None,
+                )
+                motors[motor.name] = motor
+                self._coordinates[motor.coordinate] = motor
+                self._motor_ids[motor_id] = motor
+                members.append(motor)
             group = MotorGroup(
                 robot,
                 message.group_id,
@@ -168,7 +163,7 @@ class Inventory:
             )
             self._groups[name] = group
             self._group_ids[message.group_id] = group
-        if addresses:
+        if unassigned:
             raise InventoryError("group layout omitted configured motors")
 
         self._motors = motors

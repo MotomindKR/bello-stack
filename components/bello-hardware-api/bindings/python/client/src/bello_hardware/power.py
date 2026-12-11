@@ -37,7 +37,6 @@ class PowerSample:
     kind: str
     sequence: int
     sample_age_ms: float
-    stale: bool
     reading: PowerReading
 
 
@@ -56,7 +55,7 @@ class PowerBoardSnapshot:
         return sample.sample_age_ms + (time.monotonic() - self.received_monotonic) * 1000
 
     def is_stale(self, sample: PowerSample) -> bool:
-        return sample.stale or self.age_ms(sample) >= self.stale_timeout_ms
+        return self.age_ms(sample) >= self.stale_timeout_ms
 
 
 def _finite(*values: float) -> bool:
@@ -145,9 +144,7 @@ def _read_power(
             # Conservatively include this request's complete elapsed time.
             elapsed_ms = (received - started) * 1000
             samples = tuple(
-                PowerSample(
-                    kind, s.sequence, s.sample_age_ms + elapsed_ms, s.stale, getattr(s, kind)
-                )
+                PowerSample(kind, s.sequence, s.sample_age_ms + elapsed_ms, getattr(s, kind))
                 for s, kind in zip(b.samples, kinds, strict=True)
             )
             results[b.board_name] = PowerBoardSnapshot(

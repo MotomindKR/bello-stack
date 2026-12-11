@@ -290,7 +290,7 @@ class ControlSession:
                 ),
                 timeout=rpc_timeout,
             )
-            if response.group != group.name or not response.token or response.expires_in_ms == 0:
+            if not response.token or response.expires_in_ms == 0:
                 raise ProtocolError("invalid acquire-lease response")
             deadline = started + response.expires_in_ms / 1_000.0
             session = cls(group, response.token, deadline, options)
@@ -488,11 +488,7 @@ class ControlSession:
                     ),
                     timeout=self._options.rpc_timeout,
                 )
-                if (
-                    response.group != self._group.name
-                    or response.token != self._token
-                    or response.expires_in_ms == 0
-                ):
+                if response.expires_in_ms == 0:
                     raise ProtocolError("invalid renew-lease response")
                 with self._state_lock:
                     self._deadline = started + response.expires_in_ms / 1_000.0

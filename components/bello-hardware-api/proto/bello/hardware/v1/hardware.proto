@@ -114,18 +114,11 @@ enum CommandPolicyCheck {
   COMMAND_POLICY_CHECK_POSITION_STEP = 2;
 }
 
-enum CommandBehavior {
-  COMMAND_BEHAVIOR_UNSPECIFIED = 0;
-  COMMAND_BEHAVIOR_CLAMP = 1;
-  COMMAND_BEHAVIOR_REJECT = 2;
-  COMMAND_BEHAVIOR_FAULT = 3;
-  COMMAND_BEHAVIOR_WARN = 4;
-}
-
-enum FaultResponse {
-  FAULT_RESPONSE_UNSPECIFIED = 0;
-  FAULT_RESPONSE_DAMPING = 1;
-  FAULT_RESPONSE_DISABLE = 2;
+enum CommandPolicyAction {
+  COMMAND_POLICY_ACTION_UNSPECIFIED = 0;
+  COMMAND_POLICY_ACTION_REJECT = 1;
+  COMMAND_POLICY_ACTION_FAULT_DAMPING = 2;
+  COMMAND_POLICY_ACTION_FAULT_DISABLE = 3;
 }
 
 enum GroupCause {
@@ -154,7 +147,8 @@ enum GroupCause {
 enum CommandResult {
   COMMAND_RESULT_UNSPECIFIED = 0;
   COMMAND_RESULT_ACCEPTED = 1;
-  COMMAND_RESULT_UNKNOWN_GROUP = 2;
+  reserved 2;
+  reserved "COMMAND_RESULT_UNKNOWN_GROUP";
   COMMAND_RESULT_LEASE_LOST = 3;
   COMMAND_RESULT_INVALID_STATE = 4;
   COMMAND_RESULT_INCOMPLETE_GROUP = 5;
@@ -214,7 +208,8 @@ message MotorLimits {
 message MotorInfo {
   string name = 1;
   string coordinate = 2;
-  string group = 3;
+  reserved 3;
+  reserved "group";
   MotorAddress address = 4;
   string model = 5;
   int32 direction = 6;
@@ -228,10 +223,12 @@ message GroupInfo {
   string name = 1;
   double control_rate_hz = 2;
   GroupState state = 3;
-  repeated MotorAddress motors = 4;
+  reserved 4;
+  reserved "motors";
   uint32 group_id = 5;
   // SHA-256 of length-prefixed group name and ordered motor name/coordinate pairs.
   bytes layout_fingerprint = 6;
+  repeated uint32 motor_ids = 7;
 }
 
 message ListHardwareRequest {}
@@ -403,7 +400,8 @@ message PowerEncoder {
 message PowerBoardSample {
   uint32 sequence = 1;
   uint64 sample_age_ms = 2;
-  bool stale = 3;
+  reserved 3;
+  reserved "stale";
   oneof reading {
     PowerBattery battery = 4;
     PowerGpi gpi = 5;
@@ -435,7 +433,8 @@ message AcquireLeaseRequest {
 }
 
 message AcquireLeaseResponse {
-  string group = 1;
+  reserved 1;
+  reserved "group";
   string token = 2;
   uint64 expires_in_ms = 3;
 }
@@ -447,8 +446,8 @@ message RenewLeaseRequest {
 }
 
 message RenewLeaseResponse {
-  string group = 1;
-  string token = 2;
+  reserved 1, 2;
+  reserved "group", "token";
   uint64 expires_in_ms = 3;
 }
 
@@ -554,6 +553,7 @@ message WatchTelemetryRequest {
   bool include_command_policy_events = 6;
   bool include_power_boards = 7;
   repeated string power_boards = 8;
+  bool include_groups = 10;
 }
 
 message MotorTelemetry {
@@ -602,11 +602,12 @@ message GroupTelemetry {
 message CommandPolicyTelemetry {
   uint32 motor_id = 1;
   CommandPolicyCheck check = 2;
-  CommandBehavior behavior = 3;
+  reserved 3;
+  reserved "behavior";
   string detail = 4;
-  bool command_modified = 5;
-  bool command_rejected = 6;
-  FaultResponse fault_response = 7;
+  reserved 5, 6, 7;
+  reserved "command_modified", "command_rejected", "fault_response";
+  CommandPolicyAction action = 8;
 }
 
 message HealthTelemetry {
@@ -630,6 +631,7 @@ message WatchTelemetryResponse {
 }
 
 message GetStateFrameRequest {
+  bytes inventory_fingerprint = 4;
   repeated uint32 group_ids = 1;
   // Empty selects all configured IMUs unless exclude_imus is true.
   repeated string imus = 2;
@@ -660,7 +662,8 @@ message StateImu {
 
 message StateGroup {
   uint32 group_id = 1;
-  bytes layout_fingerprint = 2;
+  reserved 2;
+  reserved "layout_fingerprint";
   repeated StateMotor motors = 3;
   GroupState state = 4;
   uint64 command_count = 5;

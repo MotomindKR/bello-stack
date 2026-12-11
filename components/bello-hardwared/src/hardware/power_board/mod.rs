@@ -79,7 +79,6 @@ pub(crate) struct PowerTelemetry {
     pub(crate) generation: u64,
     pub(crate) status: DeviceStatus,
     pub(crate) samples: Vec<Sample>,
-    pub(crate) stale_timeout: Duration,
     pub(crate) invalid_frames: u64,
     pub(crate) unknown_frames: u64,
 }
@@ -176,7 +175,6 @@ fn run(
             generation,
             status: lifecycle.status(),
             samples: samples.values().cloned().collect(),
-            stale_timeout: spec.stale_timeout,
             invalid_frames,
             unknown_frames,
         }));

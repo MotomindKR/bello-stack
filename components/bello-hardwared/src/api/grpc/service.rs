@@ -80,11 +80,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
         let request = request.into_inner();
-        if request.inventory_fingerprint != self.daemon.topology.inventory_fingerprint {
-            return Err(Status::failed_precondition(
-                "telemetry inventory changed; refresh inventory",
-            ));
-        }
+        self.check_inventory(&request.inventory_fingerprint)?;
         self.validate_telemetry_selectors(&request)?;
         Ok(Response::new(telemetry_stream::watch(
             self.daemon.clone(),
@@ -98,6 +94,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<GetStateFrameRequest>,
     ) -> Result<Response<GetStateFrameResponse>, Status> {
         let request = request.into_inner();
+        self.check_inventory(&request.inventory_fingerprint)?;
         self.validate_state_frame_selectors(&request)?;
         state_frame::get(&self.daemon, &request)
             .map(Response::new)
@@ -122,11 +119,9 @@ impl HardwareService for HardwareGrpc {
             .daemon
             .acquire_lease(&group, &request.client_name, request.requested_duration_ms)
             .map_err(lease_status)?;
-        let (group, token, expires_in_ms) = lease_fields(lease);
         Ok(Response::new(AcquireLeaseResponse {
-            group,
-            token,
-            expires_in_ms,
+            token: lease.token.to_string(),
+            expires_in_ms: expires_in_ms(&lease),
         }))
     }
 
@@ -140,11 +135,8 @@ impl HardwareService for HardwareGrpc {
             .daemon
             .renew_lease(token, request.requested_duration_ms)
             .map_err(lease_status)?;
-        let (group, token, expires_in_ms) = lease_fields(lease);
         Ok(Response::new(RenewLeaseResponse {
-            group,
-            token,
-            expires_in_ms,
+            expires_in_ms: expires_in_ms(&lease),
         }))
     }
 
@@ -259,6 +251,13 @@ impl HardwareGrpc {
         )
     }
 
+    fn check_inventory(&self, fingerprint: &[u8]) -> Result<(), Status> {
+        if fingerprint != self.daemon.topology.inventory_fingerprint {
+            return Err(Status::aborted("inventory changed; refresh inventory"));
+        }
+        Ok(())
+    }
+
     fn validate_telemetry_selectors(&self, request: &WatchTelemetryRequest) -> Result<(), Status> {
         if !request.include_power_boards && !request.power_boards.is_empty() {
             return Err(Status::invalid_argument(
@@ -367,16 +366,11 @@ fn operation_status(error: anyhow::Error) -> Status {
     Status::internal(error.to_string())
 }
 
-fn lease_fields(lease: crate::lease::Lease) -> (String, String, u64) {
-    let expires_in_ms = lease
+fn expires_in_ms(lease: &crate::lease::Lease) -> u64 {
+    lease
         .expires
         .saturating_duration_since(Instant::now())
-        .as_millis() as u64;
-    (
-        lease.group.to_string(),
-        lease.token.to_string(),
-        expires_in_ms,
-    )
+        .as_millis() as u64
 }
 
 macro_rules! impl_transition_response {

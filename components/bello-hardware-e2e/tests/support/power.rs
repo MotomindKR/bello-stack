@@ -1,12 +1,11 @@
 use super::{
     pair::spawn_pair_with_config,
     process::ManagedProcess,
-    scenario::{self, HardwareClient, acquire, enable, start_control},
+    scenario::{self, HardwareClient, Lease, acquire, enable, start_control},
 };
 use anyhow::Result;
 use bello_hardware_api::{
-    AcquireLeaseRequest, AcquireLeaseResponse, GroupCause, GroupState, MotorTarget,
-    RenewLeaseRequest,
+    AcquireLeaseRequest, GroupCause, GroupState, MotorTarget, RenewLeaseRequest,
 };
 use bello_sim_can::SimBus;
 use std::{fs, io::Write, os::fd::OwnedFd, path::Path, time::Duration};
@@ -14,7 +13,7 @@ use tokio::time::{sleep, timeout};
 
 pub struct RunningGroup {
     pub client: HardwareClient,
-    pub lease: AcquireLeaseResponse,
+    pub lease: Lease,
     pub board: fs::File,
     _daemon: ManagedProcess,
     _emulator: ManagedProcess,

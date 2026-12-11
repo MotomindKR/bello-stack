@@ -307,10 +307,7 @@ impl HardwareDaemon {
                 .leases
                 .verify(&batch.group, batch.lease_token)
                 .map_err(|_| CommandError::LeaseLost)?;
-            self.groups
-                .get(&batch.group)
-                .ok_or(CommandError::UnknownGroup)?
-                .enqueue_command(batch, generation, submitted_at)?
+            self.groups[&batch.group].enqueue_command(batch, generation, submitted_at)?
         };
         reply.await.map_err(|_| CommandError::ControllerStopped)?
     }

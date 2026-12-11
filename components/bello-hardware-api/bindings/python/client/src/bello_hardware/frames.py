@@ -49,7 +49,10 @@ def _read_state_frame(
     layouts = selected or inventory._group_ids
     expected_imus = {imu.name for imu in inventory.imus} if imus is None else set(imus)
     request = proto.GetStateFrameRequest(
-        group_ids=list(selected), imus=imus or (), exclude_imus=imus is not None and not imus
+        inventory_fingerprint=inventory.fingerprint,
+        group_ids=list(selected),
+        imus=imus or (),
+        exclude_imus=imus is not None and not imus,
     )
 
     deadline = time.monotonic() + (robot._rpc_timeout if timeout is None else timeout)
@@ -88,8 +91,8 @@ def _decode_frame(
     groups = []
     for group in response.groups:
         layout = layouts.get(group.group_id)
-        if layout is None or group.layout_fingerprint != layout.layout_fingerprint:
-            raise ProtocolError(f"unknown or changed layout for group ID {group.group_id}")
+        if layout is None:
+            raise ProtocolError(f"unknown group ID {group.group_id} in state frame")
         if len(group.motors) != len(layout.motors):
             raise ProtocolError(f"incomplete motor frame for {layout.name!r}")
         samples = tuple(

@@ -162,7 +162,6 @@ impl FakeHardware {
         &self,
         deadline: Option<Duration>,
         boards: Vec<String>,
-        first: WatchTelemetryResponse,
     ) -> Result<Response<ResponseStream<WatchTelemetryResponse>>, Status> {
         if deadline.is_none() {
             return Err(Status::invalid_argument("missing power read deadline"));
@@ -174,11 +173,10 @@ impl FakeHardware {
         let withhold = self.settings.withhold_power.load(Ordering::Relaxed);
         Ok(Response::new(Box::pin(async_stream::stream! {
             let _open = open;
-            yield Ok::<_, Status>(first);
             tokio::time::sleep(Duration::from_millis(50)).await;
             if !withhold {
                 for board_name in boards.into_iter().rev() {
-                    yield Ok(WatchTelemetryResponse {
+                    yield Ok::<_, Status>(WatchTelemetryResponse {
                         monotonic_ns: 48,
                         payload: Some(Payload::PowerBoard(PowerBoardTelemetry {
                             board_name,
@@ -186,7 +184,6 @@ impl FakeHardware {
                             samples: vec![PowerBoardSample {
                                 sequence: 9,
                                 sample_age_ms: 20,
-                                stale: false,
                                 reading: Some(power_board_sample::Reading::Battery(PowerBattery {
                                     voltage_v: 48.0,
                                     current_a: 1.5,
@@ -285,16 +282,12 @@ impl HardwareService for FakeHardware {
                 name: GROUP.into(),
                 control_rate_hz: 250.0,
                 state: self.settings.group_state() as i32,
-                motors: vec![MotorAddress {
-                    bus: "test_bus".into(),
-                    id: 1,
-                }],
+                motor_ids: vec![1 + u32::from(remapped)],
             }],
             motors: vec![MotorInfo {
                 motor_id: 1 + u32::from(remapped),
                 name: "motor_a".into(),
                 coordinate: "coordinate_a".into(),
-                group: GROUP.into(),
                 address: Some(MotorAddress {
                     bus: "test_bus".into(),
                     id: 1,
@@ -362,6 +355,9 @@ impl HardwareService for FakeHardware {
                 return Err(status);
             }
         }
+        if !filter.power_boards.is_empty() {
+            return self.power_read(deadline, filter.power_boards);
+        }
         let group = WatchTelemetryResponse {
             monotonic_ns: 42,
             payload: Some(Payload::Group(GroupTelemetry {
@@ -370,9 +366,6 @@ impl HardwareService for FakeHardware {
                 ..Default::default()
             })),
         };
-        if !filter.power_boards.is_empty() {
-            return self.power_read(deadline, filter.power_boards, group);
-        }
         let motor = WatchTelemetryResponse {
             monotonic_ns: 43,
             payload: Some(Payload::Motor(MotorTelemetry {
@@ -383,7 +376,10 @@ impl HardwareService for FakeHardware {
                 ..Default::default()
             })),
         };
-        let mut events = vec![Ok(group)];
+        let mut events = Vec::new();
+        if filter.include_groups {
+            events.push(Ok(group));
+        }
         if filter.include_motors {
             events.push(Ok(motor));
         }
@@ -429,11 +425,8 @@ impl HardwareService for FakeHardware {
                 payload: Some(Payload::CommandPolicy(CommandPolicyTelemetry {
                     motor_id: 1 + u32::from(remapped),
                     check: CommandPolicyCheck::Limit as i32,
-                    behavior: CommandBehavior::Clamp as i32,
-                    detail: "position clamped".into(),
-                    command_modified: true,
-                    command_rejected: false,
-                    fault_response: FaultResponse::Unspecified as i32,
+                    detail: "position rejected".into(),
+                    action: CommandPolicyAction::Reject as i32,
                 })),
             }));
         }
@@ -547,7 +540,6 @@ impl HardwareService for FakeHardware {
             .acquired
             .push(request.into_inner());
         Ok(Response::new(AcquireLeaseResponse {
-            group: GROUP.into(),
             token: TOKEN.into(),
             expires_in_ms: self.settings.acquire_expires_ms.load(Ordering::Relaxed),
         }))
@@ -579,11 +571,7 @@ impl HardwareService for FakeHardware {
         ))
         .await;
         self.settings.renew_in_flight.store(false, Ordering::SeqCst);
-        Ok(Response::new(RenewLeaseResponse {
-            group: GROUP.into(),
-            token: TOKEN.into(),
-            expires_in_ms,
-        }))
+        Ok(Response::new(RenewLeaseResponse { expires_in_ms }))
     }
 
     async fn release_lease(
@@ -1226,11 +1214,9 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
         EnumValue::Known(bello_hardware_client::CommandPolicyCheck::Limit)
     );
     assert_eq!(
-        policies[0].behavior,
-        EnumValue::Known(bello_hardware_client::CommandBehavior::Clamp)
+        policies[0].action,
+        EnumValue::Known(bello_hardware_client::CommandPolicyAction::Reject)
     );
-    assert!(policies[0].command_modified);
-    assert!(!policies[0].command_rejected);
     assert!(matches!(
         state.last_change(),
         Some(bello_hardware_client::TelemetryEvent::CommandPolicy(changed))
@@ -1937,7 +1923,6 @@ fn complete_state_frame() -> GetStateFrameResponse {
         sample_span_ns: 5,
         groups: vec![StateGroup {
             group_id: 1,
-            layout_fingerprint: vec![3; 32],
             motors: vec![StateMotor {
                 sample_monotonic_ns: 94,
                 sample_age_ns: 6,
@@ -2003,7 +1988,10 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
             recorded
                 .state_frame_requests
                 .iter()
-                .all(|req| req.group_ids == [1] && req.imus == ["test_imu"] && !req.exclude_imus)
+                .all(|req| req.inventory_fingerprint == [4; 32]
+                    && req.group_ids == [1]
+                    && req.imus == ["test_imu"]
+                    && !req.exclude_imus)
         );
         assert!(recorded.telemetry.is_empty());
     }
@@ -2109,20 +2097,18 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
     let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
     let mut incomplete = complete_state_frame();
     incomplete.groups[0].motors.clear();
-    let mut stale = complete_state_frame();
-    stale.groups[0].layout_fingerprint[0] ^= 1;
     let mut duplicate = complete_state_frame();
     duplicate.groups.push(duplicate.groups[0].clone());
     let mut missing_vector = complete_state_frame();
     missing_vector.imus[0].angular_velocity = None;
     server.state.lock().unwrap().state_frame_replies.extend([
         Ok(incomplete),
-        Ok(stale),
         Ok(duplicate),
         Ok(missing_vector),
         Err(Status::unavailable("offline")),
+        Err(Status::aborted("inventory changed; refresh inventory")),
     ]);
-    for _ in 0..4 {
+    for _ in 0..3 {
         assert!(matches!(
             robot.state_frame(Default::default()).await,
             Err(Error::Protocol(_))
@@ -2132,6 +2118,8 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
         robot.state_frame(Default::default()).await,
         Err(Error::Unavailable(_))
     ));
+    let stale = robot.state_frame(Default::default()).await.unwrap_err();
+    assert_eq!(stale.rpc_code(), Some(RpcCode::Aborted));
     assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 5);
     let options = StateFrameOptions {
         timeout: Duration::from_millis(40),
@@ -2187,6 +2175,7 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         assert_eq!(recorded.telemetry[0].inventory_fingerprint, vec![4; 32]);
         assert_eq!(recorded.telemetry[1].inventory_fingerprint, vec![5; 32]);
         assert!(!recorded.telemetry[0].include_imu);
+        assert!(!recorded.telemetry[0].include_groups);
         assert_eq!(recorded.telemetry[0].groups, [GROUP]);
     }
     server.stop().await;

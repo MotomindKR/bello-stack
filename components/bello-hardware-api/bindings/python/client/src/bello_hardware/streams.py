@@ -129,8 +129,7 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
         power_boards: tuple[str, ...],
         reconnect_delay: float | None,
     ) -> None:
-        self._kinds = frozenset(kinds)
-        if unknown := self._kinds.difference(ALL_TELEMETRY):
+        if unknown := frozenset(kinds).difference(ALL_TELEMETRY):
             raise ValueError(f"unknown telemetry kinds: {sorted(unknown)}")
         if reconnect_delay is not None and not 0 < reconnect_delay < math.inf:
             raise ValueError("telemetry reconnect delay must be positive and finite")
@@ -140,6 +139,7 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
             imus=imus,
             power_boards=power_boards,
             include_motors="motor" in kinds,
+            include_groups="group" in kinds,
             include_imu="imu" in kinds,
             include_health="health" in kinds,
             include_power_boards="power_board" in kinds,
@@ -160,27 +160,25 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
                     kind = reply.WhichOneof("payload")
                     if kind is None:
                         raise ProtocolError("telemetry event is missing its payload")
-                    lagged = kind == "health" and reply.health.dropped_events > 0
-                    if kind in self._kinds or lagged:
-                        group = motor_name = None
-                        if kind in ("motor", "command_policy"):
-                            motor_id = getattr(reply, kind).motor_id
-                            motor = self._inventory._motor_ids.get(motor_id)
-                            if motor is None:
-                                raise ProtocolError(f"unknown telemetry motor ID {motor_id}")
-                            group, motor_name = motor.group, motor.name
-                        elif kind == "group":
-                            layout = self._inventory._group_ids.get(reply.group.group_id)
-                            if layout is None:
-                                raise ProtocolError(
-                                    f"unknown telemetry group ID {reply.group.group_id}"
-                                )
-                            group = layout.name
-                        elif kind == "power_board":
-                            _validate_board(reply.power_board)
-                        yield TelemetryEvent(
-                            reply.monotonic_ns, getattr(reply, kind), group, motor_name
-                        )
+                    group = motor_name = None
+                    if kind in ("motor", "command_policy"):
+                        motor_id = getattr(reply, kind).motor_id
+                        motor = self._inventory._motor_ids.get(motor_id)
+                        if motor is None:
+                            raise ProtocolError(f"unknown telemetry motor ID {motor_id}")
+                        group, motor_name = motor.group, motor.name
+                    elif kind == "group":
+                        layout = self._inventory._group_ids.get(reply.group.group_id)
+                        if layout is None:
+                            raise ProtocolError(
+                                f"unknown telemetry group ID {reply.group.group_id}"
+                            )
+                        group = layout.name
+                    elif kind == "power_board":
+                        _validate_board(reply.power_board)
+                    yield TelemetryEvent(
+                        reply.monotonic_ns, getattr(reply, kind), group, motor_name
+                    )
                 return
             except grpc.RpcError as error:
                 if self._delay is None or error.code().name not in _RETRYABLE:

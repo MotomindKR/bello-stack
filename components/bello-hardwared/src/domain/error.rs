@@ -18,8 +18,6 @@ pub enum SafetyViolation {
 
 #[derive(Clone, Debug, Error, PartialEq)]
 pub enum CommandError {
-    #[error("unknown motor group")]
-    UnknownGroup,
     #[error("control lease was lost before the command could be applied")]
     LeaseLost,
     #[error("group must be Running")]

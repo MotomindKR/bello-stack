@@ -65,6 +65,7 @@ impl Robot {
             .checked_add(options.timeout)
             .ok_or_else(|| Error::InvalidArgument("state frame timeout is too large".into()))?;
         let selection = GetStateFrameRequest {
+            inventory_fingerprint: self.inventory.fingerprint.to_vec(),
             group_ids: options
                 .groups
                 .iter()
@@ -139,9 +140,7 @@ impl Robot {
         let mut group_states = Vec::with_capacity(response.groups.len());
         for group in response.groups {
             let configured = self.inventory.group_by_id(group.group_id)?;
-            if group.layout_fingerprint != configured.fingerprint
-                || group.motors.len() != configured.motors.len()
-            {
+            if group.motors.len() != configured.motors.len() {
                 return Err(Error::Protocol(format!(
                     "state frame layout does not match group {:?}",
                     configured.name

@@ -5,7 +5,7 @@ use anyhow::{Context, Result, bail};
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorTarget,
+    CommandPolicyAction, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorTarget,
     OrderedCommandFrame, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
 };
 use tokio::sync::mpsc;
@@ -56,14 +56,8 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     .await?;
     wait_for_named_motors_online(&mut client, &fixture.motor_names, Duration::from_secs(5)).await?;
 
-    let lease = client
-        .acquire_lease(AcquireLeaseRequest {
-            group: GROUP.into(),
-            client_name: "canonical-lower-body-e2e".into(),
-            requested_duration_ms: 10_000,
-        })
-        .await?
-        .into_inner();
+    let lease =
+        support::scenario::acquire(&client, GROUP, "canonical-lower-body-e2e", 10_000).await?;
     let fingerprint = support::scenario::layout_fingerprint(&client, GROUP).await?;
     client
         .enable_group(EnableGroupRequest {
@@ -75,10 +69,15 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     wait_for_named_motors_online(&mut client, &fixture.motor_names, Duration::from_secs(5)).await?;
 
     let inventory = support::scenario::inventory(&client).await?;
+    let group = inventory
+        .groups
+        .iter()
+        .find(|group| group.name == GROUP)
+        .context("canonical lower_body group is missing")?;
     let names_by_id = inventory
         .motors
         .iter()
-        .filter(|motor| motor.group == GROUP)
+        .filter(|motor| group.motor_ids.contains(&motor.motor_id))
         .map(|motor| (motor.motor_id, motor.name.clone()))
         .collect();
     let mut telemetry = client
@@ -86,6 +85,7 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
             inventory_fingerprint: inventory.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
+            include_groups: false,
             include_imu: false,
             include_health: false,
             imus: Vec::new(),
@@ -302,7 +302,7 @@ async fn wait_for_command_policy_detail(
             .context("waiting for coupled-limit telemetry")??
             .context("telemetry stream closed")?;
         if let Some(Payload::CommandPolicy(policy)) = event.payload
-            && policy.command_rejected
+            && policy.action == CommandPolicyAction::Reject as i32
             && policy.detail.contains(expected)
         {
             return Ok(());

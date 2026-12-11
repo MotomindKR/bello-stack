@@ -19,7 +19,7 @@ mod telemetry;
 mod unary;
 
 pub use bello_hardware_api::{
-    CommandBehavior, CommandPolicyCheck, CommandResult, DeviceState, FaultResponse,
+    CommandPolicyAction, CommandPolicyCheck, CommandResult, DeviceState,
     GetHandStateResponse as HandState, GroupCause, GroupState, HandInfo, HandMode, HandSample,
 };
 pub use command::CommandReceipt;

@@ -53,7 +53,8 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
                 context.abort(grpc.StatusCode.UNAVAILABLE, "subscription rejected")
             context.send_initial_metadata(())
             self.release_idle_stream.wait(timeout=5)
-        yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7))
+        if request.include_groups:
+            yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7))
         yield proto.WatchTelemetryResponse(
             monotonic_ns=10,
             motor=proto.MotorTelemetry(motor_id=self.inventory.motors[0].motor_id, position=0.25),
@@ -164,6 +165,7 @@ def test_filtered_stream_reports_gaps_and_resubscriptions(
         assert (motor.monotonic_ns, motor.payload.position) == (10, 0.25)
         assert (motor.group, motor.motor_name) == ("leg", "hip_motor")
         service.inventory.motors[0].motor_id = 99
+        service.inventory.groups[0].motor_ids[0] = 99
         service.inventory.motors[0].name = "replacement"
         service.inventory.inventory_fingerprint = b"j" * 32
         assert isinstance(next(events), TelemetryReconnected)
@@ -197,32 +199,25 @@ def test_command_policy_subscription_resolves_motor_and_group_names(
         proto.CommandPolicyTelemetry(
             motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
-            behavior=proto.COMMAND_BEHAVIOR_CLAMP,
-            detail="clamped position",
-            command_modified=True,
+            detail="position outside limit",
+            action=proto.COMMAND_POLICY_ACTION_REJECT,
         ),
         proto.CommandPolicyTelemetry(
             motor_id=12,
             check=proto.COMMAND_POLICY_CHECK_POSITION_STEP,
-            behavior=proto.COMMAND_BEHAVIOR_REJECT,
             detail="position step exceeds limit",
-            command_rejected=True,
+            action=proto.COMMAND_POLICY_ACTION_REJECT,
         ),
         proto.CommandPolicyTelemetry(
             motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
-            behavior=proto.COMMAND_BEHAVIOR_FAULT,
             detail="torque exceeds limit",
-            command_rejected=True,
-            fault_response=proto.FAULT_RESPONSE_DISABLE,
+            action=proto.COMMAND_POLICY_ACTION_FAULT_DISABLE,
         ),
     ]
     service.telemetry_replies = [
-        proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7)),
-        *(
-            proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
-            for i, policy in enumerate(policies, start=10)
-        ),
+        proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
+        for i, policy in enumerate(policies, start=10)
     ]
     with (
         Robot.connect(endpoint) as robot,
@@ -393,6 +388,7 @@ def test_latest_state_clears_and_advances_generation_on_reconnect(
         state = states.changed()
         assert state is not None and state.coordinate("hip").payload.position == 0.25
         service.inventory.motors[0].motor_id = 99
+        service.inventory.groups[0].motor_ids[0] = 99
         service.inventory.motors[0].name = "replacement"
         service.inventory.inventory_fingerprint = b"j" * 32
 

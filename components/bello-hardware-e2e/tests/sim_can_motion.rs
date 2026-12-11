@@ -4,10 +4,11 @@ mod support;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorTarget};
+use bello_hardware_api::{GroupState, MotorTarget};
 use support::pair::spawn_pair;
 use support::scenario::{
-    acquire, enable, inventory, poll_until, recover, start_control, wait_for_frame,
+    acquire, enable, inventory, poll_until, recover, start_control, state_frame_request,
+    wait_for_frame,
 };
 use support::sim;
 use tokio::time::{sleep, timeout};
@@ -50,8 +51,9 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
     })
     .await
     .context("losing the simulator did not fault the active group")??;
+    let frame_request = state_frame_request(&client).await?;
     let before_restart = client
-        .get_state_frame(GetStateFrameRequest::default())
+        .get_state_frame(frame_request.clone())
         .await?
         .into_inner()
         .captured_monotonic_ns;
@@ -80,7 +82,7 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
         GroupState::Idle,
         "group after recovery: {:?}",
         client
-            .get_state_frame(GetStateFrameRequest::default())
+            .get_state_frame(frame_request)
             .await?
             .into_inner()
             .groups

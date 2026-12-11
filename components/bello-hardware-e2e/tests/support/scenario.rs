@@ -4,8 +4,8 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(unix)]
 use bello_hardware_api::WatchTelemetryRequest;
 use bello_hardware_api::{
-    self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GetStateFrameResponse,
-    GroupCause, GroupState, MotorTarget, hardware_service_client::HardwareServiceClient,
+    self as proto, DeviceState, GetStateFrameRequest, GetStateFrameResponse, GroupCause,
+    GroupState, MotorTarget, hardware_service_client::HardwareServiceClient,
     watch_telemetry_response::Payload,
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
@@ -24,6 +24,11 @@ const MOTORS: [&str; 2] = ["e2e_motor_1", "e2e_motor_2"];
 const PROCESS_POLL: Duration = Duration::from_millis(50);
 
 pub type HardwareClient = HardwareServiceClient<Channel>;
+
+pub struct Lease {
+    pub group: String,
+    pub token: String,
+}
 
 pub async fn connect(
     endpoint: &str,
@@ -100,10 +105,11 @@ pub async fn queued_feedback_keeps_its_age(
     wait_for_motors_online(&client, deadline, daemon, emulator).await?;
     let lease = acquire(&client, GROUP, "queued-feedback", 10_000).await?;
     require_state(enable(&client, &lease).await?, GroupState::Damped)?;
+    let request = state_frame_request(&client).await?;
 
     let before_pause = Instant::now();
     let captured_before_pause = client
-        .get_state_frame(GetStateFrameRequest::default())
+        .get_state_frame(request.clone())
         .await?
         .into_inner()
         .captured_monotonic_ns;
@@ -132,7 +138,7 @@ pub async fn queued_feedback_keeps_its_age(
     timeout(deadline, async {
         loop {
             let frame = client
-                .get_state_frame(GetStateFrameRequest::default())
+                .get_state_frame(request.clone())
                 .await?
                 .into_inner();
             let group = &frame.groups[0];
@@ -180,6 +186,7 @@ pub async fn run(
             inventory_fingerprint: hardware.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
+            include_groups: true,
             include_health: true,
             include_command_policy_events: true,
             ..Default::default()
@@ -350,13 +357,13 @@ fn ergonomic_frame(
 pub struct CommandStream(JoinHandle<()>);
 
 impl CommandStream {
-    pub async fn start(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<Self> {
+    pub async fn start(client: &HardwareClient, lease: &Lease) -> Result<Self> {
         Self::with_commands(client, lease, command()).await
     }
 
     pub async fn with_commands(
         client: &HardwareClient,
-        lease: &AcquireLeaseResponse,
+        lease: &Lease,
         targets: Vec<MotorTarget>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(1);
@@ -401,8 +408,8 @@ pub async fn acquire(
     group: &str,
     owner: &str,
     duration_ms: u64,
-) -> Result<AcquireLeaseResponse> {
-    Ok(client
+) -> Result<Lease> {
+    let token = client
         .clone()
         .acquire_lease(proto::AcquireLeaseRequest {
             group: group.into(),
@@ -410,7 +417,12 @@ pub async fn acquire(
             requested_duration_ms: duration_ms,
         })
         .await?
-        .into_inner())
+        .into_inner()
+        .token;
+    Ok(Lease {
+        group: group.into(),
+        token,
+    })
 }
 
 pub async fn inventory(client: &HardwareClient) -> Result<proto::ListHardwareResponse> {
@@ -419,6 +431,13 @@ pub async fn inventory(client: &HardwareClient) -> Result<proto::ListHardwareRes
         .list_hardware(bello_hardware_api::ListHardwareRequest {})
         .await?
         .into_inner())
+}
+
+pub async fn state_frame_request(client: &HardwareClient) -> Result<GetStateFrameRequest> {
+    Ok(GetStateFrameRequest {
+        inventory_fingerprint: inventory(client).await?.inventory_fingerprint,
+        ..Default::default()
+    })
 }
 
 pub async fn layout_fingerprint(client: &HardwareClient, group: &str) -> Result<Vec<u8>> {
@@ -433,7 +452,7 @@ pub async fn layout_fingerprint(client: &HardwareClient, group: &str) -> Result<
 
 pub async fn bind_commands(
     client: &HardwareClient,
-    lease: &AcquireLeaseResponse,
+    lease: &Lease,
 ) -> Result<proto::StreamCommandsRequest> {
     Ok(proto::StreamCommandsRequest {
         payload: Some(proto::stream_commands_request::Payload::Bind(
@@ -452,7 +471,7 @@ pub fn ordered_frame(frame: proto::OrderedCommandFrame) -> proto::StreamCommands
     }
 }
 
-pub async fn enable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn enable(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .enable_group(proto::EnableGroupRequest {
@@ -465,7 +484,7 @@ pub async fn enable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Re
         .state())
 }
 
-pub async fn recover(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn recover(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .recover_group(proto::RecoverGroupRequest {
@@ -477,7 +496,7 @@ pub async fn recover(client: &HardwareClient, lease: &AcquireLeaseResponse) -> R
         .state())
 }
 
-pub async fn disable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn disable(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .disable_group(proto::DisableGroupRequest {
@@ -489,7 +508,7 @@ pub async fn disable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> R
         .state())
 }
 
-pub async fn stop(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn stop(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .stop_control(proto::StopControlRequest {
@@ -503,7 +522,7 @@ pub async fn stop(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Resu
 
 pub async fn start_control(
     client: &HardwareClient,
-    lease: &AcquireLeaseResponse,
+    lease: &Lease,
     valid_for_ms: u64,
     targets: Vec<MotorTarget>,
 ) -> Result<GroupState> {
@@ -703,12 +722,9 @@ pub async fn state_frame_when<T>(
     duration: Duration,
     read: impl Fn(GetStateFrameResponse) -> Option<T>,
 ) -> Result<T> {
+    let request = state_frame_request(client).await?;
     poll_until(duration, async || {
-        match client
-            .clone()
-            .get_state_frame(GetStateFrameRequest::default())
-            .await
-        {
+        match client.clone().get_state_frame(request.clone()).await {
             Ok(frame) => Ok(read(frame.into_inner())),
             Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
             Err(status) => Err(status.into()),

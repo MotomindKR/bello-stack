@@ -22,11 +22,11 @@ Reading hardware requires no lease. On connection, the SDK caches inventory. Use
 
 Read a complete snapshot with `robot.state_frame`. By default it includes all configured groups and IMUs. To read just the group you control, pass its handle in `groups` and an empty IMU selection. In Python this is `robot.state_frame(groups=(group,), imus=())`. In Rust, set `groups: vec![group.clone()]` and `imus: Some(vec![])` in `StateFrameOptions`.
 
-Each selected device must have reported before the read can complete. Check the sample ages and span to judge freshness. Within a group, `frame.groups[i].motors` follows the same slot order as commands. Both clients check the layout fingerprint before decoding the samples.
+Each selected device must have reported before the read can complete. Check the sample ages and span to judge freshness. Within a group, `frame.groups[i].motors` follows the same slot order as commands. Each read sends the SDK's cached inventory fingerprint. If the daemon's inventory has changed, the read fails at once with ABORTED. Call `refresh_inventory` and read again.
 
 `robot.watch_latest_state` accumulates the latest telemetry values as they arrive. Its first update can contain only one device. A reconnect clears the values and increments the state's generation.
 
-For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. A reconnect marker identifies a gap between subscriptions.
+For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. If the daemon's inventory changes while the SDK subscribes, the subscription fails with ABORTED. A reconnect marker identifies a gap between subscriptions.
 
 ## Hands
 

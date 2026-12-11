@@ -29,7 +29,6 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
             motor_id: motor.motor_id,
             name: motor.spec.name.to_string(),
             coordinate: motor.spec.coordinate.clone(),
-            group: motor.group.to_string(),
             address: Some(MotorAddress {
                 bus: motor.spec.address.bus.to_string(),
                 id: motor.spec.address.id as u32,
@@ -65,13 +64,14 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
             name: group.name.to_string(),
             control_rate_hz: group.control_rate_hz,
             state: conversion::group_state(daemon.groups[&group.name].snapshot.read().state),
-            motors: group
+            motor_ids: group
                 .motors
                 .iter()
-                .map(|name| topology.motor(name).expect("group motors are resolved"))
-                .map(|motor| MotorAddress {
-                    bus: motor.spec.address.bus.to_string(),
-                    id: motor.spec.address.id as u32,
+                .map(|name| {
+                    topology
+                        .motor(name)
+                        .expect("group motors are resolved")
+                        .motor_id
                 })
                 .collect(),
         })

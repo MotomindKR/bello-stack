@@ -49,9 +49,11 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         group = robot.group("leg")
         hardware_server.service.inventory.motors[0].coordinate = "updated_hip"
         hardware_server.service.inventory.groups[0].layout_fingerprint = b"x" * 32
-        with pytest.raises(ProtocolError, match="layout"):
-            robot.state_frame(groups=(group,))
-        assert hardware_server.service.state_frame_calls == 1
+        hardware_server.service.inventory.inventory_fingerprint = b"j" * 32
+        with pytest.raises(RequestError) as stale:
+            robot.state_frame(groups=(group,), timeout=5.0)
+        assert stale.value.code == "ABORTED"
+        stale_calls = hardware_server.service.state_frame_calls
 
         updated = robot.refresh_inventory()
 
@@ -60,7 +62,7 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         assert "updated_hip" in robot.group("leg").coordinates
         with pytest.raises(ProtocolError, match="layout"):
             robot.state_frame(groups=(group,))
-        assert hardware_server.service.state_frame_calls == 1
+        assert hardware_server.service.state_frame_calls == stale_calls
         assert "updated_hip" in {motor.coordinate for motor in robot.state_frame().groups[0].motors}
         assert "hip" in {motor.coordinate for motor in original.motors}
 
@@ -103,7 +105,7 @@ def test_state_frame_rejects_group_from_another_robot(hardware_server: RunningSe
 
 def test_observations_and_commands_follow_advertised_slots(hardware_server: RunningServer) -> None:
     service = hardware_server.service
-    service.inventory.groups[0].motors.reverse()
+    service.inventory.groups[0].motor_ids.reverse()
     with Robot.connect(hardware_server.endpoint) as robot:
         group = robot.group()
         assert group.coordinates == ("knee", "hip")

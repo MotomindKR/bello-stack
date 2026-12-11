@@ -5,9 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::{
-    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorTarget, OrderedCommandFrame,
-};
+use bello_hardware_api::{CommandResult, GroupCause, GroupState, MotorTarget, OrderedCommandFrame};
 use bello_robot_description::{CoordinateState, KinematicModel};
 use bello_sim_can::SimBus;
 use robstride_emulator::emulator::{Emulator, MotorState};
@@ -20,7 +18,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::support::{
     config,
     process::ManagedProcess,
-    scenario::{self, HardwareClient},
+    scenario::{self, HardwareClient, Lease},
 };
 
 const GROUP: &str = "lower_body";
@@ -299,7 +297,7 @@ fn targets(position: [f64; 4]) -> Vec<MotorTarget> {
         .collect()
 }
 
-async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLeaseResponse> {
+async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<Lease> {
     let lease = scenario::acquire(client, GROUP, "cad-ankles-e2e", 10_000).await?;
     let mut raw = client.clone();
     let stale = raw
@@ -350,12 +348,18 @@ async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLea
 }
 
 async fn verify_feet(client: &HardwareClient, kinematics: &KinematicModel) -> Result<()> {
-    let fingerprint = scenario::layout_fingerprint(client, GROUP).await?;
+    let group_id = scenario::inventory(client)
+        .await?
+        .groups
+        .into_iter()
+        .find(|group| group.name == GROUP)
+        .context("missing lower_body group")?
+        .group_id;
     let coordinates = scenario::state_frame_when(client, Duration::from_secs(1), |frame| {
         let group = frame
             .groups
             .into_iter()
-            .find(|group| group.layout_fingerprint == fingerprint)?;
+            .find(|group| group.group_id == group_id)?;
         let coordinates: BTreeMap<_, _> = SLOTS
             .into_iter()
             .zip(group.motors)

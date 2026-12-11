@@ -108,11 +108,20 @@ imus:
     assert_eq!(frame.groups[0].status.group, "e2e_group");
     assert!(frame.imus.is_empty());
 
+    let stale = raw
+        .get_state_frame(GetStateFrameRequest {
+            exclude_imus: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(stale.code(), tonic::Code::Aborted);
+    let request = support::scenario::state_frame_request(&raw).await?;
     for imus in [vec![], vec!["body".into()]] {
         let incomplete = raw
             .get_state_frame(GetStateFrameRequest {
                 imus,
-                ..Default::default()
+                ..request.clone()
             })
             .await
             .unwrap_err();
@@ -122,7 +131,7 @@ imus:
         .get_state_frame(GetStateFrameRequest {
             imus: vec!["body".into()],
             exclude_imus: true,
-            ..Default::default()
+            ..request
         })
         .await
         .unwrap_err();
