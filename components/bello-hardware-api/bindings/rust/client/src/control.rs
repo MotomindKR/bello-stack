@@ -9,7 +9,7 @@ use tokio::task::JoinHandle;
 
 use crate::command::{CommandReceipt, CommandStream};
 use crate::duration::{check_rpc_deadline, requested_milliseconds};
-use crate::lease::{active_health, ensure_owned};
+use crate::lease::{Transition, active_health, ensure_owned};
 use crate::unary::UnaryClient;
 use crate::{CommandFrame, EnumValue, Error, GroupLease, GroupState, MotorGroup};
 
@@ -197,7 +197,7 @@ impl ControlSession {
         self.require_state(ControlState::Ready, "enable")?;
         self.check_renewal()?;
         self.state = ControlState::Uncertain;
-        self.lease.enable().await?;
+        self.lease.transition(Transition::Enable).await?;
         self.state = ControlState::Damped;
         Ok(())
     }
@@ -220,7 +220,10 @@ impl ControlSession {
         self.state = ControlState::Uncertain;
         let result = self
             .lease
-            .start(self.valid_for_ms, initial)
+            .transition(Transition::Start {
+                valid_for_ms: self.valid_for_ms,
+                targets: initial,
+            })
             .await
             .and_then(|()| {
                 self.check_renewal()?;
@@ -298,7 +301,7 @@ impl ControlSession {
     pub async fn damp(&mut self) -> Result<(), Error> {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
-        self.lease.damp().await?;
+        self.lease.transition(Transition::Damp).await?;
         self.state = ControlState::Damped;
         Ok(())
     }
@@ -307,7 +310,7 @@ impl ControlSession {
     pub async fn disable(&mut self) -> Result<(), Error> {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
-        self.lease.disable().await?;
+        self.lease.transition(Transition::Disable).await?;
         self.state = ControlState::Ready;
         Ok(())
     }
@@ -317,7 +320,7 @@ impl ControlSession {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
         self.check_renewal()?;
-        self.lease.recover().await?;
+        self.lease.transition(Transition::Recover).await?;
         self.state = ControlState::Ready;
         Ok(())
     }
