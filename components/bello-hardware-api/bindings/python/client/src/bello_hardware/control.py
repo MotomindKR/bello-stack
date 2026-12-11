@@ -327,21 +327,19 @@ class ControlSession:
 
     def enable(self) -> None:
         """Enable the drives with damping."""
-        with self._operation_lock:
-            self._require(ControlState.READY, "enable")
-            self._check_renewal()
-            self._set_state(ControlState.UNCERTAIN)
-            response = self._unary(
-                "enable group",
-                self._group._robot._stub.EnableGroup,
-                proto.EnableGroupRequest(
-                    group=self._group.name,
-                    lease_token=self._token,
-                    layout_fingerprint=self._group.layout_fingerprint,
-                ),
-            )
-            self._expect("enable", proto.GROUP_STATE_DAMPED, response.state)
-            self._set_state(ControlState.DAMPED)
+        self._transition(
+            "enable",
+            "enable group",
+            self._group._robot._stub.EnableGroup,
+            proto.EnableGroupRequest(
+                group=self._group.name,
+                lease_token=self._token,
+                layout_fingerprint=self._group.layout_fingerprint,
+            ),
+            ControlState.DAMPED,
+            renew=True,
+            source=ControlState.READY,
+        )
 
     def start(self, targets: Sequence[CoordinateTarget]) -> None:
         """Start from damping with an initial target and roll back to damping on failure."""
@@ -364,7 +362,7 @@ class ControlSession:
                         layout_fingerprint=self._group.layout_fingerprint,
                     ),
                 )
-                self._expect("start", proto.GROUP_STATE_RUNNING, response.state)
+                self._expect_any("start", (proto.GROUP_STATE_RUNNING,), response.state)
                 self._stream.mark_running()
             except BaseException as primary:
                 try:
@@ -400,40 +398,34 @@ class ControlSession:
 
     def damp(self) -> None:
         """Apply damping and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("damp")
-            response = self._unary(
-                "stop control",
-                self._group._robot._stub.StopControl,
-                proto.StopControlRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("damp", proto.GROUP_STATE_DAMPED, response.state)
-            self._set_state(ControlState.DAMPED)
+        self._transition(
+            "damp",
+            "stop control",
+            self._group._robot._stub.StopControl,
+            proto.StopControlRequest(group=self._group.name, lease_token=self._token),
+            ControlState.DAMPED,
+        )
 
     def disable(self) -> None:
         """Disable the drives and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("disable")
-            response = self._unary(
-                "disable group",
-                self._group._robot._stub.DisableGroup,
-                proto.DisableGroupRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("disable", proto.GROUP_STATE_IDLE, response.state)
-            self._set_state(ControlState.READY)
+        self._transition(
+            "disable",
+            "disable group",
+            self._group._robot._stub.DisableGroup,
+            proto.DisableGroupRequest(group=self._group.name, lease_token=self._token),
+            ControlState.READY,
+        )
 
     def recover(self) -> None:
         """Recover a faulted group to Idle and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("recover")
-            self._check_renewal()
-            response = self._unary(
-                "recover group",
-                self._group._robot._stub.RecoverGroup,
-                proto.RecoverGroupRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("recover", proto.GROUP_STATE_IDLE, response.state)
-            self._set_state(ControlState.READY)
+        self._transition(
+            "recover",
+            "recover group",
+            self._group._robot._stub.RecoverGroup,
+            proto.RecoverGroupRequest(group=self._group.name, lease_token=self._token),
+            ControlState.READY,
+            renew=True,
+        )
 
     def release(self) -> None:
         """Release the lease. The daemon applies damping if the group is running."""
@@ -539,9 +531,6 @@ class ControlSession:
         except grpc.RpcError as error:
             raise control_rpc_error(operation, error) from error
 
-    def _expect(self, operation: str, expected: proto.GroupState, actual_value: int) -> None:
-        self._expect_any(operation, (expected,), actual_value)
-
     def _expect_any(
         self,
         operation: str,
@@ -580,11 +569,30 @@ class ControlSession:
                     else ControlState.UNCERTAIN
                 )
 
-    def _begin_transition(self, operation: str) -> None:
-        if self.session_state == ControlState.CLOSED:
-            raise self._invalid(operation)
-        self._close_stream()
-        self._set_state(ControlState.UNCERTAIN)
+    def _transition(
+        self,
+        operation: str,
+        rpc: str,
+        method: Any,
+        request: Any,
+        result: ControlState,
+        *,
+        renew: bool = False,
+        source: ControlState | None = None,
+    ) -> None:
+        with self._operation_lock:
+            state = self.session_state
+            if state == ControlState.CLOSED or (source is not None and state != source):
+                raise self._invalid(operation)
+            if renew:
+                self._check_renewal()
+            self._close_stream()
+            self._set_state(ControlState.UNCERTAIN)
+            response = self._unary(rpc, method, request)
+            damped = result == ControlState.DAMPED
+            expected = proto.GROUP_STATE_DAMPED if damped else proto.GROUP_STATE_IDLE
+            self._expect_any(operation, (expected,), response.state)
+            self._set_state(result)
 
     def _close_stream(self) -> None:
         with self._state_lock:
