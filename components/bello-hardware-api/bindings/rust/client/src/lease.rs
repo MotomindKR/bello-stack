@@ -68,12 +68,6 @@ impl GroupLease {
                 HardwareServiceClient::acquire_lease,
             )
             .await?;
-        if response.group != group {
-            return Err(Error::Protocol(format!(
-                "lease response group {:?} does not match requested group {:?}",
-                response.group, group
-            )));
-        }
         if response.token.is_empty() {
             return Err(Error::Protocol(
                 "lease response contains an empty token".into(),
@@ -87,7 +81,7 @@ impl GroupLease {
         });
         Ok(Self {
             rpc,
-            group: response.group,
+            group: group.into(),
             token: response.token,
             fingerprint,
             health,
@@ -213,17 +207,6 @@ impl GroupLease {
             )
             .await
             .map_err(|error| self.rpc_error(error))?;
-        if response.group != self.group {
-            return Err(Error::Protocol(format!(
-                "renew response group {:?} does not match lease group {:?}",
-                response.group, self.group
-            )));
-        }
-        if response.token != self.token {
-            return Err(Error::Protocol(
-                "renew response changed the lease token".into(),
-            ));
-        }
         let renewed = conservative_deadline(request_started, response.expires_in_ms)?;
         self.health.send_if_modified(|health| {
             if matches!(health.status, LeaseStatus::Active | LeaseStatus::Expired) {

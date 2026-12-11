@@ -433,7 +433,8 @@ message AcquireLeaseRequest {
 }
 
 message AcquireLeaseResponse {
-  string group = 1;
+  reserved 1;
+  reserved "group";
   string token = 2;
   uint64 expires_in_ms = 3;
 }
@@ -445,8 +446,8 @@ message RenewLeaseRequest {
 }
 
 message RenewLeaseResponse {
-  string group = 1;
-  string token = 2;
+  reserved 1, 2;
+  reserved "group", "token";
   uint64 expires_in_ms = 3;
 }
 

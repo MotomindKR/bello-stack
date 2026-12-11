@@ -668,14 +668,12 @@ class AcquireLeaseRequest(_message.Message):
     def __init__(self, group: _Optional[str] = ..., client_name: _Optional[str] = ..., requested_duration_ms: _Optional[int] = ...) -> None: ...
 
 class AcquireLeaseResponse(_message.Message):
-    __slots__ = ("group", "token", "expires_in_ms")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("token", "expires_in_ms")
     TOKEN_FIELD_NUMBER: _ClassVar[int]
     EXPIRES_IN_MS_FIELD_NUMBER: _ClassVar[int]
-    group: str
     token: str
     expires_in_ms: int
-    def __init__(self, group: _Optional[str] = ..., token: _Optional[str] = ..., expires_in_ms: _Optional[int] = ...) -> None: ...
+    def __init__(self, token: _Optional[str] = ..., expires_in_ms: _Optional[int] = ...) -> None: ...
 
 class RenewLeaseRequest(_message.Message):
     __slots__ = ("token", "requested_duration_ms")
@@ -686,14 +684,10 @@ class RenewLeaseRequest(_message.Message):
     def __init__(self, token: _Optional[str] = ..., requested_duration_ms: _Optional[int] = ...) -> None: ...
 
 class RenewLeaseResponse(_message.Message):
-    __slots__ = ("group", "token", "expires_in_ms")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
-    TOKEN_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("expires_in_ms",)
     EXPIRES_IN_MS_FIELD_NUMBER: _ClassVar[int]
-    group: str
-    token: str
     expires_in_ms: int
-    def __init__(self, group: _Optional[str] = ..., token: _Optional[str] = ..., expires_in_ms: _Optional[int] = ...) -> None: ...
+    def __init__(self, expires_in_ms: _Optional[int] = ...) -> None: ...
 
 class ReleaseLeaseRequest(_message.Message):
     __slots__ = ("token",)

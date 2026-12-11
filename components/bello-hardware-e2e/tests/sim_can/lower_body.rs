@@ -5,9 +5,8 @@ use anyhow::{Context, Result, bail};
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, CommandPolicyAction, CommandResult, EnableGroupRequest,
-    ListHardwareRequest, MotorTarget, OrderedCommandFrame, StartControlRequest, StopControlRequest,
-    WatchTelemetryRequest,
+    CommandPolicyAction, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorTarget,
+    OrderedCommandFrame, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -57,14 +56,8 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     .await?;
     wait_for_named_motors_online(&mut client, &fixture.motor_names, Duration::from_secs(5)).await?;
 
-    let lease = client
-        .acquire_lease(AcquireLeaseRequest {
-            group: GROUP.into(),
-            client_name: "canonical-lower-body-e2e".into(),
-            requested_duration_ms: 10_000,
-        })
-        .await?
-        .into_inner();
+    let lease =
+        support::scenario::acquire(&client, GROUP, "canonical-lower-body-e2e", 10_000).await?;
     let fingerprint = support::scenario::layout_fingerprint(&client, GROUP).await?;
     client
         .enable_group(EnableGroupRequest {

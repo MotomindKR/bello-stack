@@ -5,9 +5,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::{
-    AcquireLeaseResponse, CommandResult, GroupCause, GroupState, MotorTarget, OrderedCommandFrame,
-};
+use bello_hardware_api::{CommandResult, GroupCause, GroupState, MotorTarget, OrderedCommandFrame};
 use bello_robot_description::{CoordinateState, KinematicModel};
 use bello_sim_can::SimBus;
 use robstride_emulator::emulator::{Emulator, MotorState};
@@ -20,7 +18,7 @@ use tokio_stream::wrappers::ReceiverStream;
 use super::support::{
     config,
     process::ManagedProcess,
-    scenario::{self, HardwareClient},
+    scenario::{self, HardwareClient, Lease},
 };
 
 const GROUP: &str = "lower_body";
@@ -299,7 +297,7 @@ fn targets(position: [f64; 4]) -> Vec<MotorTarget> {
         .collect()
 }
 
-async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<AcquireLeaseResponse> {
+async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<Lease> {
     let lease = scenario::acquire(client, GROUP, "cad-ankles-e2e", 10_000).await?;
     let mut raw = client.clone();
     let stale = raw

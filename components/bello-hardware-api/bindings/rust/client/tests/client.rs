@@ -539,7 +539,6 @@ impl HardwareService for FakeHardware {
             .acquired
             .push(request.into_inner());
         Ok(Response::new(AcquireLeaseResponse {
-            group: GROUP.into(),
             token: TOKEN.into(),
             expires_in_ms: self.settings.acquire_expires_ms.load(Ordering::Relaxed),
         }))
@@ -571,11 +570,7 @@ impl HardwareService for FakeHardware {
         ))
         .await;
         self.settings.renew_in_flight.store(false, Ordering::SeqCst);
-        Ok(Response::new(RenewLeaseResponse {
-            group: GROUP.into(),
-            token: TOKEN.into(),
-            expires_in_ms,
-        }))
+        Ok(Response::new(RenewLeaseResponse { expires_in_ms }))
     }
 
     async fn release_lease(

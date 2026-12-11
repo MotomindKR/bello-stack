@@ -122,11 +122,9 @@ impl HardwareService for HardwareGrpc {
             .daemon
             .acquire_lease(&group, &request.client_name, request.requested_duration_ms)
             .map_err(lease_status)?;
-        let (group, token, expires_in_ms) = lease_fields(lease);
         Ok(Response::new(AcquireLeaseResponse {
-            group,
-            token,
-            expires_in_ms,
+            token: lease.token.to_string(),
+            expires_in_ms: expires_in_ms(&lease),
         }))
     }
 
@@ -140,11 +138,8 @@ impl HardwareService for HardwareGrpc {
             .daemon
             .renew_lease(token, request.requested_duration_ms)
             .map_err(lease_status)?;
-        let (group, token, expires_in_ms) = lease_fields(lease);
         Ok(Response::new(RenewLeaseResponse {
-            group,
-            token,
-            expires_in_ms,
+            expires_in_ms: expires_in_ms(&lease),
         }))
     }
 
@@ -367,16 +362,11 @@ fn operation_status(error: anyhow::Error) -> Status {
     Status::internal(error.to_string())
 }
 
-fn lease_fields(lease: crate::lease::Lease) -> (String, String, u64) {
-    let expires_in_ms = lease
+fn expires_in_ms(lease: &crate::lease::Lease) -> u64 {
+    lease
         .expires
         .saturating_duration_since(Instant::now())
-        .as_millis() as u64;
-    (
-        lease.group.to_string(),
-        lease.token.to_string(),
-        expires_in_ms,
-    )
+        .as_millis() as u64
 }
 
 macro_rules! impl_transition_response {

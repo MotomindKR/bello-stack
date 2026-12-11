@@ -16,9 +16,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, EnableGroupRequest, GetStateFrameRequest, GroupState, MotorTarget,
-    OrderedCommandFrame, RenewLeaseRequest, StartControlRequest, StopControlRequest,
-    WatchTelemetryRequest,
+    EnableGroupRequest, GetStateFrameRequest, GroupState, MotorTarget, OrderedCommandFrame,
+    RenewLeaseRequest, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
 };
 use robstride_protocol::{
     ControlCommand, Feedback, Frame, MotorParams, control_frame, feedback_frame, parse_feedback,
@@ -400,14 +399,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         &mut emulator,
     )
     .await?;
-    let lease = client
-        .acquire_lease(AcquireLeaseRequest {
-            group: GROUP.into(),
-            client_name: "latency-probe".into(),
-            requested_duration_ms: 10_000,
-        })
-        .await?
-        .into_inner();
+    let lease = support::scenario::acquire(&client, GROUP, "latency-probe", 10_000).await?;
     let hardware = support::scenario::inventory(&client).await?;
     let fingerprint = &hardware.groups[0].layout_fingerprint;
     let startup: Result<()> = async {

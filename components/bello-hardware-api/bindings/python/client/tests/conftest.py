@@ -157,11 +157,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         del context
         self.lifecycle_calls.append("AcquireLease")
         duration = request.requested_duration_ms or 200
-        return proto.AcquireLeaseResponse(
-            group=request.group,
-            token=self.token,
-            expires_in_ms=duration,
-        )
+        return proto.AcquireLeaseResponse(token=self.token, expires_in_ms=duration)
 
     def RenewLease(self, request: Any, context: Any) -> proto.RenewLeaseResponse:
         with self.lock:
@@ -169,11 +165,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         if self.renew_failure is not None:
             context.abort(self.renew_failure, "test renewal failure")
         duration = request.requested_duration_ms or 200
-        return proto.RenewLeaseResponse(
-            group="leg",
-            token=self.token,
-            expires_in_ms=duration,
-        )
+        return proto.RenewLeaseResponse(expires_in_ms=duration)
 
     def ReleaseLease(self, request: Any, context: Any) -> proto.ReleaseLeaseResponse:
         del request

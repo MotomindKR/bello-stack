@@ -1,12 +1,12 @@
 use crate::support::{
     power::{RunningGroup, iwc},
-    scenario::{CommandStream, HardwareClient, inventory},
+    scenario::{CommandStream, HardwareClient, Lease, inventory},
     sim,
 };
 use anyhow::{Context, Result};
 use bello_hardware_api as api;
+use bello_hardware_api::RenewLeaseRequest;
 use bello_hardware_api::camera::{self, monotonic_ns, sim_pipe};
-use bello_hardware_api::{AcquireLeaseResponse, RenewLeaseRequest};
 use gst::prelude::*;
 use std::path::{Path, PathBuf};
 use std::{fs, io::Write, time::Duration};
@@ -128,7 +128,7 @@ async fn restart_and_check(
     socket: &Path,
     directory: &Path,
     hardware: &mut HardwareClient,
-    lease: &AcquireLeaseResponse,
+    lease: &Lease,
 ) -> Result<()> {
     let calibration = fixture_camera(directory)?;
     let now = monotonic_ns();

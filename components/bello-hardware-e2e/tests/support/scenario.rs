@@ -4,8 +4,8 @@ use anyhow::{Context, Result, anyhow, bail};
 #[cfg(unix)]
 use bello_hardware_api::WatchTelemetryRequest;
 use bello_hardware_api::{
-    self as proto, AcquireLeaseResponse, DeviceState, GetStateFrameRequest, GetStateFrameResponse,
-    GroupCause, GroupState, MotorTarget, hardware_service_client::HardwareServiceClient,
+    self as proto, DeviceState, GetStateFrameRequest, GetStateFrameResponse, GroupCause,
+    GroupState, MotorTarget, hardware_service_client::HardwareServiceClient,
     watch_telemetry_response::Payload,
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
@@ -24,6 +24,11 @@ const MOTORS: [&str; 2] = ["e2e_motor_1", "e2e_motor_2"];
 const PROCESS_POLL: Duration = Duration::from_millis(50);
 
 pub type HardwareClient = HardwareServiceClient<Channel>;
+
+pub struct Lease {
+    pub group: String,
+    pub token: String,
+}
 
 pub async fn connect(
     endpoint: &str,
@@ -350,13 +355,13 @@ fn ergonomic_frame(
 pub struct CommandStream(JoinHandle<()>);
 
 impl CommandStream {
-    pub async fn start(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<Self> {
+    pub async fn start(client: &HardwareClient, lease: &Lease) -> Result<Self> {
         Self::with_commands(client, lease, command()).await
     }
 
     pub async fn with_commands(
         client: &HardwareClient,
-        lease: &AcquireLeaseResponse,
+        lease: &Lease,
         targets: Vec<MotorTarget>,
     ) -> Result<Self> {
         let (tx, rx) = mpsc::channel(1);
@@ -401,8 +406,8 @@ pub async fn acquire(
     group: &str,
     owner: &str,
     duration_ms: u64,
-) -> Result<AcquireLeaseResponse> {
-    Ok(client
+) -> Result<Lease> {
+    let token = client
         .clone()
         .acquire_lease(proto::AcquireLeaseRequest {
             group: group.into(),
@@ -410,7 +415,12 @@ pub async fn acquire(
             requested_duration_ms: duration_ms,
         })
         .await?
-        .into_inner())
+        .into_inner()
+        .token;
+    Ok(Lease {
+        group: group.into(),
+        token,
+    })
 }
 
 pub async fn inventory(client: &HardwareClient) -> Result<proto::ListHardwareResponse> {
@@ -433,7 +443,7 @@ pub async fn layout_fingerprint(client: &HardwareClient, group: &str) -> Result<
 
 pub async fn bind_commands(
     client: &HardwareClient,
-    lease: &AcquireLeaseResponse,
+    lease: &Lease,
 ) -> Result<proto::StreamCommandsRequest> {
     Ok(proto::StreamCommandsRequest {
         payload: Some(proto::stream_commands_request::Payload::Bind(
@@ -452,7 +462,7 @@ pub fn ordered_frame(frame: proto::OrderedCommandFrame) -> proto::StreamCommands
     }
 }
 
-pub async fn enable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn enable(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .enable_group(proto::EnableGroupRequest {
@@ -465,7 +475,7 @@ pub async fn enable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Re
         .state())
 }
 
-pub async fn recover(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn recover(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .recover_group(proto::RecoverGroupRequest {
@@ -477,7 +487,7 @@ pub async fn recover(client: &HardwareClient, lease: &AcquireLeaseResponse) -> R
         .state())
 }
 
-pub async fn disable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn disable(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .disable_group(proto::DisableGroupRequest {
@@ -489,7 +499,7 @@ pub async fn disable(client: &HardwareClient, lease: &AcquireLeaseResponse) -> R
         .state())
 }
 
-pub async fn stop(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Result<GroupState> {
+pub async fn stop(client: &HardwareClient, lease: &Lease) -> Result<GroupState> {
     Ok(client
         .clone()
         .stop_control(proto::StopControlRequest {
@@ -503,7 +513,7 @@ pub async fn stop(client: &HardwareClient, lease: &AcquireLeaseResponse) -> Resu
 
 pub async fn start_control(
     client: &HardwareClient,
-    lease: &AcquireLeaseResponse,
+    lease: &Lease,
     valid_for_ms: u64,
     targets: Vec<MotorTarget>,
 ) -> Result<GroupState> {
