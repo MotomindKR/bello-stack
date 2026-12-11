@@ -15,6 +15,12 @@ def test_unix_socket_connection(unix_hardware_server: _RunningServer) -> None:
         assert robot.inventory.group_names == ("leg",)
 
 
+def test_endpoint_requires_a_scheme(hardware_server: _RunningServer) -> None:
+    bare = hardware_server.endpoint.removeprefix("http://")
+    with pytest.raises(ValueError, match="must start with http://, https://, or unix://"):
+        Robot.connect(bare)
+
+
 def test_tls_credentials_require_a_complete_client_identity() -> None:
     with pytest.raises(ValueError, match="provided together"):
         TlsCredentials(client_certificate=b"certificate")
