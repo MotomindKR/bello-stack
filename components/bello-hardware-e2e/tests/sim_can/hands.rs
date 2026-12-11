@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use bello_hardware_api::{
-    self as api, GetStateFrameRequest, GroupCause, GroupState, MotorTarget, SetHandPositionsRequest,
+    self as api, GroupCause, GroupState, MotorTarget, SetHandPositionsRequest,
 };
 use bello_sim_can::{SimSocket, StandardFrame, WireFrame};
 use robstride_emulator::emulator::Emulator;
@@ -86,10 +86,11 @@ async fn emulate(
 }
 
 async fn expect_hand_fault(client: &HardwareClient, cause: GroupCause) -> Result<()> {
+    let request = scenario::state_frame_request(client).await?;
     let frame = scenario::poll_until(Duration::from_secs(2), async || {
         let frame = client
             .clone()
-            .get_state_frame(GetStateFrameRequest::default())
+            .get_state_frame(request.clone())
             .await?
             .into_inner();
         Ok((frame.groups[0].state() == GroupState::Fault).then_some(frame))

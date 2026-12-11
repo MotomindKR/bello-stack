@@ -80,11 +80,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
         let request = request.into_inner();
-        if request.inventory_fingerprint != self.daemon.topology.inventory_fingerprint {
-            return Err(Status::failed_precondition(
-                "telemetry inventory changed; refresh inventory",
-            ));
-        }
+        self.check_inventory(&request.inventory_fingerprint)?;
         self.validate_telemetry_selectors(&request)?;
         Ok(Response::new(telemetry_stream::watch(
             self.daemon.clone(),
@@ -98,6 +94,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<GetStateFrameRequest>,
     ) -> Result<Response<GetStateFrameResponse>, Status> {
         let request = request.into_inner();
+        self.check_inventory(&request.inventory_fingerprint)?;
         self.validate_state_frame_selectors(&request)?;
         state_frame::get(&self.daemon, &request)
             .map(Response::new)
@@ -252,6 +249,15 @@ impl HardwareGrpc {
                 .group_operation(&group_name, lease_token, action)
                 .await,
         )
+    }
+
+    fn check_inventory(&self, fingerprint: &[u8]) -> Result<(), Status> {
+        if fingerprint != self.daemon.topology.inventory_fingerprint {
+            return Err(Status::failed_precondition(
+                "inventory changed; refresh inventory",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_telemetry_selectors(&self, request: &WatchTelemetryRequest) -> Result<(), Status> {

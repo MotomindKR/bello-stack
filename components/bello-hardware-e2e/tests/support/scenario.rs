@@ -105,10 +105,11 @@ pub async fn queued_feedback_keeps_its_age(
     wait_for_motors_online(&client, deadline, daemon, emulator).await?;
     let lease = acquire(&client, GROUP, "queued-feedback", 10_000).await?;
     require_state(enable(&client, &lease).await?, GroupState::Damped)?;
+    let request = state_frame_request(&client).await?;
 
     let before_pause = Instant::now();
     let captured_before_pause = client
-        .get_state_frame(GetStateFrameRequest::default())
+        .get_state_frame(request.clone())
         .await?
         .into_inner()
         .captured_monotonic_ns;
@@ -137,7 +138,7 @@ pub async fn queued_feedback_keeps_its_age(
     timeout(deadline, async {
         loop {
             let frame = client
-                .get_state_frame(GetStateFrameRequest::default())
+                .get_state_frame(request.clone())
                 .await?
                 .into_inner();
             let group = &frame.groups[0];
@@ -431,6 +432,13 @@ pub async fn inventory(client: &HardwareClient) -> Result<proto::ListHardwareRes
         .into_inner())
 }
 
+pub async fn state_frame_request(client: &HardwareClient) -> Result<GetStateFrameRequest> {
+    Ok(GetStateFrameRequest {
+        inventory_fingerprint: inventory(client).await?.inventory_fingerprint,
+        ..Default::default()
+    })
+}
+
 pub async fn layout_fingerprint(client: &HardwareClient, group: &str) -> Result<Vec<u8>> {
     Ok(inventory(client)
         .await?
@@ -713,12 +721,9 @@ pub async fn state_frame_when<T>(
     duration: Duration,
     read: impl Fn(GetStateFrameResponse) -> Option<T>,
 ) -> Result<T> {
+    let request = state_frame_request(client).await?;
     poll_until(duration, async || {
-        match client
-            .clone()
-            .get_state_frame(GetStateFrameRequest::default())
-            .await
-        {
+        match client.clone().get_state_frame(request.clone()).await {
             Ok(frame) => Ok(read(frame.into_inner())),
             Err(status) if status.code() == tonic::Code::FailedPrecondition => Ok(None),
             Err(status) => Err(status.into()),

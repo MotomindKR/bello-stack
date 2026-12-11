@@ -237,6 +237,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     sleep(Duration::from_millis(180)).await;
     let frame = client
         .get_state_frame(GetStateFrameRequest {
+            inventory_fingerprint: inventory.inventory_fingerprint.clone(),
             group_ids: vec![inventory.groups[0].group_id],
             ..Default::default()
         })
@@ -301,6 +302,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
     );
     let state = client
         .get_state_frame(GetStateFrameRequest {
+            inventory_fingerprint: inventory.inventory_fingerprint.clone(),
             group_ids: vec![inventory.groups[0].group_id],
             ..Default::default()
         })
@@ -319,6 +321,7 @@ async fn periodic_300hz_transmission_preserves_expiry_and_reporting() -> Result<
         loop {
             let inventory = client
                 .get_state_frame(GetStateFrameRequest {
+                    inventory_fingerprint: inventory.inventory_fingerprint.clone(),
                     group_ids: vec![inventory.groups[0].group_id],
                     ..Default::default()
                 })
@@ -430,6 +433,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
     if let Err(error) = startup {
         let frame = client
             .get_state_frame(GetStateFrameRequest {
+                inventory_fingerprint: hardware.inventory_fingerprint.clone(),
                 group_ids: vec![hardware.groups[0].group_id],
                 ..Default::default()
             })

@@ -972,14 +972,16 @@ class WatchTelemetryResponse(_message.Message):
     def __init__(self, monotonic_ns: _Optional[int] = ..., motor: _Optional[_Union[MotorTelemetry, _Mapping]] = ..., imu: _Optional[_Union[ImuTelemetry, _Mapping]] = ..., group: _Optional[_Union[GroupTelemetry, _Mapping]] = ..., health: _Optional[_Union[HealthTelemetry, _Mapping]] = ..., command_policy: _Optional[_Union[CommandPolicyTelemetry, _Mapping]] = ..., power_board: _Optional[_Union[PowerBoardTelemetry, _Mapping]] = ...) -> None: ...
 
 class GetStateFrameRequest(_message.Message):
-    __slots__ = ("group_ids", "imus", "exclude_imus")
+    __slots__ = ("inventory_fingerprint", "group_ids", "imus", "exclude_imus")
+    INVENTORY_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     GROUP_IDS_FIELD_NUMBER: _ClassVar[int]
     IMUS_FIELD_NUMBER: _ClassVar[int]
     EXCLUDE_IMUS_FIELD_NUMBER: _ClassVar[int]
+    inventory_fingerprint: bytes
     group_ids: _containers.RepeatedScalarFieldContainer[int]
     imus: _containers.RepeatedScalarFieldContainer[str]
     exclude_imus: bool
-    def __init__(self, group_ids: _Optional[_Iterable[int]] = ..., imus: _Optional[_Iterable[str]] = ..., exclude_imus: _Optional[bool] = ...) -> None: ...
+    def __init__(self, inventory_fingerprint: _Optional[bytes] = ..., group_ids: _Optional[_Iterable[int]] = ..., imus: _Optional[_Iterable[str]] = ..., exclude_imus: _Optional[bool] = ...) -> None: ...
 
 class StateMotor(_message.Message):
     __slots__ = ("position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "sample_monotonic_ns", "sample_age_ns")
@@ -1020,9 +1022,8 @@ class StateImu(_message.Message):
     def __init__(self, imu_name: _Optional[str] = ..., orientation: _Optional[_Union[Quaternion, _Mapping]] = ..., angular_velocity: _Optional[_Union[Vector3, _Mapping]] = ..., linear_acceleration: _Optional[_Union[Vector3, _Mapping]] = ..., device_timestamp_ms: _Optional[int] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
 
 class StateGroup(_message.Message):
-    __slots__ = ("group_id", "layout_fingerprint", "motors", "state", "command_count", "control_tick", "jitter_us", "detail", "cause", "sample_monotonic_ns", "sample_age_ns")
+    __slots__ = ("group_id", "motors", "state", "command_count", "control_tick", "jitter_us", "detail", "cause", "sample_monotonic_ns", "sample_age_ns")
     GROUP_ID_FIELD_NUMBER: _ClassVar[int]
-    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     MOTORS_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     COMMAND_COUNT_FIELD_NUMBER: _ClassVar[int]
@@ -1033,7 +1034,6 @@ class StateGroup(_message.Message):
     SAMPLE_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_AGE_NS_FIELD_NUMBER: _ClassVar[int]
     group_id: int
-    layout_fingerprint: bytes
     motors: _containers.RepeatedCompositeFieldContainer[StateMotor]
     state: GroupState
     command_count: int
@@ -1043,7 +1043,7 @@ class StateGroup(_message.Message):
     cause: GroupCause
     sample_monotonic_ns: int
     sample_age_ns: int
-    def __init__(self, group_id: _Optional[int] = ..., layout_fingerprint: _Optional[bytes] = ..., motors: _Optional[_Iterable[_Union[StateMotor, _Mapping]]] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
+    def __init__(self, group_id: _Optional[int] = ..., motors: _Optional[_Iterable[_Union[StateMotor, _Mapping]]] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
 
 class GetStateFrameResponse(_message.Message):
     __slots__ = ("captured_monotonic_ns", "imus", "groups", "oldest_sample_age_ns", "sample_span_ns")

@@ -18,7 +18,6 @@ struct CollectedImu {
 
 struct CollectedGroup {
     group_id: u32,
-    layout_fingerprint: [u8; 32],
     motors: Vec<TimedFeedback>,
     updated: Instant,
     snapshot: GroupSnapshot,
@@ -75,7 +74,6 @@ fn collect(
         let snapshot = daemon.groups[&group.name].snapshot.read().clone();
         group_states.push(CollectedGroup {
             group_id: group.group_id,
-            layout_fingerprint: group.layout_fingerprint,
             motors,
             updated: snapshot.updated?,
             snapshot,
@@ -119,7 +117,6 @@ fn collect(
             sample_times.push(sample_monotonic_ns);
             StateGroup {
                 group_id: group.group_id,
-                layout_fingerprint: group.layout_fingerprint.to_vec(),
                 motors: group
                     .motors
                     .into_iter()

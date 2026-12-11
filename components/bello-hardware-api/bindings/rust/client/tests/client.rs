@@ -1922,7 +1922,6 @@ fn complete_state_frame() -> GetStateFrameResponse {
         sample_span_ns: 5,
         groups: vec![StateGroup {
             group_id: 1,
-            layout_fingerprint: vec![3; 32],
             motors: vec![StateMotor {
                 sample_monotonic_ns: 94,
                 sample_age_ns: 6,
@@ -1988,7 +1987,10 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
             recorded
                 .state_frame_requests
                 .iter()
-                .all(|req| req.group_ids == [1] && req.imus == ["test_imu"] && !req.exclude_imus)
+                .all(|req| req.inventory_fingerprint == [4; 32]
+                    && req.group_ids == [1]
+                    && req.imus == ["test_imu"]
+                    && !req.exclude_imus)
         );
         assert!(recorded.telemetry.is_empty());
     }
@@ -2094,20 +2096,17 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
     let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
     let mut incomplete = complete_state_frame();
     incomplete.groups[0].motors.clear();
-    let mut stale = complete_state_frame();
-    stale.groups[0].layout_fingerprint[0] ^= 1;
     let mut duplicate = complete_state_frame();
     duplicate.groups.push(duplicate.groups[0].clone());
     let mut missing_vector = complete_state_frame();
     missing_vector.imus[0].angular_velocity = None;
     server.state.lock().unwrap().state_frame_replies.extend([
         Ok(incomplete),
-        Ok(stale),
         Ok(duplicate),
         Ok(missing_vector),
         Err(Status::unavailable("offline")),
     ]);
-    for _ in 0..4 {
+    for _ in 0..3 {
         assert!(matches!(
             robot.state_frame(Default::default()).await,
             Err(Error::Protocol(_))
@@ -2117,7 +2116,7 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
         robot.state_frame(Default::default()).await,
         Err(Error::Unavailable(_))
     ));
-    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 5);
+    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 4);
     let options = StateFrameOptions {
         timeout: Duration::from_millis(40),
         ..Default::default()

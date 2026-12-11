@@ -348,12 +348,18 @@ async fn start(client: &HardwareClient, position: [f64; 4]) -> Result<Lease> {
 }
 
 async fn verify_feet(client: &HardwareClient, kinematics: &KinematicModel) -> Result<()> {
-    let fingerprint = scenario::layout_fingerprint(client, GROUP).await?;
+    let group_id = scenario::inventory(client)
+        .await?
+        .groups
+        .into_iter()
+        .find(|group| group.name == GROUP)
+        .context("missing lower_body group")?
+        .group_id;
     let coordinates = scenario::state_frame_when(client, Duration::from_secs(1), |frame| {
         let group = frame
             .groups
             .into_iter()
-            .find(|group| group.layout_fingerprint == fingerprint)?;
+            .find(|group| group.group_id == group_id)?;
         let coordinates: BTreeMap<_, _> = SLOTS
             .into_iter()
             .zip(group.motors)

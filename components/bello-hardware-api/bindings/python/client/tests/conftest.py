@@ -290,6 +290,10 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
             state = self.state
             command_count = self.command_count
             captured = self.state_frame_calls * 10_000
+        if request.inventory_fingerprint != self.inventory.inventory_fingerprint:
+            context.abort(
+                grpc.StatusCode.FAILED_PRECONDITION, "inventory changed; refresh inventory"
+            )
         if failure is not None:
             context.abort(failure, "test state frame failure")
         if incomplete:
@@ -302,7 +306,6 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
             self.inventory.groups[0].group_id
         ]
         frame.groups[0].group_id = self.inventory.groups[0].group_id
-        frame.groups[0].layout_fingerprint = self.inventory.groups[0].layout_fingerprint
         if request.exclude_imus:
             frame.ClearField("imus")
         return frame
@@ -332,7 +335,6 @@ def state_frame(
         groups=[
             proto.StateGroup(
                 group_id=7,
-                layout_fingerprint=bytes(range(32)),
                 motors=[
                     proto.StateMotor(
                         position=0.25,

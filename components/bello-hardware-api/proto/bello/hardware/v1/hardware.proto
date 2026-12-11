@@ -630,6 +630,7 @@ message WatchTelemetryResponse {
 }
 
 message GetStateFrameRequest {
+  bytes inventory_fingerprint = 4;
   repeated uint32 group_ids = 1;
   // Empty selects all configured IMUs unless exclude_imus is true.
   repeated string imus = 2;
@@ -660,7 +661,8 @@ message StateImu {
 
 message StateGroup {
   uint32 group_id = 1;
-  bytes layout_fingerprint = 2;
+  reserved 2;
+  reserved "layout_fingerprint";
   repeated StateMotor motors = 3;
   GroupState state = 4;
   uint64 command_count = 5;
