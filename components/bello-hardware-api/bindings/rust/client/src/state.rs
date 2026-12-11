@@ -404,7 +404,6 @@ impl RobotStates {
                 reconnect_delay: options.reconnect_delay,
                 ..Default::default()
             },
-            crate::error::is_unavailable,
         )
         .await?;
         Ok(Self {

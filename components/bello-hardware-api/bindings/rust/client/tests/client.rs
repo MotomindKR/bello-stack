@@ -2288,7 +2288,7 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         Status::unavailable("disabled retry"),
         Status::invalid_argument("invalid selector"),
         Status::unavailable("starting up"),
-        Status::unavailable("still starting"),
+        Status::deadline_exceeded("still starting"),
     ]);
     let disabled = TelemetryOptions {
         reconnect_on_unavailable: false,
