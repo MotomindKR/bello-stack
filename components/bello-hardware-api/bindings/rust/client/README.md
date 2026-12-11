@@ -98,6 +98,8 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 
 Each lease, lifecycle, and `set_hand_positions` RPC has a five-second deadline. Set `ControlOptions::rpc_timeout` to change it. The command stream has no deadline.
 
+Dropping a session that you did not release stops renewal, closes the command stream, and releases the lease in the background on the current Tokio runtime. The daemon then damps a running group. A dropped session cannot report a failed release, and a runtime that shuts down first cancels the release. Await `release()` when you need the result. Outside a Tokio runtime, a dropped session keeps its lease until the lease expires.
+
 For observations in target order, pass `groups: vec![group.clone()]` to `robot.state_frame(options)` and read `frame.groups[0].motors`. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
 A rejection closes the command stream. If the start RPC fails or the command stream becomes uncertain during start, the SDK attempts to return the group to damping. Check `session_state()` for the current session state. After confirmed damping, call `start` with a fresh initial frame. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)

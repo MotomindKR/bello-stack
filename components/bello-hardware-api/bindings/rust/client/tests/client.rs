@@ -1273,6 +1273,51 @@ async fn stalled_lifecycle_rpcs_obey_the_control_deadline() {
 }
 
 #[tokio::test]
+async fn dropping_a_session_releases_its_lease_once() {
+    let server = FakeServer::start().await;
+    let (control, _) = running_control(&server, ControlOptions::new("dropped")).await;
+    drop(control);
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.state.lock().unwrap().released.is_empty() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("dropping a session releases its lease");
+    assert_eq!(server.settings.group_state(), GroupState::Damped);
+
+    let (control, _) = running_control(&server, ControlOptions::new("released")).await;
+    control.release().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let released = server.state.lock().unwrap().released.clone();
+    assert_eq!(released.len(), 2);
+    assert!(released.iter().all(|request| request.token == TOKEN));
+    server.stop().await;
+}
+
+#[test]
+fn dropping_a_session_outside_a_runtime_leaves_the_lease_to_expire() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (server, control) = runtime.block_on(async {
+        let server = FakeServer::start().await;
+        let robot = Robot::connect(&server.endpoint).await.unwrap();
+        let control = robot
+            .group(Some(GROUP))
+            .unwrap()
+            .acquire_control("outside-runtime")
+            .await
+            .unwrap();
+        (server, control)
+    });
+    drop(control);
+    runtime.block_on(async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(server.state.lock().unwrap().released.is_empty());
+        server.stop().await;
+    });
+}
+
+#[tokio::test]
 async fn release_waits_for_automatic_renewal_in_flight() {
     let server = FakeServer::start().await;
     server

@@ -317,7 +317,7 @@ pub(crate) fn active_health(sender: &watch::Sender<LeaseHealth>) -> Result<Lease
     }
 }
 
-fn ensure_owned(sender: &watch::Sender<LeaseHealth>) -> Result<(), Error> {
+pub(crate) fn ensure_owned(sender: &watch::Sender<LeaseHealth>) -> Result<(), Error> {
     let status = current_health(sender).status;
     if matches!(status, LeaseStatus::Active | LeaseStatus::Expired) {
         Ok(())
