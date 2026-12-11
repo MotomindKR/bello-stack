@@ -26,7 +26,7 @@ Each selected device must have reported before the read can complete. Check the 
 
 `robot.watch_latest_state` accumulates the latest telemetry values as they arrive. Its first update can contain only one device. A reconnect clears the values and increments the state's generation.
 
-For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. A reconnect marker identifies a gap between subscriptions.
+For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. If the daemon's inventory changes while the SDK subscribes, the subscription fails with ABORTED. A reconnect marker identifies a gap between subscriptions.
 
 ## Hands
 
