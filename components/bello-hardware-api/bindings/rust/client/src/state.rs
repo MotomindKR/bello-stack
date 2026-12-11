@@ -391,6 +391,7 @@ impl RobotStates {
                 reconnect,
                 ..Default::default()
             },
+            None,
         )
         .await?;
         Ok(Self {

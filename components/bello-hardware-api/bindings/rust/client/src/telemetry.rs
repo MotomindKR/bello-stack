@@ -46,6 +46,7 @@ pub struct TelemetryStream {
     request: WatchTelemetryRequest,
     include_groups: bool,
     reconnect: Option<Duration>,
+    timeout: Option<Duration>,
     stream: Option<tonic::Streaming<WatchTelemetryResponse>>,
 }
 
@@ -54,7 +55,7 @@ impl Robot {
         &self,
         options: TelemetryOptions,
     ) -> Result<TelemetryStream, Error> {
-        TelemetryStream::open(self, options).await
+        TelemetryStream::open(self, options, None).await
     }
 }
 
@@ -63,7 +64,11 @@ impl TelemetryStream {
         &self.robot
     }
 
-    pub(crate) async fn open(robot: &Robot, options: TelemetryOptions) -> Result<Self, Error> {
+    pub(crate) async fn open(
+        robot: &Robot,
+        options: TelemetryOptions,
+        timeout: Option<Duration>,
+    ) -> Result<Self, Error> {
         if options.reconnect == Some(Duration::ZERO) {
             return Err(Error::InvalidArgument(
                 "telemetry reconnect delay must be positive".into(),
@@ -86,6 +91,7 @@ impl TelemetryStream {
             request,
             include_groups,
             reconnect: options.reconnect,
+            timeout,
             stream: None,
         };
         match subscription.subscribe().await {
@@ -97,12 +103,16 @@ impl TelemetryStream {
     async fn subscribe(&mut self) -> Result<(), Error> {
         self.robot.refresh_inventory().await?;
         self.request.inventory_fingerprint = self.robot.inventory.fingerprint.to_vec();
+        let mut request = tonic::Request::new(self.request.clone());
+        if let Some(timeout) = self.timeout {
+            request.set_timeout(timeout);
+        }
         self.stream = Some(
             self.robot
                 .reads
                 .client
                 .clone()
-                .watch_telemetry(self.request.clone())
+                .watch_telemetry(request)
                 .await?
                 .into_inner(),
         );

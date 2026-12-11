@@ -1,9 +1,10 @@
 use crate::duration::check_rpc_deadline;
-use crate::{DeviceStatus, Error, Robot};
+use crate::{
+    DeviceStatus, Error, Robot, TelemetryEvent, TelemetryKind, TelemetryOptions, TelemetryStream,
+};
 use bello_hardware_api as proto;
 pub use proto::power_board_sample::Reading as PowerReading;
-use proto::watch_telemetry_response::Payload;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -185,58 +186,45 @@ impl Robot {
     ) -> Result<Vec<PowerBoardSnapshot>, Error> {
         check_rpc_deadline("power read", options.timeout)?;
         let configured = &self.inventory.power_boards;
-        let boards: BTreeMap<&str, &PowerBoard> = if options.boards.is_empty() {
-            configured
-                .iter()
-                .map(|(name, board)| (name.as_str(), board))
-                .collect()
+        if let Some(name) = options
+            .boards
+            .iter()
+            .find(|name| !configured.contains_key(*name))
+        {
+            return Err(Error::InvalidArgument(format!(
+                "unknown power board {name:?}"
+            )));
+        }
+        let boards: BTreeSet<&str> = if options.boards.is_empty() {
+            configured.keys().map(String::as_str).collect()
         } else {
-            options
-                .boards
-                .iter()
-                .map(|name| {
-                    configured
-                        .get_key_value(name)
-                        .map(|(name, board)| (name.as_str(), board))
-                        .ok_or_else(|| {
-                            Error::InvalidArgument(format!("unknown power board {name:?}"))
-                        })
-                })
-                .collect::<Result<_, _>>()?
+            options.boards.iter().map(String::as_str).collect()
         };
         if boards.is_empty() {
             return Ok(Vec::new());
         }
         let started = Instant::now();
-        let mut request = tonic::Request::new(proto::WatchTelemetryRequest {
-            inventory_fingerprint: self.inventory.fingerprint.to_vec(),
-            include_power_boards: true,
-            power_boards: boards.keys().map(|name| name.to_string()).collect(),
-            ..Default::default()
-        });
-        request.set_timeout(options.timeout);
         let read = async {
-            let mut stream = self
-                .reads
-                .client
-                .clone()
-                .watch_telemetry(request)
-                .await?
-                .into_inner();
+            let selection = TelemetryOptions {
+                kinds: vec![TelemetryKind::PowerBoard],
+                power_boards: boards.iter().map(|name| name.to_string()).collect(),
+                reconnect: None,
+                ..Default::default()
+            };
+            let mut stream = TelemetryStream::open(self, selection, Some(options.timeout)).await?;
             let mut snapshots = BTreeMap::new();
             while snapshots.len() < boards.len() {
-                let event = stream.message().await?.ok_or_else(|| {
+                let event = stream.next().await?.ok_or_else(|| {
                     Error::Protocol(
                         "power telemetry stream ended before all boards responded".into(),
                     )
                 })?;
-                let Some(Payload::PowerBoard(value)) = event.payload else {
+                let TelemetryEvent::PowerBoard(mut snapshot) = event else {
                     continue;
                 };
-                let (&name, board) = boards
-                    .get_key_value(value.board_name.as_str())
+                let &name = boards
+                    .get(snapshot.board.as_str())
                     .ok_or_else(|| Error::Protocol("unexpected power board".into()))?;
-                let mut snapshot = PowerBoardSnapshot::decode(value, board, event.monotonic_ns)?;
                 let elapsed = started.elapsed();
                 for sample in &mut snapshot.samples {
                     sample.age_at_receipt = sample.age_at_receipt.saturating_add(elapsed);
