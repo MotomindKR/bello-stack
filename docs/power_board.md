@@ -65,12 +65,11 @@ hardware before relying on a particular update frequency.
 
 Read one snapshot per board without acquiring control with
 `robot.read_power(PowerReadOptions::default()).await?` in Rust or
-`robot.power().read(timeout=1)` in Python. `watch_latest_state()` in either SDK
-follows the latest board samples. Rust sample readings use the generated
-`PowerReading` variants, such as `PowerReading::Battery(battery)`. Python
-`sample.reading` holds a Python reading object, such as `PowerBattery`, or an
-integer tick count. `PowerBattery.soc_percent` and `PowerGpi.second_bits`
-are `None` when the board omits them.
+`robot.read_power(timeout=1)` in Python. `watch_latest_state` in either SDK
+follows the latest board samples. In both SDKs a sample's reading is the
+generated protobuf message, such as `PowerBattery`, or an integer tick count.
+Check optional fields such as `soc_percent` and `second_bits` for presence
+before reading them: `Option` in Rust, `HasField` in Python.
 
 ## Overcurrent damping
 

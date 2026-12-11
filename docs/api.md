@@ -8,8 +8,8 @@ Connect with the Rust or Python SDK to read hardware, control a group, or mainta
 | --- | --- | --- |
 | Complete motor, group, and IMU snapshot | `robot.state_frame(options).await?` | `robot.state_frame(groups=..., imus=..., timeout=...)` |
 | Individual telemetry events | `robot.watch_telemetry(options).await?` | `robot.watch_telemetry(kinds=..., groups=...)` |
-| Latest value per device | `robot.watch_latest_state(options).await?` | `robot.watch_latest_state()` |
-| Power board snapshot | `robot.read_power(options).await?` | `robot.power().read(timeout=...)` |
+| Latest value per device | `robot.watch_latest_state(reconnect).await?` | `robot.watch_latest_state(reconnect_delay=...)` |
+| Power board snapshot | `robot.read_power(options).await?` | `robot.read_power(boards=..., timeout=...)` |
 | Online camera catalog | `robot.cameras().await?` | `robot.cameras()` |
 | JPEG frames | `robot.watch_frames(name, FrameMode::Ordered).await?` | `robot.watch_frames(name, mode="ordered")` |
 | Hand feedback | `robot.hand_state(name).await?` | `robot.hand_state(name)` |
