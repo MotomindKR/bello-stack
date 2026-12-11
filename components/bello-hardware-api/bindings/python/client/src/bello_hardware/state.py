@@ -18,6 +18,7 @@ if TYPE_CHECKING:
 _Key = TypeVar("_Key", str, tuple[str, int])
 _KNOWN_CHECKS = frozenset(proto.CommandPolicyCheck.values())
 _UNKNOWN_CHECK = -1
+_RETRYABLE = frozenset({"UNAVAILABLE", "CANCELLED", "DEADLINE_EXCEEDED", "UNKNOWN"})
 _Read = Future[TelemetryEvent | TelemetryReconnected | None]
 
 
@@ -139,7 +140,7 @@ def _ordered(events: dict[_Key, TelemetryEvent]) -> tuple[TelemetryEvent, ...]:
     return tuple(events[key] for key in sorted(events))
 
 
-class StateStream:
+class RobotStates:
     """Latest-value view over every telemetry kind. Single reader.
 
     close() also interrupts a pending changed().
@@ -147,7 +148,7 @@ class StateStream:
 
     def __init__(self, robot: Robot, reconnect: bool, reconnect_delay: float) -> None:
         self._telemetry = TelemetryStream(
-            robot, ALL_TELEMETRY, (), (), (), reconnect, reconnect_delay
+            robot, ALL_TELEMETRY, (), (), (), reconnect, reconnect_delay, _RETRYABLE
         )
         self._state = RobotState(self._telemetry._inventory)
         self._pending: _Read | None = None
@@ -198,7 +199,7 @@ class StateStream:
     def close(self) -> None:
         self._telemetry.close()
 
-    def __enter__(self) -> StateStream:
+    def __enter__(self) -> RobotStates:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:

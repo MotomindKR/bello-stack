@@ -11,7 +11,7 @@ from bello_hardware import (
     MotorLimits,
     Robot,
     RobotState,
-    StateStream,
+    RobotStates,
     TelemetryEvent,
     TlsCredentials,
 )
@@ -31,7 +31,7 @@ def check_public_types(robot: Robot, control: ControlSession) -> None:
 
 def check_latest_state_types(robot: Robot) -> None:
     with robot.watch_latest_state(reconnect=False, reconnect_delay=0.5) as states:
-        assert_type(states, StateStream)
+        assert_type(states, RobotStates)
         assert_type(states.latest, RobotState)
         assert_type(states.changed(timeout=1.0), RobotState | None)
         assert_type(states.latest.coordinate("hip"), TelemetryEvent)

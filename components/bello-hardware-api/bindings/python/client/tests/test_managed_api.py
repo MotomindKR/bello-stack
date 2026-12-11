@@ -28,6 +28,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         self.telemetry_replies: list[proto.WatchTelemetryResponse] | None = None
         self.disconnect_before_event = False
         self.idle_reconnect = False
+        self.disconnect_code = grpc.StatusCode.UNAVAILABLE
         self.release_idle_stream = threading.Event()
         self.frame_requests: list[proto.WatchFramesRequest] = []
         self.read_started = threading.Event()
@@ -57,7 +58,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
             motor=proto.MotorTelemetry(motor_id=self.inventory.motors[0].motor_id, position=0.25),
         )
         if len(self.telemetry_requests) == 1:
-            context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected")
+            context.abort(self.disconnect_code, "fixture disconnected")
         yield proto.WatchTelemetryResponse(
             monotonic_ns=11,
             health=proto.HealthTelemetry(component="grpc_telemetry", dropped_events=5),
@@ -369,10 +370,20 @@ def test_latest_state_starts_partial_and_keeps_the_newest_value_per_device(
         assert states.changed() is None
 
 
+@pytest.mark.parametrize(
+    "code",
+    [
+        grpc.StatusCode.UNAVAILABLE,
+        grpc.StatusCode.CANCELLED,
+        grpc.StatusCode.DEADLINE_EXCEEDED,
+        grpc.StatusCode.UNKNOWN,
+    ],
+)
 def test_latest_state_clears_and_advances_generation_on_reconnect(
-    managed_server: tuple[str, ManagedHardware],
+    managed_server: tuple[str, ManagedHardware], code: grpc.StatusCode
 ) -> None:
     endpoint, service = managed_server
+    service.disconnect_code = code
     with (
         Robot.connect(endpoint) as robot,
         robot.watch_latest_state(reconnect_delay=0.001) as states,
@@ -404,6 +415,19 @@ def test_latest_state_clears_and_advances_generation_on_reconnect(
         )
         assert states.changed() is None
         assert states.latest.generation == 1
+
+
+def test_watch_telemetry_reconnects_only_when_unavailable(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_code = grpc.StatusCode.UNKNOWN
+    with Robot.connect(endpoint) as robot, robot.watch_telemetry() as events:
+        next(events)
+        next(events)
+        with pytest.raises(RequestError) as failure:
+            next(events)
+        assert failure.value.code == "UNKNOWN"
 
 
 def test_latest_state_timeout_keeps_the_pending_read(

@@ -52,7 +52,7 @@ from .power import (
     VoltageCurrent,
 )
 from .robot import Robot
-from .state import RobotState, StateStream
+from .state import RobotState, RobotStates
 from .streams import (
     FrameMode,
     FrameStream,
@@ -146,11 +146,11 @@ __all__ = [
     "Robot",
     "RobotCleanupError",
     "RobotState",
+    "RobotStates",
     "SerialDevice",
     "StateFrameGroup",
     "StateFrameImu",
     "StateFrameMotor",
-    "StateStream",
     "StateUnavailableError",
     "TelemetryEvent",
     "TelemetryKind",
