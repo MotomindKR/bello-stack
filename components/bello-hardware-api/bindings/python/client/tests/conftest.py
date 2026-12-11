@@ -291,9 +291,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
             command_count = self.command_count
             captured = self.state_frame_calls * 10_000
         if request.inventory_fingerprint != self.inventory.inventory_fingerprint:
-            context.abort(
-                grpc.StatusCode.FAILED_PRECONDITION, "inventory changed; refresh inventory"
-            )
+            context.abort(grpc.StatusCode.ABORTED, "inventory changed; refresh inventory")
         if failure is not None:
             context.abort(failure, "test state frame failure")
         if incomplete:

@@ -253,9 +253,7 @@ impl HardwareGrpc {
 
     fn check_inventory(&self, fingerprint: &[u8]) -> Result<(), Status> {
         if fingerprint != self.daemon.topology.inventory_fingerprint {
-            return Err(Status::failed_precondition(
-                "inventory changed; refresh inventory",
-            ));
+            return Err(Status::aborted("inventory changed; refresh inventory"));
         }
         Ok(())
     }

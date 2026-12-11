@@ -2106,6 +2106,7 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
         Ok(duplicate),
         Ok(missing_vector),
         Err(Status::unavailable("offline")),
+        Err(Status::aborted("inventory changed; refresh inventory")),
     ]);
     for _ in 0..3 {
         assert!(matches!(
@@ -2117,7 +2118,9 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
         robot.state_frame(Default::default()).await,
         Err(Error::Unavailable(_))
     ));
-    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 4);
+    let stale = robot.state_frame(Default::default()).await.unwrap_err();
+    assert_eq!(stale.rpc_code(), Some(RpcCode::Aborted));
+    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 5);
     let options = StateFrameOptions {
         timeout: Duration::from_millis(40),
         ..Default::default()

@@ -115,7 +115,7 @@ imus:
         })
         .await
         .unwrap_err();
-    assert_eq!(stale.code(), tonic::Code::FailedPrecondition);
+    assert_eq!(stale.code(), tonic::Code::Aborted);
     let request = support::scenario::state_frame_request(&raw).await?;
     for imus in [vec![], vec!["body".into()]] {
         let incomplete = raw

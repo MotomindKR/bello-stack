@@ -50,10 +50,9 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         hardware_server.service.inventory.motors[0].coordinate = "updated_hip"
         hardware_server.service.inventory.groups[0].layout_fingerprint = b"x" * 32
         hardware_server.service.inventory.inventory_fingerprint = b"j" * 32
-        with pytest.raises(TimeoutError) as stale:
-            robot.state_frame(groups=(group,), timeout=0.05)
-        assert isinstance(stale.value.__cause__, grpc.RpcError)
-        assert stale.value.__cause__.code() == grpc.StatusCode.FAILED_PRECONDITION
+        with pytest.raises(RequestError) as stale:
+            robot.state_frame(groups=(group,), timeout=5.0)
+        assert stale.value.code == "ABORTED"
         stale_calls = hardware_server.service.state_frame_calls
 
         updated = robot.refresh_inventory()
