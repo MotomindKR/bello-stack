@@ -24,7 +24,7 @@ with Robot.connect() as robot:
 | `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
 | `robot.refresh_inventory()` | Fetch and cache new inventory. Existing group handles keep their layout. |
 | `robot.state_frame(groups=..., imus=..., timeout=...)` | Wait for a complete frame. Omit `groups` or pass an empty sequence to read all groups. Pass `imus=None` for all IMUs or `imus=()` to skip IMUs. |
-| `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
+| `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Each `sample.reading` is the protobuf message that `sample.kind` names. Check optional fields such as battery charge with `HasField`. |
 
 The default endpoint is `http://127.0.0.1:50051`. An endpoint must start with `http://`, `https://`, or `unix:///absolute/path`, such as `unix:///run/bello/hardwared.sock`. `Robot.connect()` raises `ValueError` for a bare `host:port`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
 

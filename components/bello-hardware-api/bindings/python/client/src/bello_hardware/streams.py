@@ -11,6 +11,7 @@ import grpc  # type: ignore[import-untyped]
 from bello_hardware_api import hardware_pb2 as proto
 
 from .errors import ProtocolError, RequestError, rpc_error
+from .power import _validate_board
 
 if TYPE_CHECKING:
     from .robot import Robot
@@ -178,6 +179,8 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
                                     f"unknown telemetry group ID {reply.group.group_id}"
                                 )
                             group = layout.name
+                        elif kind == "power_board":
+                            _validate_board(reply.power_board)
                         yield TelemetryEvent(
                             reply.monotonic_ns, getattr(reply, kind), group, motor_name
                         )

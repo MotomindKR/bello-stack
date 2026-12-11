@@ -11,6 +11,7 @@ from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc as rpc
 
 from bello_hardware import (
+    ProtocolError,
     RequestError,
     Robot,
     StateUnavailableError,
@@ -415,6 +416,30 @@ def test_latest_state_clears_and_advances_generation_on_reconnect(
         )
         assert states.changed() is None
         assert states.latest.generation == 1
+
+
+@pytest.mark.parametrize(
+    "samples",
+    [
+        [proto.PowerBoardSample(tick_count=1), proto.PowerBoardSample(tick_count=2)],
+        [proto.PowerBoardSample(sequence=256, tick_count=1)],
+    ],
+)
+def test_latest_state_rejects_invalid_power_samples(
+    managed_server: tuple[str, ManagedHardware], samples: list[proto.PowerBoardSample]
+) -> None:
+    endpoint, service = managed_server
+    service.telemetry_replies = [
+        proto.WatchTelemetryResponse(
+            power_board=proto.PowerBoardTelemetry(board_name="aux", samples=samples)
+        )
+    ]
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_latest_state() as states,
+        pytest.raises(ProtocolError),
+    ):
+        states.changed()
 
 
 def test_watch_telemetry_reconnects_only_when_unavailable(
