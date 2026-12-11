@@ -284,16 +284,12 @@ impl HardwareService for FakeHardware {
                 name: GROUP.into(),
                 control_rate_hz: 250.0,
                 state: self.settings.group_state() as i32,
-                motors: vec![MotorAddress {
-                    bus: "test_bus".into(),
-                    id: 1,
-                }],
+                motor_ids: vec![1 + u32::from(remapped)],
             }],
             motors: vec![MotorInfo {
                 motor_id: 1 + u32::from(remapped),
                 name: "motor_a".into(),
                 coordinate: "coordinate_a".into(),
-                group: GROUP.into(),
                 address: Some(MotorAddress {
                     bus: "test_bus".into(),
                     id: 1,

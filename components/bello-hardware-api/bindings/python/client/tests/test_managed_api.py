@@ -164,6 +164,7 @@ def test_filtered_stream_reports_gaps_and_resubscriptions(
         assert (motor.monotonic_ns, motor.payload.position) == (10, 0.25)
         assert (motor.group, motor.motor_name) == ("leg", "hip_motor")
         service.inventory.motors[0].motor_id = 99
+        service.inventory.groups[0].motor_ids[0] = 99
         service.inventory.motors[0].name = "replacement"
         service.inventory.inventory_fingerprint = b"j" * 32
         assert isinstance(next(events), TelemetryReconnected)
@@ -389,6 +390,7 @@ def test_latest_state_clears_and_advances_generation_on_reconnect(
         state = states.changed()
         assert state is not None and state.coordinate("hip").payload.position == 0.25
         service.inventory.motors[0].motor_id = 99
+        service.inventory.groups[0].motor_ids[0] = 99
         service.inventory.motors[0].name = "replacement"
         service.inventory.inventory_fingerprint = b"j" * 32
 

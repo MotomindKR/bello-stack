@@ -284,10 +284,6 @@ async fn watch_pose_reports_age_of_oldest_encoder_used() {
             ..Default::default()
         })),
     };
-    let address = api::MotorAddress {
-        bus: "bus".into(),
-        id: 1,
-    };
     let hardware = Hardware {
         inventory: api::ListHardwareResponse {
             buses: vec![api::BusInfo {
@@ -300,15 +296,17 @@ async fn watch_pose_reports_age_of_oldest_encoder_used() {
                 group_id: 1,
                 layout_fingerprint: vec![2; 32],
                 control_rate_hz: 100.0,
-                motors: vec![address.clone()],
+                motor_ids: vec![1],
                 ..Default::default()
             }],
             motors: vec![api::MotorInfo {
                 name: "motor".into(),
                 motor_id: 1,
                 coordinate: "left_joint".into(),
-                group: "legs".into(),
-                address: Some(address),
+                address: Some(api::MotorAddress {
+                    bus: "bus".into(),
+                    id: 1,
+                }),
                 limits: Some(api::MotorLimits {
                     position_min: -1.0,
                     position_max: 1.0,

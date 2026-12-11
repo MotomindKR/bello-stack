@@ -323,10 +323,9 @@ class MotorLimits(_message.Message):
     def __init__(self, position_min: _Optional[float] = ..., position_max: _Optional[float] = ..., velocity_min: _Optional[float] = ..., velocity_max: _Optional[float] = ..., torque_min: _Optional[float] = ..., torque_max: _Optional[float] = ..., kp_min: _Optional[float] = ..., kp_max: _Optional[float] = ..., kd_min: _Optional[float] = ..., kd_max: _Optional[float] = ...) -> None: ...
 
 class MotorInfo(_message.Message):
-    __slots__ = ("name", "coordinate", "group", "address", "model", "direction", "status", "limits", "firmware_version", "motor_id")
+    __slots__ = ("name", "coordinate", "address", "model", "direction", "status", "limits", "firmware_version", "motor_id")
     NAME_FIELD_NUMBER: _ClassVar[int]
     COORDINATE_FIELD_NUMBER: _ClassVar[int]
-    GROUP_FIELD_NUMBER: _ClassVar[int]
     ADDRESS_FIELD_NUMBER: _ClassVar[int]
     MODEL_FIELD_NUMBER: _ClassVar[int]
     DIRECTION_FIELD_NUMBER: _ClassVar[int]
@@ -336,7 +335,6 @@ class MotorInfo(_message.Message):
     MOTOR_ID_FIELD_NUMBER: _ClassVar[int]
     name: str
     coordinate: str
-    group: str
     address: MotorAddress
     model: str
     direction: int
@@ -344,23 +342,23 @@ class MotorInfo(_message.Message):
     limits: MotorLimits
     firmware_version: str
     motor_id: int
-    def __init__(self, name: _Optional[str] = ..., coordinate: _Optional[str] = ..., group: _Optional[str] = ..., address: _Optional[_Union[MotorAddress, _Mapping]] = ..., model: _Optional[str] = ..., direction: _Optional[int] = ..., status: _Optional[_Union[DeviceStatus, _Mapping]] = ..., limits: _Optional[_Union[MotorLimits, _Mapping]] = ..., firmware_version: _Optional[str] = ..., motor_id: _Optional[int] = ...) -> None: ...
+    def __init__(self, name: _Optional[str] = ..., coordinate: _Optional[str] = ..., address: _Optional[_Union[MotorAddress, _Mapping]] = ..., model: _Optional[str] = ..., direction: _Optional[int] = ..., status: _Optional[_Union[DeviceStatus, _Mapping]] = ..., limits: _Optional[_Union[MotorLimits, _Mapping]] = ..., firmware_version: _Optional[str] = ..., motor_id: _Optional[int] = ...) -> None: ...
 
 class GroupInfo(_message.Message):
-    __slots__ = ("name", "control_rate_hz", "state", "motors", "group_id", "layout_fingerprint")
+    __slots__ = ("name", "control_rate_hz", "state", "group_id", "layout_fingerprint", "motor_ids")
     NAME_FIELD_NUMBER: _ClassVar[int]
     CONTROL_RATE_HZ_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
-    MOTORS_FIELD_NUMBER: _ClassVar[int]
     GROUP_ID_FIELD_NUMBER: _ClassVar[int]
     LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    MOTOR_IDS_FIELD_NUMBER: _ClassVar[int]
     name: str
     control_rate_hz: float
     state: GroupState
-    motors: _containers.RepeatedCompositeFieldContainer[MotorAddress]
     group_id: int
     layout_fingerprint: bytes
-    def __init__(self, name: _Optional[str] = ..., control_rate_hz: _Optional[float] = ..., state: _Optional[_Union[GroupState, str]] = ..., motors: _Optional[_Iterable[_Union[MotorAddress, _Mapping]]] = ..., group_id: _Optional[int] = ..., layout_fingerprint: _Optional[bytes] = ...) -> None: ...
+    motor_ids: _containers.RepeatedScalarFieldContainer[int]
+    def __init__(self, name: _Optional[str] = ..., control_rate_hz: _Optional[float] = ..., state: _Optional[_Union[GroupState, str]] = ..., group_id: _Optional[int] = ..., layout_fingerprint: _Optional[bytes] = ..., motor_ids: _Optional[_Iterable[int]] = ...) -> None: ...
 
 class ListHardwareRequest(_message.Message):
     __slots__ = ()

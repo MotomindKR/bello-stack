@@ -175,11 +175,8 @@ impl Inventory {
             )?;
         }
 
-        let mut motors = BTreeMap::new();
         let mut coordinates = BTreeMap::new();
-        let mut addresses = BTreeMap::new();
-        let mut motor_ids = BTreeMap::new();
-        let mut group_ids = BTreeMap::new();
+        let mut unassigned = BTreeMap::new();
         for motor in response.motors {
             let address = motor.address.ok_or_else(|| {
                 Error::InvalidInventory(format!("motor {:?} has no bus address", motor.name))
@@ -196,29 +193,10 @@ impl Inventory {
                 motor.coordinate.clone(),
                 motor.name.clone(),
             )?;
-            if motor.motor_id == 0
-                || motor_ids
-                    .insert(motor.motor_id, motor.name.clone())
-                    .is_some()
-            {
-                return Err(Error::InvalidInventory(format!(
-                    "invalid or duplicate motor ID {}",
-                    motor.motor_id
-                )));
-            }
-            if addresses
-                .insert((address.bus.clone(), address.id), motor.name.clone())
-                .is_some()
-            {
-                return Err(Error::InvalidInventory(format!(
-                    "duplicate motor address {}:{}",
-                    address.bus, address.id
-                )));
-            }
             let resolved = Motor {
                 name: motor.name,
                 coordinate: motor.coordinate,
-                group: motor.group.clone(),
+                group: String::new(),
                 bus: address.bus,
                 id: address.id,
                 model: motor.model,
@@ -227,10 +205,18 @@ impl Inventory {
                 limits,
                 initial_status: motor.status.map(Into::into),
             };
-            insert_named(&mut motors, "motor", resolved.name.clone(), resolved)?;
+            if motor.motor_id == 0 || unassigned.insert(motor.motor_id, resolved).is_some() {
+                return Err(Error::InvalidInventory(format!(
+                    "invalid or duplicate motor ID {}",
+                    motor.motor_id
+                )));
+            }
         }
 
+        let mut motors = BTreeMap::new();
+        let mut motor_ids = BTreeMap::new();
         let mut groups = BTreeMap::new();
+        let mut group_ids = BTreeMap::new();
         for group in response.groups {
             if group.group_id == 0
                 || group_ids
@@ -248,19 +234,18 @@ impl Inventory {
                     group.name
                 ))
             })?;
-            let mut members = Vec::with_capacity(group.motors.len());
-            for address in group.motors {
-                let motor = addresses
-                    .remove(&(address.bus, address.id))
-                    .and_then(|name| motors.get(&name))
-                    .filter(|m| m.group == group.name)
-                    .ok_or_else(|| {
-                        Error::InvalidInventory(format!(
-                            "group {:?} contains an invalid or duplicate motor address",
-                            group.name
-                        ))
-                    })?;
-                members.push(motor.clone());
+            let mut members = Vec::with_capacity(group.motor_ids.len());
+            for id in group.motor_ids {
+                let mut motor = unassigned.remove(&id).ok_or_else(|| {
+                    Error::InvalidInventory(format!(
+                        "group {:?} contains an invalid or duplicate motor ID {id}",
+                        group.name
+                    ))
+                })?;
+                motor.group = group.name.clone();
+                motor_ids.insert(id, motor.name.clone());
+                insert_named(&mut motors, "motor", motor.name.clone(), motor.clone())?;
+                members.push(motor);
             }
             insert_named(
                 &mut groups,
@@ -276,9 +261,10 @@ impl Inventory {
                 }),
             )?;
         }
-        if let Some(name) = addresses.values().next() {
+        if let Some(motor) = unassigned.values().next() {
             return Err(Error::InvalidInventory(format!(
-                "motor {name:?} does not belong to a group layout"
+                "motor {:?} does not belong to a group layout",
+                motor.name
             )));
         }
 
@@ -330,7 +316,6 @@ mod tests {
         let motor = |name: &str, coordinate: &str, id| proto::MotorInfo {
             name: name.into(),
             coordinate: coordinate.into(),
-            group: "arms".into(),
             motor_id: id,
             address: Some(proto::MotorAddress {
                 bus: "can0".into(),
@@ -345,12 +330,7 @@ mod tests {
                 name: "arms".into(),
                 group_id: 1,
                 layout_fingerprint: vec![3; 32],
-                motors: [1, 2]
-                    .map(|id| proto::MotorAddress {
-                        bus: "can0".into(),
-                        id,
-                    })
-                    .into(),
+                motor_ids: vec![1, 2],
                 ..Default::default()
             }],
             motors: vec![

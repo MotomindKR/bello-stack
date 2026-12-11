@@ -76,10 +76,15 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
     wait_for_named_motors_online(&mut client, &fixture.motor_names, Duration::from_secs(5)).await?;
 
     let inventory = support::scenario::inventory(&client).await?;
+    let group = inventory
+        .groups
+        .iter()
+        .find(|group| group.name == GROUP)
+        .context("canonical lower_body group is missing")?;
     let names_by_id = inventory
         .motors
         .iter()
-        .filter(|motor| motor.group == GROUP)
+        .filter(|motor| group.motor_ids.contains(&motor.motor_id))
         .map(|motor| (motor.motor_id, motor.name.clone()))
         .collect();
     let mut telemetry = client

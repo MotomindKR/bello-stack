@@ -208,7 +208,8 @@ message MotorLimits {
 message MotorInfo {
   string name = 1;
   string coordinate = 2;
-  string group = 3;
+  reserved 3;
+  reserved "group";
   MotorAddress address = 4;
   string model = 5;
   int32 direction = 6;
@@ -222,10 +223,12 @@ message GroupInfo {
   string name = 1;
   double control_rate_hz = 2;
   GroupState state = 3;
-  repeated MotorAddress motors = 4;
+  reserved 4;
+  reserved "motors";
   uint32 group_id = 5;
   // SHA-256 of length-prefixed group name and ordered motor name/coordinate pairs.
   bytes layout_fingerprint = 6;
+  repeated uint32 motor_ids = 7;
 }
 
 message ListHardwareRequest {}

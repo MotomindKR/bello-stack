@@ -103,7 +103,7 @@ def test_state_frame_rejects_group_from_another_robot(hardware_server: RunningSe
 
 def test_observations_and_commands_follow_advertised_slots(hardware_server: RunningServer) -> None:
     service = hardware_server.service
-    service.inventory.groups[0].motors.reverse()
+    service.inventory.groups[0].motor_ids.reverse()
     with Robot.connect(hardware_server.endpoint) as robot:
         group = robot.group()
         assert group.coordinates == ("knee", "hip")
