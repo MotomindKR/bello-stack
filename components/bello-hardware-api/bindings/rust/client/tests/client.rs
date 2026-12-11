@@ -186,7 +186,6 @@ impl FakeHardware {
                             samples: vec![PowerBoardSample {
                                 sequence: 9,
                                 sample_age_ms: 20,
-                                stale: false,
                                 reading: Some(power_board_sample::Reading::Battery(PowerBattery {
                                     voltage_v: 48.0,
                                     current_a: 1.5,

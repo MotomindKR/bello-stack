@@ -397,7 +397,8 @@ message PowerEncoder {
 message PowerBoardSample {
   uint32 sequence = 1;
   uint64 sample_age_ms = 2;
-  bool stale = 3;
+  reserved 3;
+  reserved "stale";
   oneof reading {
     PowerBattery battery = 4;
     PowerGpi gpi = 5;

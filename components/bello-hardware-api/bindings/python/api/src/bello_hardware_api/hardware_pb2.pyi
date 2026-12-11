@@ -618,10 +618,9 @@ class PowerEncoder(_message.Message):
     def __init__(self, left_rpm: _Optional[float] = ..., right_rpm: _Optional[float] = ...) -> None: ...
 
 class PowerBoardSample(_message.Message):
-    __slots__ = ("sequence", "sample_age_ms", "stale", "battery", "gpi", "iwc", "legacy_fault", "environment", "local_rails", "motor_rail", "tick_count", "encoder")
+    __slots__ = ("sequence", "sample_age_ms", "battery", "gpi", "iwc", "legacy_fault", "environment", "local_rails", "motor_rail", "tick_count", "encoder")
     SEQUENCE_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_AGE_MS_FIELD_NUMBER: _ClassVar[int]
-    STALE_FIELD_NUMBER: _ClassVar[int]
     BATTERY_FIELD_NUMBER: _ClassVar[int]
     GPI_FIELD_NUMBER: _ClassVar[int]
     IWC_FIELD_NUMBER: _ClassVar[int]
@@ -633,7 +632,6 @@ class PowerBoardSample(_message.Message):
     ENCODER_FIELD_NUMBER: _ClassVar[int]
     sequence: int
     sample_age_ms: int
-    stale: bool
     battery: PowerBattery
     gpi: PowerGpi
     iwc: PowerIwc
@@ -643,7 +641,7 @@ class PowerBoardSample(_message.Message):
     motor_rail: PowerVoltageCurrent
     tick_count: int
     encoder: PowerEncoder
-    def __init__(self, sequence: _Optional[int] = ..., sample_age_ms: _Optional[int] = ..., stale: _Optional[bool] = ..., battery: _Optional[_Union[PowerBattery, _Mapping]] = ..., gpi: _Optional[_Union[PowerGpi, _Mapping]] = ..., iwc: _Optional[_Union[PowerIwc, _Mapping]] = ..., legacy_fault: _Optional[_Union[PowerLegacyFault, _Mapping]] = ..., environment: _Optional[_Union[PowerEnvironment, _Mapping]] = ..., local_rails: _Optional[_Union[PowerLocalRails, _Mapping]] = ..., motor_rail: _Optional[_Union[PowerVoltageCurrent, _Mapping]] = ..., tick_count: _Optional[int] = ..., encoder: _Optional[_Union[PowerEncoder, _Mapping]] = ...) -> None: ...
+    def __init__(self, sequence: _Optional[int] = ..., sample_age_ms: _Optional[int] = ..., battery: _Optional[_Union[PowerBattery, _Mapping]] = ..., gpi: _Optional[_Union[PowerGpi, _Mapping]] = ..., iwc: _Optional[_Union[PowerIwc, _Mapping]] = ..., legacy_fault: _Optional[_Union[PowerLegacyFault, _Mapping]] = ..., environment: _Optional[_Union[PowerEnvironment, _Mapping]] = ..., local_rails: _Optional[_Union[PowerLocalRails, _Mapping]] = ..., motor_rail: _Optional[_Union[PowerVoltageCurrent, _Mapping]] = ..., tick_count: _Optional[int] = ..., encoder: _Optional[_Union[PowerEncoder, _Mapping]] = ...) -> None: ...
 
 class PowerBoardTelemetry(_message.Message):
     __slots__ = ("board_name", "connection_generation", "status", "samples", "invalid_frames", "unknown_frames")

@@ -23,7 +23,6 @@ mod tests {
         let sample = proto::PowerBoardSample {
             sequence: 255,
             sample_age_ms: 4000,
-            stale: false,
             reading: Some(proto::power_board_sample::Reading::Battery(
                 proto::PowerBattery {
                     voltage_v: 48.,
@@ -68,7 +67,6 @@ pub struct PowerBoard {
 pub struct PowerSample {
     pub sequence: u8,
     pub age_at_receipt: Duration,
-    pub stale_at_receipt: bool,
     pub reading: PowerReading,
 }
 
@@ -92,7 +90,7 @@ impl PowerBoardSnapshot {
             .saturating_add(self.received.elapsed())
     }
     pub fn is_stale(&self, sample: &PowerSample) -> bool {
-        sample.stale_at_receipt || self.age(sample) >= self.stale_timeout
+        self.age(sample) >= self.stale_timeout
     }
 
     pub(crate) fn decode(
@@ -140,7 +138,6 @@ impl PowerBoardSnapshot {
             samples.push(PowerSample {
                 sequence: sample.sequence.try_into().map_err(|_| invalid())?,
                 age_at_receipt: Duration::from_millis(sample.sample_age_ms),
-                stale_at_receipt: sample.stale,
                 reading,
             });
         }

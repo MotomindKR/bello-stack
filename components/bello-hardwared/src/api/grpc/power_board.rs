@@ -120,11 +120,9 @@ pub(super) fn convert(value: PowerTelemetry) -> proto::PowerBoardTelemetry {
                     right_rpm: right_rpm.into(),
                 }),
             };
-            let age = sample.received.elapsed();
             proto::PowerBoardSample {
                 sequence: sample.sequence.into(),
-                sample_age_ms: age.as_millis().min(u64::MAX as u128) as u64,
-                stale: age >= value.stale_timeout,
+                sample_age_ms: sample.received.elapsed().as_millis().min(u64::MAX as u128) as u64,
                 reading: Some(reading),
             }
         })
@@ -177,11 +175,10 @@ mod tests {
                     },
                 },
             ],
-            stale_timeout: Duration::from_secs(3),
             invalid_frames: 0,
             unknown_frames: 0,
         });
-        assert!(packet.samples[0].stale);
-        assert!(!packet.samples[1].stale);
+        assert!(packet.samples[0].sample_age_ms >= 5000);
+        assert!(packet.samples[1].sample_age_ms < 5000);
     }
 }
