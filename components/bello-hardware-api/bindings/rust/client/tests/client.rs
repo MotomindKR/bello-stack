@@ -45,6 +45,7 @@ struct FakeSettings {
     renew_in_flight: AtomicBool,
     fail_renew: AtomicBool,
     stall_reads: AtomicBool,
+    stall_lifecycle: AtomicBool,
     group_id: AtomicU32,
     group_layout: AtomicU8,
     group_state: AtomicI32,
@@ -79,6 +80,7 @@ impl Default for FakeHardware {
                 renew_in_flight: AtomicBool::new(false),
                 fail_renew: AtomicBool::new(false),
                 stall_reads: AtomicBool::new(false),
+                stall_lifecycle: AtomicBool::new(false),
                 group_id: AtomicU32::new(1),
                 group_layout: AtomicU8::new(3),
                 group_state: AtomicI32::new(GroupState::Idle as i32),
@@ -114,6 +116,7 @@ struct Recorded {
     state_frame_requests: Vec<GetStateFrameRequest>,
     state_frame_replies: VecDeque<Result<GetStateFrameResponse, Status>>,
     hand_commands: Vec<SetHandPositionsRequest>,
+    deadlines: Vec<(&'static str, Option<Duration>)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -134,6 +137,21 @@ impl FakeHardware {
         Ok(())
     }
 
+    fn record_deadline<M>(&self, method: &'static str, request: &Request<M>) {
+        self.state
+            .lock()
+            .unwrap()
+            .deadlines
+            .push((method, grpc_timeout(request)));
+    }
+
+    async fn lifecycle_rpc<M>(&self, method: &'static str, request: &Request<M>) {
+        self.record_deadline(method, request);
+        if self.settings.stall_lifecycle.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+    }
+
     fn record_lifecycle(&self, action: &'static str, group: String, token: String) {
         self.state
             .lock()
@@ -145,6 +163,21 @@ impl FakeHardware {
                 token,
             });
     }
+}
+
+fn grpc_timeout<M>(request: &Request<M>) -> Option<Duration> {
+    let value = request.metadata().get("grpc-timeout")?.to_str().ok()?;
+    let (amount, unit) = value.split_at(value.len().checked_sub(1)?);
+    let amount: u64 = amount.parse().ok()?;
+    Some(match unit {
+        "H" => Duration::from_secs(amount * 3600),
+        "M" => Duration::from_secs(amount * 60),
+        "S" => Duration::from_secs(amount),
+        "m" => Duration::from_millis(amount),
+        "u" => Duration::from_micros(amount),
+        "n" => Duration::from_nanos(amount),
+        _ => return None,
+    })
 }
 
 #[tonic::async_trait]
@@ -389,6 +422,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<SetHandPositionsRequest>,
     ) -> Result<Response<SetHandPositionsResponse>, Status> {
+        self.lifecycle_rpc("set_hand_positions", &request).await;
         self.state
             .lock()
             .unwrap()
@@ -435,6 +469,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<AcquireLeaseRequest>,
     ) -> Result<Response<AcquireLeaseResponse>, Status> {
+        self.lifecycle_rpc("acquire", &request).await;
         self.state
             .lock()
             .expect("fake state mutex poisoned")
@@ -451,6 +486,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<RenewLeaseRequest>,
     ) -> Result<Response<RenewLeaseResponse>, Status> {
+        self.lifecycle_rpc("renew", &request).await;
         let request = request.into_inner();
         let expires_in_ms = if request.requested_duration_ms == 0 {
             10_000
@@ -483,6 +519,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<ReleaseLeaseRequest>,
     ) -> Result<Response<ReleaseLeaseResponse>, Status> {
+        self.lifecycle_rpc("release", &request).await;
         self.state
             .lock()
             .expect("fake state mutex poisoned")
@@ -505,6 +542,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<EnableGroupRequest>,
     ) -> Result<Response<EnableGroupResponse>, Status> {
+        self.lifecycle_rpc("enable", &request).await;
         let request = request.into_inner();
         assert_eq!(request.layout_fingerprint, vec![3; 32]);
         self.record_lifecycle("enable", request.group, request.lease_token);
@@ -526,6 +564,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<StartControlRequest>,
     ) -> Result<Response<StartControlResponse>, Status> {
+        self.lifecycle_rpc("start", &request).await;
         let request = request.into_inner();
         assert_eq!(request.layout_fingerprint, vec![3; 32]);
         self.record_lifecycle("start", request.group.clone(), request.lease_token.clone());
@@ -557,6 +596,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<StopControlRequest>,
     ) -> Result<Response<StopControlResponse>, Status> {
+        self.lifecycle_rpc("stop", &request).await;
         let request = request.into_inner();
         self.record_lifecycle("stop", request.group, request.lease_token);
         if !matches!(
@@ -577,6 +617,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<DisableGroupRequest>,
     ) -> Result<Response<DisableGroupResponse>, Status> {
+        self.lifecycle_rpc("disable", &request).await;
         let request = request.into_inner();
         self.record_lifecycle("disable", request.group, request.lease_token);
         if self.settings.group_state() == GroupState::Fault {
@@ -594,6 +635,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<RecoverGroupRequest>,
     ) -> Result<Response<RecoverGroupResponse>, Status> {
+        self.lifecycle_rpc("recover", &request).await;
         let request = request.into_inner();
         self.record_lifecycle("recover", request.group, request.lease_token);
         self.settings.set_group_state(GroupState::Idle);
@@ -606,6 +648,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<Streaming<StreamCommandsRequest>>,
     ) -> Result<Response<Self::StreamCommandsStream>, Status> {
+        self.record_deadline("stream", &request);
         if self
             .settings
             .close_stream_during_start
@@ -885,6 +928,14 @@ async fn managed_calls_issue_the_requested_operations() {
             .await,
         Err(Error::InvalidArgument(_))
     ));
+    for timeout in [Duration::ZERO, Duration::MAX] {
+        assert!(matches!(
+            group
+                .acquire_control(ControlOptions::new("policy").rpc_timeout(timeout))
+                .await,
+            Err(Error::InvalidArgument(_))
+        ));
+    }
     assert!(server.state.lock().unwrap().acquired.is_empty());
     assert_eq!(
         group.coordinate_names().collect::<Vec<_>>(),
@@ -1115,6 +1166,109 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
             if changed.motor == "motor_a"
     ));
 
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn lifecycle_rpcs_carry_the_control_deadline_but_the_command_stream_does_not() {
+    let server = FakeServer::start().await;
+    server
+        .settings
+        .acquire_expires_ms
+        .store(200, Ordering::Relaxed);
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let frame = group.frame([CoordinateTarget::default()]).unwrap();
+    group
+        .acquire_control("default-deadline")
+        .await
+        .unwrap()
+        .release()
+        .await
+        .unwrap();
+    let default = Some(Duration::from_secs(5));
+    assert_eq!(
+        std::mem::take(&mut server.state.lock().unwrap().deadlines),
+        [("acquire", default), ("release", default)]
+    );
+
+    let rpc_timeout = Duration::from_secs(7);
+    let mut control = group
+        .acquire_control(ControlOptions::new("custom-deadline").rpc_timeout(rpc_timeout))
+        .await
+        .unwrap();
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        server.settings.renew_started.notified(),
+    )
+    .await
+    .expect("automatic renewal");
+    control.enable().await.unwrap();
+    control.start(frame).await.unwrap();
+    control
+        .set_hand_positions("test_hand", [0; 6], Duration::from_millis(100))
+        .await
+        .unwrap();
+    control.damp().await.unwrap();
+    control.disable().await.unwrap();
+    control.recover().await.unwrap();
+    control.release().await.unwrap();
+
+    let (stream, lifecycle): (Vec<_>, Vec<_>) =
+        std::mem::take(&mut server.state.lock().unwrap().deadlines)
+            .into_iter()
+            .partition(|(method, _)| *method == "stream");
+    assert_eq!(stream, [("stream", None)]);
+    assert_eq!(
+        lifecycle,
+        [
+            "acquire",
+            "renew",
+            "enable",
+            "start",
+            "set_hand_positions",
+            "stop",
+            "disable",
+            "recover",
+            "release",
+        ]
+        .map(|method| (method, Some(rpc_timeout)))
+    );
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn stalled_lifecycle_rpcs_obey_the_control_deadline() {
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let group = robot.group(Some(GROUP)).unwrap();
+    let options = ControlOptions::new("stalled").rpc_timeout(Duration::from_millis(100));
+    let stall = |stalled| {
+        server
+            .settings
+            .stall_lifecycle
+            .store(stalled, Ordering::SeqCst)
+    };
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        stall(true);
+        let acquire = group.acquire_control(options.clone()).await.unwrap_err();
+        stall(false);
+        let mut control = group.acquire_control(options).await.unwrap();
+        stall(true);
+        for error in [
+            acquire,
+            control.enable().await.unwrap_err(),
+            control.damp().await.unwrap_err(),
+            control.disable().await.unwrap_err(),
+            control.recover().await.unwrap_err(),
+            control.release().await.unwrap_err(),
+        ] {
+            assert_eq!(error.rpc_code(), Some(RpcCode::DeadlineExceeded), "{error}");
+        }
+    })
+    .await
+    .expect("the control deadline must bound stalled lifecycle RPCs");
     server.stop().await;
 }
 

@@ -5,6 +5,7 @@ use std::time::Duration;
 use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 
 use crate::Error;
+use crate::duration::check_rpc_deadline;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
@@ -150,17 +151,8 @@ impl ConnectOptions {
                 "connect timeout must be positive".into(),
             ));
         }
-        // The largest gRPC timeout header is eight decimal digits in hours.
-        for (name, timeout) in [
-            ("read", self.read_timeout),
-            ("maintenance", self.maintenance_timeout),
-        ] {
-            if timeout.is_zero() || timeout.as_secs() / 3600 > 99_999_999 {
-                return Err(Error::InvalidArgument(format!(
-                    "{name} timeout must be positive and fit a gRPC deadline"
-                )));
-            }
-        }
+        check_rpc_deadline("read", self.read_timeout)?;
+        check_rpc_deadline("maintenance", self.maintenance_timeout)?;
         let mut endpoint = Endpoint::from_shared(self.endpoint)?;
         if https {
             let mut config = ClientTlsConfig::new()

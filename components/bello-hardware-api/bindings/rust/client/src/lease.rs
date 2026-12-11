@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use tonic::Code;
 use tonic::transport::Channel;
 
+use crate::unary::UnaryClient;
 use crate::{EnumValue, Error};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +31,7 @@ pub(crate) struct LeaseHealth {
 }
 
 pub(crate) struct GroupLease {
-    pub(crate) client: HardwareServiceClient<Channel>,
+    pub(crate) rpc: UnaryClient<HardwareServiceClient<Channel>>,
     pub(crate) group: String,
     pub(crate) token: String,
     pub(crate) fingerprint: [u8; 32],
@@ -40,21 +41,23 @@ pub(crate) struct GroupLease {
 
 impl GroupLease {
     pub(crate) async fn acquire(
-        mut client: HardwareServiceClient<Channel>,
+        rpc: UnaryClient<HardwareServiceClient<Channel>>,
         group: &str,
         fingerprint: [u8; 32],
         owner: &str,
         requested_duration_ms: u64,
     ) -> Result<Self, Error> {
         let request_started = Instant::now();
-        let response = client
-            .acquire_lease(AcquireLeaseRequest {
-                group: group.into(),
-                client_name: owner.into(),
-                requested_duration_ms,
-            })
-            .await?
-            .into_inner();
+        let response = rpc
+            .call(
+                AcquireLeaseRequest {
+                    group: group.into(),
+                    client_name: owner.into(),
+                    requested_duration_ms,
+                },
+                HardwareServiceClient::acquire_lease,
+            )
+            .await?;
         if response.group != group {
             return Err(Error::Protocol(format!(
                 "lease response group {:?} does not match requested group {:?}",
@@ -72,7 +75,7 @@ impl GroupLease {
             expires_at,
         });
         Ok(Self {
-            client,
+            rpc,
             group: response.group,
             token: response.token,
             fingerprint,
@@ -83,16 +86,18 @@ impl GroupLease {
 
     pub(crate) async fn enable(&self) -> Result<(), Error> {
         active_health(&self.health)?;
-        let mut client = self.client.clone();
-        let response = client
-            .enable_group(EnableGroupRequest {
-                layout_fingerprint: self.fingerprint.to_vec(),
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-            })
+        let response = self
+            .rpc
+            .call(
+                EnableGroupRequest {
+                    layout_fingerprint: self.fingerprint.to_vec(),
+                    group: self.group.clone(),
+                    lease_token: self.token.clone(),
+                },
+                HardwareServiceClient::enable_group,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         self.confirm_state("enable", GroupState::Damped, response.state)
     }
 
@@ -102,60 +107,68 @@ impl GroupLease {
         commands: Vec<MotorTarget>,
     ) -> Result<(), Error> {
         active_health(&self.health)?;
-        let mut client = self.client.clone();
-        let response = client
-            .start_control(StartControlRequest {
-                layout_fingerprint: self.fingerprint.to_vec(),
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-                valid_for_ms,
-                targets: commands,
-            })
+        let response = self
+            .rpc
+            .call(
+                StartControlRequest {
+                    layout_fingerprint: self.fingerprint.to_vec(),
+                    group: self.group.clone(),
+                    lease_token: self.token.clone(),
+                    valid_for_ms,
+                    targets: commands,
+                },
+                HardwareServiceClient::start_control,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         self.confirm_state("start", GroupState::Running, response.state)
     }
 
     pub(crate) async fn damp(&self) -> Result<(), Error> {
         ensure_owned(&self.health)?;
-        let mut client = self.client.clone();
-        let response = client
-            .stop_control(StopControlRequest {
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-            })
+        let response = self
+            .rpc
+            .call(
+                StopControlRequest {
+                    group: self.group.clone(),
+                    lease_token: self.token.clone(),
+                },
+                HardwareServiceClient::stop_control,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         self.confirm_state("damp", GroupState::Damped, response.state)
     }
 
     pub(crate) async fn disable(&self) -> Result<(), Error> {
         ensure_owned(&self.health)?;
-        let mut client = self.client.clone();
-        let response = client
-            .disable_group(DisableGroupRequest {
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-            })
+        let response = self
+            .rpc
+            .call(
+                DisableGroupRequest {
+                    group: self.group.clone(),
+                    lease_token: self.token.clone(),
+                },
+                HardwareServiceClient::disable_group,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         self.confirm_state("disable", GroupState::Idle, response.state)
     }
 
     pub(crate) async fn recover(&self) -> Result<(), Error> {
         ensure_owned(&self.health)?;
-        let mut client = self.client.clone();
-        let response = client
-            .recover_group(RecoverGroupRequest {
-                group: self.group.clone(),
-                lease_token: self.token.clone(),
-            })
+        let response = self
+            .rpc
+            .call(
+                RecoverGroupRequest {
+                    group: self.group.clone(),
+                    lease_token: self.token.clone(),
+                },
+                HardwareServiceClient::recover_group,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         self.confirm_state("recover", GroupState::Idle, response.state)
     }
 
@@ -169,17 +182,20 @@ impl GroupLease {
                 false
             }
         });
-        let mut client = self.client.clone();
-        let response = match client
-            .release_lease(ReleaseLeaseRequest {
-                token: self.token.clone(),
-            })
+        let response = match self
+            .rpc
+            .call(
+                ReleaseLeaseRequest {
+                    token: self.token.clone(),
+                },
+                HardwareServiceClient::release_lease,
+            )
             .await
         {
-            Ok(response) => response.into_inner(),
-            Err(status) => {
+            Ok(response) => response,
+            Err(error) => {
                 mark_lease_lost(&self.health);
-                return Err(status.into());
+                return Err(error);
             }
         };
         self.health
@@ -205,11 +221,11 @@ impl GroupLease {
         }
     }
 
-    fn rpc_error(&self, status: tonic::Status) -> Error {
-        if status.code() == Code::PermissionDenied {
+    fn rpc_error(&self, error: Error) -> Error {
+        if error.rpc_code() == Some(Code::PermissionDenied) {
             mark_lease_lost(&self.health);
         }
-        status.into()
+        error
     }
 
     pub(crate) fn remaining(&self) -> Duration {
@@ -221,15 +237,17 @@ impl GroupLease {
     pub(crate) async fn renew(&self) -> Result<(), Error> {
         ensure_owned(&self.health)?;
         let request_started = Instant::now();
-        let mut client = self.client.clone();
-        let response = client
-            .renew_lease(RenewLeaseRequest {
-                token: self.token.clone(),
-                requested_duration_ms: self.requested_duration_ms,
-            })
+        let response = self
+            .rpc
+            .call(
+                RenewLeaseRequest {
+                    token: self.token.clone(),
+                    requested_duration_ms: self.requested_duration_ms,
+                },
+                HardwareServiceClient::renew_lease,
+            )
             .await
-            .map_err(|status| self.rpc_error(status))?
-            .into_inner();
+            .map_err(|error| self.rpc_error(error))?;
         if response.group != self.group {
             return Err(Error::Protocol(format!(
                 "renew response group {:?} does not match lease group {:?}",

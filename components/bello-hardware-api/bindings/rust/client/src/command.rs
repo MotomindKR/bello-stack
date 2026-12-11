@@ -70,6 +70,7 @@ impl CommandStream {
             })
             .map_err(|_| Error::CommandStreamClosed)?;
         let responses = lease
+            .rpc
             .client
             .clone()
             .stream_commands(ReceiverStream::new(rx))

@@ -6,7 +6,7 @@ use crate::Error;
 
 #[derive(Clone, Debug)]
 pub(crate) struct UnaryClient<C> {
-    client: C,
+    pub(crate) client: C,
     timeout: Duration,
 }
 

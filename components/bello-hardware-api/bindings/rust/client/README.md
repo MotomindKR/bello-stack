@@ -96,6 +96,8 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `recover().await?` | Recover a faulted group and return to `Ready`. |
 | `release().await?` | Release the lease. The daemon damps a running group and preserves Idle, Damped, or Fault. |
 
+Each lease, lifecycle, and `set_hand_positions` RPC has a five-second deadline. Set `ControlOptions::rpc_timeout` to change it. The command stream has no deadline.
+
 For observations in target order, pass `groups: vec![group.clone()]` to `robot.state_frame(options)` and read `frame.groups[0].motors`. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
 A rejection closes the command stream. If the start RPC fails or the command stream becomes uncertain during start, the SDK attempts to return the group to damping. Check `session_state()` for the current session state. After confirmed damping, call `start` with a fresh initial frame. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
