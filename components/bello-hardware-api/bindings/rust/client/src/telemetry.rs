@@ -59,6 +59,10 @@ impl Robot {
 }
 
 impl TelemetryStream {
+    pub fn robot(&self) -> &Robot {
+        &self.robot
+    }
+
     pub(crate) async fn open(robot: &Robot, options: TelemetryOptions) -> Result<Self, Error> {
         if options.reconnect == Some(Duration::ZERO) {
             return Err(Error::InvalidArgument(
