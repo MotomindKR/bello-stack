@@ -47,6 +47,8 @@ def _index_unique_names(messages: Iterable[Any], kind: str) -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class _GroupDefinition:
     name: str
+    group_id: int
+    layout_fingerprint: bytes
     control_rate_hz: float
     initial_state: proto.GroupState
     motors: tuple[Motor, ...]
@@ -105,7 +107,9 @@ class Inventory:
         )
 
         group_messages = _index_unique_names(response.groups, "motor group")
-        grouped: dict[str, list[Motor]] = {name: [] for name in group_messages}
+        addresses: dict[tuple[str, int], Motor] = {}
+        self._motor_ids: dict[int, Motor] = {}
+        self._group_ids: dict[int, _GroupDefinition] = {}
         motors: dict[str, Motor] = {}
         coordinates: set[str] = set()
         for item in response.motors:
@@ -113,7 +117,7 @@ class Inventory:
                 raise InventoryError(f"invalid or duplicate motor {item.name!r}")
             if not item.coordinate.strip() or item.coordinate in coordinates:
                 raise InventoryError(f"invalid or duplicate coordinate {item.coordinate!r}")
-            if item.group not in grouped:
+            if item.group not in group_messages:
                 raise InventoryError(f"motor {item.name!r} references unknown group {item.group!r}")
             if not item.HasField("address"):
                 raise InventoryError(f"motor {item.name!r} has no bus address")
@@ -145,14 +149,38 @@ class Inventory:
             )
             motors[motor.name] = motor
             coordinates.add(motor.coordinate)
-            grouped[motor.group].append(motor)
+            address = (motor.bus, motor.id)
+            if address in addresses:
+                raise InventoryError(f"duplicate motor address {address!r}")
+            if item.motor_id == 0 or item.motor_id in self._motor_ids:
+                raise InventoryError(f"invalid or duplicate motor ID {item.motor_id}")
+            addresses[address] = motor
+            self._motor_ids[item.motor_id] = motor
 
         definitions: dict[str, _GroupDefinition] = {}
         for name, message in group_messages.items():
-            members = tuple(sorted(grouped[name], key=lambda motor: motor.name))
-            definitions[name] = _GroupDefinition(
-                name, message.control_rate_hz, message.state, members
+            if message.group_id == 0 or message.group_id in self._group_ids:
+                raise InventoryError(f"invalid or duplicate group ID {message.group_id}")
+            if len(message.layout_fingerprint) != 32:
+                raise InventoryError(f"invalid layout fingerprint for {name!r}")
+            members = []
+            for address in message.motors:
+                member = addresses.pop((address.bus, address.id), None)
+                if member is None or member.group != name:
+                    raise InventoryError(f"invalid motor address in layout for {name!r}")
+                members.append(member)
+            definition = _GroupDefinition(
+                name,
+                message.group_id,
+                message.layout_fingerprint,
+                message.control_rate_hz,
+                message.state,
+                tuple(members),
             )
+            definitions[name] = definition
+            self._group_ids[message.group_id] = definition
+        if addresses:
+            raise InventoryError("group layout omitted configured motors")
 
         self._definitions = definitions
         self._motors = motors
@@ -178,6 +206,10 @@ class MotorGroup:
         return self._definition.name
 
     @property
+    def layout_fingerprint(self) -> bytes:
+        return self._definition.layout_fingerprint
+
+    @property
     def control_rate_hz(self) -> float:
         return self._definition.control_rate_hz
 
@@ -197,6 +229,7 @@ class MotorGroup:
         self,
         owner: str,
         *,
+        expected_layout: bytes | None = None,
         lease_duration: float | None = None,
         command_validity: float | None = None,
         acknowledgement_timeout: float = 1.0,
@@ -205,6 +238,8 @@ class MotorGroup:
     ) -> ControlSession:
         from .control import ControlSession
 
+        if expected_layout is not None and expected_layout != self.layout_fingerprint:
+            raise InvalidTargetError(f"layout fingerprint mismatch for {self.name!r}")
         return ControlSession._acquire(
             self,
             owner,

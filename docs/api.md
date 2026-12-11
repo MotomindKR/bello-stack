@@ -16,7 +16,7 @@ Connect with the Rust or Python SDK to read hardware, control a group, or mainta
 
 ## Read hardware
 
-Reading hardware requires no lease. On connection, the SDK caches inventory. Use `refresh_inventory` to update device status or firmware versions.
+Reading hardware requires no lease. On connection, the SDK caches inventory. Use `refresh_inventory` to update device status or firmware versions. Each group's motor list in `ListHardware` defines its slot order. The group's layout fingerprint covers its name and each ordered motor and coordinate name. An application trained or calibrated for a specific order can pin that fingerprint. Motor and group IDs are local to the discovered inventory.
 
 For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. By default the snapshot includes all groups and IMUs. Select named devices to narrow it. For motor and group data only, pass `exclude_imus=True` in Python or set `StateFrameOptions { exclude_imus: true, ..Default::default() }` in Rust. Check the sample ages and span to judge freshness.
 

@@ -82,7 +82,12 @@ class Robot:
             raise rpc_error("list hardware", error) from error
         return Inventory(response)
 
-    def group(self, name: str) -> MotorGroup:
+    def group(self, name: str | None = None) -> MotorGroup:
+        if name is None:
+            names = self.inventory.group_names
+            if len(names) != 1:
+                raise ValueError(f"select one of the configured groups: {names}")
+            name = names[0]
         definition = self.inventory._definitions.get(name)
         if definition is None:
             raise KeyError(f"unknown motor group {name!r}")

@@ -67,6 +67,16 @@ impl Robot {
         })
     }
 
+    /// Select the only group without coupling an application to its configured name.
+    pub fn single_group(&self) -> Result<MotorGroup, Error> {
+        if self.inventory.groups.len() != 1 {
+            return Err(Error::InvalidArgument(
+                "single_group requires exactly one configured group".into(),
+            ));
+        }
+        self.group(self.inventory.groups.first_key_value().unwrap().0)
+    }
+
     pub fn group_names(&self) -> impl ExactSizeIterator<Item = &str> {
         self.inventory.groups.keys().map(String::as_str)
     }
@@ -156,6 +166,11 @@ impl MotorGroup {
 
     pub fn motors(&self) -> &[Motor] {
         &self.definition.motors
+    }
+
+    /// Identifies this group's ordered motor and coordinate layout.
+    pub fn layout_fingerprint(&self) -> [u8; 32] {
+        self.definition.fingerprint
     }
 
     pub fn coordinate_names(&self) -> impl ExactSizeIterator<Item = &str> {

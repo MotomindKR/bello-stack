@@ -59,7 +59,7 @@ Use `FrameMode::Ordered` for recording. A slow recording subscriber gets an erro
 
 ## Control a motor group
 
-Replace `leg` with a configured group. A command frame takes one target per coordinate.
+Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Use `group.motors()` to inspect configured slot order and `ControlOptions::expected_layout` to require a saved layout fingerprint before acquiring control.
 
 ```rust
 use bello_hardware_client::{CoordinateTarget, Robot};
@@ -67,7 +67,7 @@ use bello_hardware_client::{CoordinateTarget, Robot};
 #[tokio::main]
 async fn main() -> Result<(), bello_hardware_client::Error> {
     let robot = Robot::connect("http://127.0.0.1:50051").await?;
-    let group = robot.group("leg")?;
+    let group = robot.single_group()?;
     let frame = group.frame(group.coordinate_names().map(|name| {
         (name, CoordinateTarget::damping(1.0))
     }))?;

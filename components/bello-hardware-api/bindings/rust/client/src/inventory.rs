@@ -100,6 +100,7 @@ pub(crate) struct GroupDefinition {
     pub(crate) initial_state: EnumValue<GroupState>,
     pub(crate) motors: Arc<[Motor]>,
     pub(crate) coordinate_indices: BTreeMap<String, usize>,
+    pub(crate) fingerprint: [u8; 32],
 }
 
 #[derive(Debug)]
@@ -137,6 +138,11 @@ fn insert_named<T>(
 
 impl Inventory {
     pub(crate) fn from_proto(response: proto::ListHardwareResponse) -> Result<Self, Error> {
+        if response.inventory_fingerprint.len() != 32 {
+            return Err(Error::InvalidInventory(
+                "invalid inventory fingerprint".into(),
+            ));
+        }
         let mut buses = BTreeMap::new();
         for bus in response.buses {
             insert_named(&mut buses, "bus", bus.name.clone(), bus)?;
@@ -154,7 +160,9 @@ impl Inventory {
 
         let mut motors = BTreeMap::new();
         let mut coordinates = BTreeMap::new();
-        let mut grouped: BTreeMap<String, Vec<Motor>> = BTreeMap::new();
+        let mut addresses = BTreeMap::new();
+        let mut motor_ids = BTreeMap::new();
+        let mut group_ids = BTreeMap::new();
         for motor in response.motors {
             let address = motor.address.ok_or_else(|| {
                 Error::InvalidInventory(format!("motor {:?} has no bus address", motor.name))
@@ -171,6 +179,25 @@ impl Inventory {
                 motor.coordinate.clone(),
                 motor.name.clone(),
             )?;
+            if motor.motor_id == 0
+                || motor_ids
+                    .insert(motor.motor_id, motor.name.clone())
+                    .is_some()
+            {
+                return Err(Error::InvalidInventory(format!(
+                    "invalid or duplicate motor ID {}",
+                    motor.motor_id
+                )));
+            }
+            if addresses
+                .insert((address.bus.clone(), address.id), motor.name.clone())
+                .is_some()
+            {
+                return Err(Error::InvalidInventory(format!(
+                    "duplicate motor address {}:{}",
+                    address.bus, address.id
+                )));
+            }
             let resolved = Motor {
                 name: motor.name,
                 coordinate: motor.coordinate,
@@ -183,24 +210,41 @@ impl Inventory {
                 limits,
                 initial_status: motor.status.map(Into::into),
             };
-            insert_named(
-                &mut motors,
-                "motor",
-                resolved.name.clone(),
-                resolved.clone(),
-            )?;
-            grouped.entry(motor.group).or_default().push(resolved);
+            insert_named(&mut motors, "motor", resolved.name.clone(), resolved)?;
         }
 
         let mut groups = BTreeMap::new();
         for group in response.groups {
-            let mut members = grouped.remove(&group.name).unwrap_or_default();
-            members.sort_by(|left, right| left.name.cmp(&right.name));
-            let coordinate_indices = members
-                .iter()
-                .enumerate()
-                .map(|(index, motor)| (motor.coordinate.clone(), index))
-                .collect();
+            if group.group_id == 0
+                || group_ids
+                    .insert(group.group_id, group.name.clone())
+                    .is_some()
+            {
+                return Err(Error::InvalidInventory(format!(
+                    "invalid or duplicate group ID {}",
+                    group.group_id
+                )));
+            }
+            let fingerprint = group.layout_fingerprint.try_into().map_err(|_| {
+                Error::InvalidInventory(format!(
+                    "invalid layout fingerprint for group {:?}",
+                    group.name
+                ))
+            })?;
+            let mut members = Vec::with_capacity(group.motors.len());
+            for address in group.motors {
+                let motor = addresses
+                    .remove(&(address.bus, address.id))
+                    .and_then(|name| motors.get(&name))
+                    .filter(|m| m.group == group.name)
+                    .ok_or_else(|| {
+                        Error::InvalidInventory(format!(
+                            "group {:?} contains an invalid or duplicate motor address",
+                            group.name
+                        ))
+                    })?;
+                members.push(motor.clone());
+            }
             insert_named(
                 &mut groups,
                 "group",
@@ -209,14 +253,19 @@ impl Inventory {
                     name: group.name,
                     control_rate_hz: group.control_rate_hz,
                     initial_state: EnumValue::from_raw(group.state),
+                    coordinate_indices: members
+                        .iter()
+                        .enumerate()
+                        .map(|(index, motor)| (motor.coordinate.clone(), index))
+                        .collect(),
                     motors: members.into(),
-                    coordinate_indices,
+                    fingerprint,
                 }),
             )?;
         }
-        if let Some(name) = grouped.keys().next() {
+        if let Some(name) = addresses.values().next() {
             return Err(Error::InvalidInventory(format!(
-                "motor references unknown group {name:?}"
+                "motor {name:?} does not belong to a group layout"
             )));
         }
 
@@ -262,36 +311,46 @@ mod tests {
     use super::*;
 
     fn inventory() -> proto::ListHardwareResponse {
-        let motor = |name: &str, coordinate: &str| proto::MotorInfo {
+        let motor = |name: &str, coordinate: &str, id| proto::MotorInfo {
             name: name.into(),
             coordinate: coordinate.into(),
             group: "arms".into(),
-            address: Some(proto::MotorAddress::default()),
+            motor_id: id,
+            address: Some(proto::MotorAddress {
+                bus: "can0".into(),
+                id,
+            }),
             limits: Some(proto::MotorLimits::default()),
             ..Default::default()
         };
         proto::ListHardwareResponse {
+            inventory_fingerprint: vec![4; 32],
             groups: vec![proto::GroupInfo {
                 name: "arms".into(),
+                group_id: 1,
+                layout_fingerprint: vec![3; 32],
+                motors: [1, 2]
+                    .map(|id| proto::MotorAddress {
+                        bus: "can0".into(),
+                        id,
+                    })
+                    .into(),
                 ..Default::default()
             }],
             motors: vec![
-                motor("shoulder_motor", "shoulder"),
-                motor("elbow_motor", "elbow"),
+                motor("elbow_motor", "elbow", 2),
+                motor("shoulder_motor", "shoulder", 1),
             ],
             ..Default::default()
         }
     }
 
     #[test]
-    fn resolves_coordinates_after_sorting_group_members() {
+    fn uses_declared_order_even_if_inventory_is_shuffled() {
         let inventory = Inventory::from_proto(inventory()).unwrap();
         let group = &inventory.groups["arms"];
-        assert_eq!(group.motors[0].name(), "elbow_motor");
-        assert_eq!(
-            group.motors[group.coordinate_indices["shoulder"]].name(),
-            "shoulder_motor"
-        );
+        assert_eq!(group.motors[0].coordinate(), "shoulder");
+        assert_eq!(group.motors[1].coordinate(), "elbow");
     }
 
     #[test]

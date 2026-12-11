@@ -221,6 +221,7 @@ message MotorInfo {
   DeviceStatus status = 7;
   MotorLimits limits = 8;
   optional string firmware_version = 9;
+  uint32 motor_id = 10;
 }
 
 message GroupInfo {
@@ -228,6 +229,9 @@ message GroupInfo {
   double control_rate_hz = 2;
   GroupState state = 3;
   repeated MotorAddress motors = 4;
+  uint32 group_id = 5;
+  // SHA-256 of length-prefixed group name and ordered motor name/coordinate pairs.
+  bytes layout_fingerprint = 6;
 }
 
 message ListHardwareRequest {}
@@ -328,6 +332,7 @@ message SetHandPositionsRequest {
 message SetHandPositionsResponse {}
 
 message ListHardwareResponse {
+  bytes inventory_fingerprint = 8;
   repeated BusInfo buses = 1;
   repeated MotorInfo motors = 2;
   repeated GroupInfo groups = 3;
