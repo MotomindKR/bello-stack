@@ -526,10 +526,9 @@ class ControlSession:
             raise LeaseLostError(f"lease for motor group {self._group.name!r} expired")
 
     def _unary(self, operation: str, method: Any, request: Any) -> Any:
-        try:
-            return method(request, timeout=self._rpc_timeout)
-        except grpc.RpcError as error:
-            raise control_rpc_error(operation, error) from error
+        return self._group._robot._unary(
+            operation, method, request, timeout=self._rpc_timeout, error=control_rpc_error
+        )
 
     def _expect_any(
         self,

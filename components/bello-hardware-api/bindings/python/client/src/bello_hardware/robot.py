@@ -72,13 +72,9 @@ class Robot:
             return self._inventory
 
     def _fetch_inventory(self) -> Inventory:
-        try:
-            response = self._stub.ListHardware(
-                proto.ListHardwareRequest(), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("list hardware", error) from error
-        return Inventory(response)
+        return Inventory(
+            self._unary("list hardware", self._stub.ListHardware, proto.ListHardwareRequest())
+        )
 
     def group(self, name: str | None = None) -> MotorGroup:
         inventory = self.inventory
@@ -127,12 +123,9 @@ class Robot:
     def cameras(self) -> proto.GetCamerasResponse:
         """Discover the current cameras and any host-local JPEG sockets."""
         self._ensure_open()
-        try:
-            catalog: proto.GetCamerasResponse = self._stub.GetCameras(
-                proto.GetCamerasRequest(), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("get cameras", error) from error
+        catalog: proto.GetCamerasResponse = self._unary(
+            "get cameras", self._stub.GetCameras, proto.GetCamerasRequest()
+        )
         return catalog
 
     def watch_frames(self, name: str, *, mode: FrameMode = "latest") -> FrameStream:
@@ -146,12 +139,9 @@ class Robot:
     def hand_state(self, name: str) -> HandState:
         """Read the latest position and fault samples, each absent until first received."""
         self._ensure_open()
-        try:
-            state = self._stub.GetHandState(
-                proto.GetHandStateRequest(name=name), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("get hand state", error) from error
+        state = self._unary(
+            "get hand state", self._stub.GetHandState, proto.GetHandStateRequest(name=name)
+        )
 
         def sample(value: proto.HandSample) -> HandSample:
             return HandSample(value.values, value.received_monotonic_ns, value.stale)
@@ -229,6 +219,20 @@ class Robot:
     def _unregister(self, cleanup: Callable[[], None]) -> None:
         with self._lifecycle:
             self._child_cleanups.discard(cleanup)
+
+    def _unary(
+        self,
+        operation: str,
+        method: Callable[..., Any],
+        request: Any,
+        *,
+        timeout: float | None = None,
+        error: Callable[[str, grpc.RpcError], BelloError] = rpc_error,
+    ) -> Any:
+        try:
+            return method(request, timeout=self._rpc_timeout if timeout is None else timeout)
+        except grpc.RpcError as failure:
+            raise error(operation, failure) from failure
 
     def _ensure_open(self) -> None:
         with self._lifecycle:
