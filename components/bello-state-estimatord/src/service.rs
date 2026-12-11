@@ -306,7 +306,7 @@ async fn consume_hardware(
 ) -> anyhow::Result<()> {
     let mut states = tokio::time::timeout(
         Duration::from_secs(3),
-        robot.watch_state(StateStreamOptions::default().reconnect_on_unavailable(false)),
+        robot.watch_latest_state(StateStreamOptions::default().reconnect_on_unavailable(false)),
     )
     .await
     .map_err(|_| HardwareError::Unavailable("open hardware stream timed out".into()))?

@@ -156,7 +156,7 @@ def snapshot_record(frame: HardwareStateFrame) -> dict[str, Any]:
         "sample_span_ns": frame.sample_span_ns,
         "motors": [
             {
-                "group": motor.group,
+                "group": group.group,
                 "motor": motor.motor,
                 "coordinate": motor.coordinate,
                 "position": motor.position,
@@ -169,7 +169,8 @@ def snapshot_record(frame: HardwareStateFrame) -> dict[str, Any]:
                 "sample_monotonic_ns": motor.sample_monotonic_ns,
                 "sample_age_ns": motor.sample_age_ns,
             }
-            for motor in frame.motors
+            for group in frame.groups
+            for motor in group.motors
         ],
         "groups": [
             {
@@ -235,7 +236,6 @@ def run(args: argparse.Namespace) -> int:
         Robot.connect(args.endpoint, timeout=args.connect_timeout) as robot,
     ):
         write_record(output, inventory_record(robot, args.endpoint))
-        reader = robot.state_frame_reader()
         started = time.monotonic()
         sample_period = 1.0 / args.rate
         next_sample = started
@@ -249,7 +249,7 @@ def run(args: argparse.Namespace) -> int:
             timeout = 1.0 if remaining_duration is None else min(1.0, max(0.0, remaining_duration))
             if timeout <= 0.0:
                 break
-            write_record(output, snapshot_record(reader.read(timeout=timeout)))
+            write_record(output, snapshot_record(robot.state_frame(timeout=timeout)))
             next_sample += sample_period
             if next_sample < time.monotonic():
                 next_sample = time.monotonic()

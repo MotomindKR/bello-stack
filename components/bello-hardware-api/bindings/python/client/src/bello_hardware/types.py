@@ -113,19 +113,19 @@ class PowerBoard:
 
 @dataclass(frozen=True, slots=True)
 class CoordinateTarget:
-    """One hybrid impedance target, expressed in SI units."""
+    """One impedance target with position in radians, velocity in rad/s, and torque in N·m."""
 
-    position_radians: float = 0.0
-    velocity_radians_per_second: float = 0.0
-    torque_feedforward_newton_metres: float = 0.0
+    position: float = 0.0
+    velocity: float = 0.0
+    torque_feedforward: float = 0.0
     kp: float = 0.0
     kd: float = 0.0
 
     def __post_init__(self) -> None:
         values = {
-            "position": self.position_radians,
-            "velocity": self.velocity_radians_per_second,
-            "torque_feedforward": self.torque_feedforward_newton_metres,
+            "position": self.position,
+            "velocity": self.velocity,
+            "torque_feedforward": self.torque_feedforward,
             "kp": self.kp,
             "kd": self.kd,
         }
@@ -134,37 +134,6 @@ class CoordinateTarget:
                 raise ValueError(f"{name} must be finite")
         if self.kp < 0.0 or self.kd < 0.0:
             raise ValueError("kp and kd must be non-negative")
-
-    @classmethod
-    def position(
-        cls,
-        position: float,
-        *,
-        kp: float,
-        kd: float,
-        velocity: float = 0.0,
-        torque_feedforward: float = 0.0,
-    ) -> CoordinateTarget:
-        return cls(position, velocity, torque_feedforward, kp, kd)
-
-    @classmethod
-    def torque(cls, torque: float) -> CoordinateTarget:
-        return cls(0.0, 0.0, torque, 0.0, 0.0)
-
-    @classmethod
-    def damping(cls, kd: float) -> CoordinateTarget:
-        return cls(0.0, 0.0, 0.0, 0.0, kd)
-
-    @classmethod
-    def hybrid(
-        cls,
-        position: float,
-        velocity: float,
-        torque_feedforward: float,
-        kp: float,
-        kd: float,
-    ) -> CoordinateTarget:
-        return cls(position, velocity, torque_feedforward, kp, kd)
 
 
 @dataclass(frozen=True, slots=True)
@@ -186,7 +155,6 @@ class Vector3:
 class StateFrameMotor:
     sample_monotonic_ns: int
     sample_age_ns: int
-    group: str
     motor: str
     coordinate: str
     position: float
@@ -235,7 +203,6 @@ class HardwareStateFrame:
     captured_monotonic_ns: int
     received_monotonic_ns: int
     round_trip_ns: int
-    motors: tuple[StateFrameMotor, ...]
     imus: tuple[StateFrameImu, ...]
     groups: tuple[StateFrameGroup, ...]
     oldest_sample_age_ns: int

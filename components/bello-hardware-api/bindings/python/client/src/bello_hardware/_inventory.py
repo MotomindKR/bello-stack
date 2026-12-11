@@ -21,7 +21,6 @@ from .types import (
 
 if TYPE_CHECKING:
     from .control import ControlSession
-    from .frames import StateFrameReader
     from .robot import Robot
 
 
@@ -203,7 +202,6 @@ class MotorGroup:
 
     def __init__(self, robot: Robot, inventory: Inventory, name: str) -> None:
         self._robot = robot
-        self._inventory = inventory
         self._definition = inventory._definitions[name]
 
     @property
@@ -230,15 +228,7 @@ class MotorGroup:
     def coordinates(self) -> tuple[str, ...]:
         return tuple(motor.coordinate for motor in self.motors)
 
-    def state_frame_reader(self) -> StateFrameReader:
-        """Read this group's motor slots using the same layout as its command vectors."""
-        from .frames import StateFrameReader
-
-        return StateFrameReader(
-            self._robot, groups=(self.name,), imus=(), exclude_imus=True, inventory=self._inventory
-        )
-
-    def control(
+    def acquire_control(
         self,
         owner: str,
         *,
@@ -249,6 +239,7 @@ class MotorGroup:
         max_pending: int = 1,
         rpc_timeout: float = 5.0,
     ) -> ControlSession:
+        """Acquire an automatically renewed control lease."""
         from .control import ControlSession
 
         if expected_layout is not None and expected_layout != self.layout_fingerprint:
@@ -272,9 +263,9 @@ class MotorGroup:
                 raise InvalidTargetError(f"expected CoordinateTarget for {motor.coordinate!r}")
             commands.append(
                 proto.MotorTarget(
-                    position=target.position_radians,
-                    velocity=target.velocity_radians_per_second,
-                    torque_feedforward=target.torque_feedforward_newton_metres,
+                    position=target.position,
+                    velocity=target.velocity,
+                    torque_feedforward=target.torque_feedforward,
                     kp=target.kp,
                     kd=target.kd,
                 )

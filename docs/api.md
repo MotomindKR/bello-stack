@@ -18,11 +18,11 @@ Connect with the Rust or Python SDK to read hardware, control a group, or mainta
 
 Reading hardware requires no lease. On connection, the SDK caches inventory. Use `refresh_inventory` to update device status or firmware versions. Each group's motor list in `ListHardware` defines its slot order. The group's layout fingerprint covers its name and each ordered motor and coordinate name. An application trained or calibrated for a specific order can pin that fingerprint. Motor and group IDs are local to the discovered inventory.
 
-For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. By default the snapshot includes all groups and IMUs. Select named devices to narrow it. For motor and group data only, pass `exclude_imus=True` in Python or set `StateFrameOptions { exclude_imus: true, ..Default::default() }` in Rust. Check the sample ages and span to judge freshness.
+Read a complete snapshot with `robot.state_frame`. By default it includes all configured groups and IMUs. To read just the group you control, pass its handle in `groups` and an empty IMU selection. In Python this is `robot.state_frame(groups=(group,), imus=())`. In Rust, set `groups: vec![group.clone()]` and `imus: Some(vec![])` in `StateFrameOptions`.
 
-Each group in a raw snapshot carries its layout fingerprint and motor samples in command order. Managed clients verify that layout before exposing samples. A Python controller can read the same slots it commands with `group.state_frame_reader().read().motors`. In Rust, use `group.state_frame(timeout).await?.motors`.
+Each selected device must have reported before the read can complete. Check the sample ages and span to judge freshness. Within a group, `frame.groups[i].motors` follows the same slot order as commands. Both clients check the layout fingerprint before decoding the samples.
 
-For repeated snapshots in Python, create a `robot.state_frame_reader(...)` and call `read()` for each frame. In Rust, `robot.watch_state(options)` accumulates the latest values as telemetry arrives. Its first update can contain only one device.
+In Rust, `robot.watch_latest_state(options)` accumulates the latest telemetry values as they arrive. Its first update can contain only one device.
 
 For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. A reconnect marker identifies a gap between subscriptions.
 
@@ -38,9 +38,10 @@ Use latest mode for a preview and ordered mode for recording. Frames contain JPE
 
 ## Normal control workflow
 
-1. Open a control session with `group.control`. The SDK acquires and renews the group lease.
-2. Call `start` with one target per coordinate in the discovered order. The SDK binds the command stream to the group, lease and layout once. Subsequent `send` calls carry ordered targets, sequence and validity. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
-3. Call `stop` to enter damping and `resume` with fresh targets to run again.
-4. Call `shutdown().await` in Rust or exit the Python control context to disable the group and release the lease.
+1. `group.acquire_control(owner)` acquires a lease. The SDK renews it until release.
+2. `control.enable()` puts the drives in damping. `control.start(initial)` starts tracking one target per coordinate. The daemon installs the initial targets and enters `Running` atomically.
+3. `control.submit(targets)` queues one update and returns a receipt. A full queue reports an error immediately. To wait for acceptance, call `receipt.result()` in Python or `receipt.await?` in Rust. Read feedback to observe motion.
+4. `control.damp()` pauses tracking with the drives enabled. Call `start` with fresh targets to resume. `control.disable()` puts the drives in `Idle`. Both operations retain the lease.
+5. `control.release()` gives up ownership. A Python control context releases on exit. To leave the drives disabled, call `disable()` before release. If a running group loses its lease, the daemon applies damping. An idle group stays idle and a latched fault stays latched.
 
 [Fault recovery and state transitions](control-and-safety.md#motor-group-fsm) · [TLS and Unix sockets](configuration.md#grpc) · [Re-zeroing and firmware updates](operations.md#re-zero-a-motor-or-update-its-firmware)

@@ -137,8 +137,8 @@ def managed_server() -> Iterator[tuple[str, ManagedHardware]]:
 def test_one_shot_snapshot(managed_server: tuple[str, ManagedHardware]) -> None:
     endpoint, service = managed_server
     with Robot.connect(endpoint) as robot:
-        frame = robot.state_frame(groups=("leg",), imus=("body",))
-        assert {m.coordinate for m in frame.motors} == {"hip", "knee"}
+        frame = robot.state_frame(groups=(robot.group("leg"),), imus=("body",))
+        assert {m.coordinate for m in frame.groups[0].motors} == {"hip", "knee"}
         assert service.state_frame_calls == 1
         assert not service.telemetry_requests
 

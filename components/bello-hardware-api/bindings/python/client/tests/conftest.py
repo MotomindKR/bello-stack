@@ -108,12 +108,14 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self.state = proto.GROUP_STATE_IDLE
         self.token = "test-token"
         self.start_valid_for_ms = 0
-        self.start_targets: tuple[float, ...] = ()
+        self.start_targets: tuple[proto.MotorTarget, ...] = ()
         self.last_targets: tuple[float, ...] = ()
         self.command_count = 0
+        self.lifecycle_calls: list[str] = []
         self.renew_count = 0
         self.release_failure: grpc.StatusCode | None = None
         self.release_count = 0
+        self.enable_count = 0
         self.disable_count = 0
         self.next_command_result: proto.CommandResult | None = None
         self.command_delay = 0.0
@@ -158,6 +160,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
 
     def AcquireLease(self, request: Any, context: Any) -> proto.AcquireLeaseResponse:
         del context
+        self.lifecycle_calls.append("AcquireLease")
         duration = request.requested_duration_ms or 200
         return proto.AcquireLeaseResponse(
             group=request.group,
@@ -180,17 +183,22 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
     def ReleaseLease(self, request: Any, context: Any) -> proto.ReleaseLeaseResponse:
         del request
         with self.lock:
+            self.lifecycle_calls.append("ReleaseLease")
             self.release_count += 1
             if self.release_failure is not None:
                 context.abort(self.release_failure, "release failed")
+            if self.state == proto.GROUP_STATE_RUNNING:
+                self.state = proto.GROUP_STATE_DAMPED
             state = self.state
         return proto.ReleaseLeaseResponse(state=state)
 
     def EnableGroup(self, request: Any, context: Any) -> proto.EnableGroupResponse:
+        self.lifecycle_calls.append("EnableGroup")
         assert request.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
         if self.enable_failure is not None:
             context.abort(self.enable_failure, "test enable failure")
         with self.lock:
+            self.enable_count += 1
             self.state = proto.GROUP_STATE_DAMPED
         if self.lose_enable_reply:
             context.abort(grpc.StatusCode.UNAVAILABLE, "enable reply unavailable")
@@ -198,9 +206,10 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
 
     def StartControl(self, request: Any, context: Any) -> proto.StartControlResponse:
         assert request.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
-        self.start_targets = tuple(t.position for t in request.targets)
+        self.start_targets = tuple(request.targets)
         self.start_valid_for_ms = request.valid_for_ms
         with self.lock:
+            self.lifecycle_calls.append("StartControl")
             self.command_count += 1
             self.state = proto.GROUP_STATE_RUNNING
         if self.before_start_reply is not None:
@@ -212,6 +221,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
     def StopControl(self, request: Any, context: Any) -> proto.StopControlResponse:
         del request
         with self.lock:
+            self.lifecycle_calls.append("StopControl")
             if self.state == proto.GROUP_STATE_FAULT:
                 context.abort(grpc.StatusCode.FAILED_PRECONDITION, "fault latched")
             self.state = proto.GROUP_STATE_DAMPED
@@ -219,6 +229,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
 
     def DisableGroup(self, request: Any, context: Any) -> proto.DisableGroupResponse:
         del request
+        self.lifecycle_calls.append("DisableGroup")
         if self.disable_failure is not None:
             context.abort(self.disable_failure, "test disable failure")
         with self.lock:
@@ -231,6 +242,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
     def RecoverGroup(self, request: Any, context: Any) -> proto.RecoverGroupResponse:
         del request, context
         with self.lock:
+            self.lifecycle_calls.append("RecoverGroup")
             self.state = proto.GROUP_STATE_IDLE
         return proto.RecoverGroupResponse(state=proto.GROUP_STATE_IDLE)
 

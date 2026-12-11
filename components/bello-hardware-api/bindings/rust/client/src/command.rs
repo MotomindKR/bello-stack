@@ -103,30 +103,19 @@ impl CommandStream {
         self.pending.lock().unwrap().state
     }
 
-    pub(crate) fn try_slot(&self) -> Result<OwnedSemaphorePermit, Error> {
-        self.slots
+    pub(crate) fn submit(
+        &self,
+        request: OrderedCommandFrame,
+        timeout: Duration,
+    ) -> Result<CommandReceipt, Error> {
+        let slot = self
+            .slots
             .clone()
             .try_acquire_owned()
             .map_err(|error| match error {
                 TryAcquireError::NoPermits => Error::QueueFull,
                 TryAcquireError::Closed => Error::CommandStreamClosed,
-            })
-    }
-
-    pub(crate) async fn slot(&self) -> Result<OwnedSemaphorePermit, Error> {
-        self.slots
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::CommandStreamClosed)
-    }
-
-    pub(crate) fn submit(
-        &self,
-        slot: OwnedSemaphorePermit,
-        request: OrderedCommandFrame,
-        timeout: Duration,
-    ) -> Result<CommandReceipt, Error> {
+            })?;
         let mut pending = self.pending.lock().unwrap();
         if pending.state != ControlState::Running {
             return Err(Error::CommandStreamClosed);

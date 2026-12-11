@@ -1,4 +1,4 @@
-"""Blocking, automatically renewed motor-group control sessions."""
+"""Automatically renewed motor-group control sessions."""
 
 from __future__ import annotations
 
@@ -21,7 +21,6 @@ from .errors import (
     CommandQueueFullError,
     CommandRejectedError,
     ControlError,
-    ControlRequestError,
     InvalidSessionStateError,
     LeaseLostError,
     ProtocolError,
@@ -113,15 +112,13 @@ class _CommandStream:
             self._session._check_renewal()
             self._session._set_state(ControlState.RUNNING)
 
-    def submit(self, commands: list[proto.MotorTarget], *, wait: bool) -> CommandReceipt:
+    def submit(self, commands: list[proto.MotorTarget]) -> CommandReceipt:
         session = self._session
         with self._changed:
-            while self._closed is None and len(self._pending) >= session._max_pending:
-                if not wait:
-                    raise CommandQueueFullError("maximum pending command count reached")
-                self._changed.wait()
             if self._closed is not None:
                 raise self._closed
+            if len(self._pending) >= session._max_pending:
+                raise CommandQueueFullError("maximum pending command count reached")
             try:
                 session._check_renewal()
             except LeaseLostError as error:
@@ -217,7 +214,7 @@ class _CommandStream:
 
 
 class ControlSession:
-    """Exclusive blocking control authority for one motor group."""
+    """Exclusive control authority for one motor group."""
 
     def __init__(
         self,
@@ -302,7 +299,7 @@ class ControlSession:
                 rpc_timeout=rpc_timeout,
                 request_started=started,
             )
-            robot._finish_child(session)
+            robot._finish_child(session.release)
             admitted = True
             return session
         except grpc.RpcError as error:
@@ -324,14 +321,15 @@ class ControlSession:
         return self._group
 
     @property
-    def state(self) -> ControlState:
+    def session_state(self) -> ControlState:
+        """Return the client's local view of the control session."""
         with self._state_lock:
             return self._state
 
-    def start(self, targets: Sequence[CoordinateTarget]) -> None:
-        commands = self._group._commands(targets)
+    def enable(self) -> None:
+        """Enable the drives with damping."""
         with self._operation_lock:
-            self._require(ControlState.READY, "start")
+            self._require(ControlState.READY, "enable")
             self._check_renewal()
             self._set_state(ControlState.UNCERTAIN)
             response = self._unary(
@@ -345,42 +343,45 @@ class ControlSession:
             )
             self._expect("enable", proto.GROUP_STATE_DAMPED, response.state)
             self._set_state(ControlState.DAMPED)
-            self._start_control("start", commands)
 
-    def resume(self, targets: Sequence[CoordinateTarget]) -> None:
+    def start(self, targets: Sequence[CoordinateTarget]) -> None:
+        """Start from damping with an initial target and roll back to damping on failure."""
         commands = self._group._commands(targets)
         with self._operation_lock:
-            self._require(ControlState.DAMPED, "resume")
+            self._require(ControlState.DAMPED, "start")
             self._check_renewal()
-            self._start_control("resume", commands)
-
-    def _start_control(self, operation: str, commands: list[proto.MotorTarget]) -> None:
-        try:
+            self._close_stream()
             self._stream = _CommandStream(self)
-            self._set_state(ControlState.UNCERTAIN)
-            response = self._unary(
-                f"{operation} control",
-                self._group._robot._stub.StartControl,
-                proto.StartControlRequest(
-                    group=self._group.name,
-                    lease_token=self._token,
-                    valid_for_ms=self._command_validity_ms,
-                    targets=commands,
-                    layout_fingerprint=self._group.layout_fingerprint,
-                ),
-            )
-            self._expect(operation, proto.GROUP_STATE_RUNNING, response.state)
-            self._stream.mark_running()
-        except BaseException as primary:
             try:
-                self.stop()
-            except BaseException as cleanup:
-                raise CleanupError((primary, cleanup)) from primary
-            raise
+                self._set_state(ControlState.UNCERTAIN)
+                response = self._unary(
+                    "start control",
+                    self._group._robot._stub.StartControl,
+                    proto.StartControlRequest(
+                        group=self._group.name,
+                        lease_token=self._token,
+                        valid_for_ms=self._command_validity_ms,
+                        targets=commands,
+                        layout_fingerprint=self._group.layout_fingerprint,
+                    ),
+                )
+                self._expect("start", proto.GROUP_STATE_RUNNING, response.state)
+                self._stream.mark_running()
+            except BaseException as primary:
+                try:
+                    self.damp()
+                except BaseException as cleanup:
+                    raise CleanupError((primary, cleanup)) from primary
+                raise
 
-    def send(self, targets: Sequence[CoordinateTarget]) -> None:
-        """Wait for queue space and the daemon's acknowledgement."""
-        self._submit(targets, wait=True).result()
+    def submit(self, targets: Sequence[CoordinateTarget]) -> CommandReceipt:
+        """Queue a command immediately or raise CommandQueueFullError when full."""
+        commands = self._group._commands(targets)
+        with self._state_lock:
+            if self._state != ControlState.RUNNING or self._stream is None:
+                raise InvalidSessionStateError(f"cannot submit a command while {self._state.value}")
+            stream = self._stream
+        return stream.submit(commands)
 
     def set_hand_positions(self, name: str, positions: bytes, *, valid_for: float) -> None:
         """Send one target in inventory axis order. The validity is in seconds."""
@@ -398,22 +399,20 @@ class ControlSession:
                 ),
             )
 
-    def try_submit(self, targets: Sequence[CoordinateTarget]) -> CommandReceipt:
-        """Submit immediately or raise CommandQueueFullError when all slots are occupied."""
-        return self._submit(targets, wait=False)
-
-    def stop(self) -> None:
+    def damp(self) -> None:
+        """Apply damping and keep the lease."""
         with self._operation_lock:
-            self._begin_transition("stop")
+            self._begin_transition("damp")
             response = self._unary(
                 "stop control",
                 self._group._robot._stub.StopControl,
                 proto.StopControlRequest(group=self._group.name, lease_token=self._token),
             )
-            self._expect("stop", proto.GROUP_STATE_DAMPED, response.state)
+            self._expect("damp", proto.GROUP_STATE_DAMPED, response.state)
             self._set_state(ControlState.DAMPED)
 
     def disable(self) -> None:
+        """Disable the drives and keep the lease."""
         with self._operation_lock:
             self._begin_transition("disable")
             response = self._unary(
@@ -425,6 +424,7 @@ class ControlSession:
             self._set_state(ControlState.READY)
 
     def recover(self) -> None:
+        """Recover a faulted group to Idle and keep the lease."""
         with self._operation_lock:
             self._begin_transition("recover")
             self._check_renewal()
@@ -436,27 +436,11 @@ class ControlSession:
             self._expect("recover", proto.GROUP_STATE_IDLE, response.state)
             self._set_state(ControlState.READY)
 
-    def close(self, *, preserve_damping: bool = False) -> None:
+    def release(self) -> None:
+        """Release the lease. The daemon applies damping if the group is running."""
         with self._operation_lock:
-            if self.state == ControlState.CLOSED:
+            if self.session_state == ControlState.CLOSED:
                 return
-            errors: list[BaseException] = []
-            faulted = False
-            if self.state == ControlState.RUNNING:
-                try:
-                    self.stop()
-                except BaseException as error:
-                    faulted = self._confirm_fault(error)
-                    if not faulted:
-                        errors.append(error)
-            if not (preserve_damping or faulted):
-                try:
-                    self.disable()
-                except BaseException as error:
-                    faulted = self._confirm_fault(error)
-                    if not faulted:
-                        errors.append(error)
-
             self._close_stream()
             self._renewal_stop.set()
             if self._renewal is not threading.current_thread():
@@ -468,53 +452,27 @@ class ControlSession:
                         self._group._robot._stub.ReleaseLease,
                         proto.ReleaseLeaseRequest(token=self._token),
                     )
-                expected: tuple[proto.GroupState, ...] = (proto.GROUP_STATE_IDLE,)
-                if faulted or preserve_damping:
-                    expected += (proto.GROUP_STATE_FAULT,)
-                if preserve_damping:
-                    expected += (proto.GROUP_STATE_DAMPED,)
-                self._expect_any("release", expected, response.state)
-            except BaseException as error:
-                errors.append(error)
-            self._set_state(ControlState.CLOSED)
-            self._group._robot._unregister(self)
-            if errors:
-                raise CleanupError(errors)
-
-    def _confirm_fault(self, error: BaseException) -> bool:
-        if not isinstance(error, ControlRequestError) or error.code != "FAILED_PRECONDITION":
-            return False
-        try:
-            inventory = self._group._robot._stub.ListHardware(
-                proto.ListHardwareRequest(), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError:
-            return False
-        return any(
-            group.name == self._group.name and group.state == proto.GROUP_STATE_FAULT
-            for group in inventory.groups
-        )
+                self._expect_any(
+                    "release",
+                    (proto.GROUP_STATE_IDLE, proto.GROUP_STATE_DAMPED, proto.GROUP_STATE_FAULT),
+                    response.state,
+                )
+            finally:
+                self._set_state(ControlState.CLOSED)
+                self._group._robot._unregister(self.release)
 
     def __enter__(self) -> ControlSession:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> Literal[False]:
         try:
-            self.close()
-        except CleanupError as cleanup:
+            self.release()
+        except Exception as cleanup:
             if exc is None:
                 raise
             with suppress(Warning):
                 warnings.warn(str(cleanup), RuntimeWarning, stacklevel=2)
         return False
-
-    def _submit(self, targets: Sequence[CoordinateTarget], *, wait: bool) -> CommandReceipt:
-        commands = self._group._commands(targets)
-        with self._state_lock:
-            if self._state != ControlState.RUNNING or self._stream is None:
-                raise InvalidSessionStateError(f"cannot send a command while {self._state.value}")
-            stream = self._stream
-        return stream.submit(commands, wait=wait)
 
     def _validate_response(self, response: proto.StreamCommandsResponse) -> None:
         if response.state not in proto.GroupState.DESCRIPTOR.values_by_number:
@@ -602,12 +560,13 @@ class ControlSession:
             )
 
     def _require(self, expected: ControlState, operation: str) -> None:
-        if self.state != expected:
+        if self.session_state != expected:
             raise self._invalid(operation)
 
     def _invalid(self, operation: str) -> InvalidSessionStateError:
         return InvalidSessionStateError(
-            f"cannot {operation} for {self._group.name!r} while session is {self.state.value}"
+            f"cannot {operation} for {self._group.name!r} "
+            f"while session is {self.session_state.value}"
         )
 
     def _set_state(self, state: ControlState) -> None:
@@ -626,7 +585,7 @@ class ControlSession:
                 )
 
     def _begin_transition(self, operation: str) -> None:
-        if self.state == ControlState.CLOSED:
+        if self.session_state == ControlState.CLOSED:
             raise self._invalid(operation)
         self._close_stream()
         self._set_state(ControlState.UNCERTAIN)

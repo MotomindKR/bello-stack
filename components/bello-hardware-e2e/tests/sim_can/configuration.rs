@@ -116,8 +116,8 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
     wait_for_frame(&client, |f| position_is(f, 0.4)).await?;
     wait_for_versions(&client, "0.3.0.1").await?;
     let robot = Robot::connect(&endpoint).await?;
-    let peer = robot.group("peer")?;
-    let peer_lease = peer.control("operator").await?;
+    let peer = robot.group(Some("peer"))?;
+    let peer_lease = peer.acquire_control("operator").await?;
     assert!(matches!(
         api.prepare("e2e_motor_1", Kind::Zero).await,
         Err(Error::PreconditionFailed(_))
@@ -139,7 +139,7 @@ async fn re_zero_and_update_with_another_group_on_the_bus() -> Result<()> {
                 .iter()
                 .all(|g| g.state == GroupState::Configuring as i32)
         );
-        assert!(peer.control("other").await.is_err());
+        assert!(peer.acquire_control("other").await.is_err());
         if uuid.is_empty() {
             uuid.clone_from(&reviewed.motor_uuid);
         }

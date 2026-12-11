@@ -15,7 +15,7 @@ use crate::{
 #[derive(Clone)]
 pub struct Robot {
     pub(crate) maintenance: Maintenance,
-    pub(crate) reads: UnaryClient<HardwareServiceClient<Channel>>,
+    pub(crate) reads: Arc<UnaryClient<HardwareServiceClient<Channel>>>,
     pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
@@ -32,7 +32,7 @@ impl Robot {
             let channel = endpoint.connect().await?;
             let maintenance = Maintenance::new(channel.clone(), maintenance_timeout);
             let hardware = HardwareServiceClient::new(channel);
-            let reads = UnaryClient::new(hardware.clone(), read_timeout);
+            let reads = Arc::new(UnaryClient::new(hardware.clone(), read_timeout));
             let inventory = Arc::new(Inventory::from_proto(reads.list_hardware().await?)?);
             Ok(Self {
                 maintenance,
@@ -53,28 +53,28 @@ impl Robot {
         Ok(())
     }
 
-    pub fn group(&self, name: impl AsRef<str>) -> Result<MotorGroup, Error> {
-        let name = name.as_ref();
-        let definition = self
-            .inventory
-            .groups
-            .get(name)
-            .cloned()
-            .ok_or_else(|| Error::UnknownGroup(name.into()))?;
+    /// Selects a group by name, or selects the only configured group when the name is absent.
+    pub fn group(&self, name: Option<&str>) -> Result<MotorGroup, Error> {
+        let groups = &self.inventory.groups;
+        let definition = match name {
+            Some(name) => groups
+                .get(name)
+                .ok_or_else(|| Error::UnknownGroup(name.into()))?,
+            None => groups
+                .values()
+                .next()
+                .filter(|_| groups.len() == 1)
+                .ok_or_else(|| {
+                    Error::InvalidArgument(
+                        "group selection without a name requires exactly one configured group"
+                            .into(),
+                    )
+                })?,
+        };
         Ok(MotorGroup {
             robot: self.clone(),
-            definition,
+            definition: Arc::clone(definition),
         })
-    }
-
-    /// Select the only group without coupling an application to its configured name.
-    pub fn single_group(&self) -> Result<MotorGroup, Error> {
-        if self.inventory.groups.len() != 1 {
-            return Err(Error::InvalidArgument(
-                "single_group requires exactly one configured group".into(),
-            ));
-        }
-        self.group(self.inventory.groups.first_key_value().unwrap().0)
     }
 
     pub fn group_names(&self) -> impl ExactSizeIterator<Item = &str> {
@@ -119,8 +119,11 @@ impl Robot {
         self.inventory.power_boards.values()
     }
 
-    /// Opens an aggregated stream of the latest robot state.
-    pub async fn watch_state(&self, options: StateStreamOptions) -> Result<RobotStates, Error> {
+    /// Opens a stream of the latest known state, which can be partial.
+    pub async fn watch_latest_state(
+        &self,
+        options: StateStreamOptions,
+    ) -> Result<RobotStates, Error> {
         RobotStates::open(self.clone(), options).await
     }
 }

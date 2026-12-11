@@ -67,7 +67,7 @@ class Subscription(Iterator[_Item]):
         except BaseException:
             robot._finish_child(None)
             raise
-        robot._finish_child(self)
+        robot._finish_child(self.close)
 
     @abstractmethod
     def _read(self) -> Iterator[_Item]: ...
@@ -93,7 +93,7 @@ class Subscription(Iterator[_Item]):
                 return
             self._closed.set()
             self._call.cancel()
-        self._robot._unregister(self)
+        self._robot._unregister(self.close)
 
     def __enter__(self) -> Subscription[_Item]:
         return self
