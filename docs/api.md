@@ -8,6 +8,8 @@ Connect with the Rust or Python SDK to read hardware, control a group, or mainta
 | --- | --- | --- |
 | Complete motor, group, and IMU snapshot | `robot.state_frame(options).await?` | `robot.state_frame(groups=..., imus=..., timeout=...)` |
 | Individual telemetry events | `robot.watch_telemetry(options).await?` | `robot.watch_telemetry(kinds=..., groups=...)` |
+| Latest value per device | `robot.watch_latest_state(options).await?` | `robot.watch_latest_state()` |
+| Power board snapshot | `robot.read_power(options).await?` | `robot.power().read(timeout=...)` |
 | Online camera catalog | `robot.cameras().await?` | `robot.cameras()` |
 | JPEG frames | `robot.watch_frames(name, FrameMode::Ordered).await?` | `robot.watch_frames(name, mode="ordered")` |
 | Hand feedback | `robot.hand_state(name).await?` | `robot.hand_state(name)` |
@@ -22,7 +24,7 @@ Read a complete snapshot with `robot.state_frame`. By default it includes all co
 
 Each selected device must have reported before the read can complete. Check the sample ages and span to judge freshness. Within a group, `frame.groups[i].motors` follows the same slot order as commands. Both clients check the layout fingerprint before decoding the samples.
 
-In Rust, `robot.watch_latest_state(options)` accumulates the latest telemetry values as they arrive. Its first update can contain only one device.
+`robot.watch_latest_state` accumulates the latest telemetry values as they arrive. Its first update can contain only one device. A reconnect clears the values and increments the state's generation.
 
 For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. A reconnect marker identifies a gap between subscriptions.
 
@@ -38,10 +40,10 @@ Use latest mode for a preview and ordered mode for recording. Frames contain JPE
 
 ## Normal control workflow
 
-1. `group.acquire_control(owner)` acquires a lease. The SDK renews it until release.
+1. `group.acquire_control(owner)` acquires a lease. The SDK renews it until release. Each lease and lifecycle call has a five-second deadline. Change it with `rpc_timeout`.
 2. `control.enable()` puts the drives in damping. `control.start(initial)` starts tracking one target per coordinate. The daemon installs the initial targets and enters `Running` atomically.
 3. `control.submit(targets)` queues one update and returns a receipt. A full queue reports an error immediately. To wait for acceptance, call `receipt.result()` in Python or `receipt.await?` in Rust. Read feedback to observe motion.
 4. `control.damp()` pauses tracking with the drives enabled. Call `start` with fresh targets to resume. `control.disable()` puts the drives in `Idle`. Both operations retain the lease.
-5. `control.release()` gives up ownership. A Python control context releases on exit. To leave the drives disabled, call `disable()` before release. If a running group loses its lease, the daemon applies damping. An idle group stays idle and a latched fault stays latched.
+5. `control.release()` gives up ownership. A Python control context releases on exit. Dropping a Rust session releases in the background when a Tokio runtime is running. To leave the drives disabled, call `disable()` before release. If a running group loses its lease, the daemon applies damping. An idle group stays idle and a latched fault stays latched.
 
 [Fault recovery and state transitions](control-and-safety.md#motor-group-fsm) · [TLS and Unix sockets](configuration.md#grpc) · [Re-zeroing and firmware updates](operations.md#re-zero-a-motor-or-update-its-firmware)
