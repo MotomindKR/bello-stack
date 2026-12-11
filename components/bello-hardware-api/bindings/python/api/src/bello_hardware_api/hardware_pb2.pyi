@@ -86,7 +86,6 @@ class CommandResult(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     COMMAND_RESULT_UNSPECIFIED: _ClassVar[CommandResult]
     COMMAND_RESULT_ACCEPTED: _ClassVar[CommandResult]
-    COMMAND_RESULT_UNKNOWN_GROUP: _ClassVar[CommandResult]
     COMMAND_RESULT_LEASE_LOST: _ClassVar[CommandResult]
     COMMAND_RESULT_INVALID_STATE: _ClassVar[CommandResult]
     COMMAND_RESULT_INCOMPLETE_GROUP: _ClassVar[CommandResult]
@@ -163,7 +162,6 @@ GROUP_CAUSE_INTERNAL: GroupCause
 GROUP_CAUSE_CONFIGURATION: GroupCause
 COMMAND_RESULT_UNSPECIFIED: CommandResult
 COMMAND_RESULT_ACCEPTED: CommandResult
-COMMAND_RESULT_UNKNOWN_GROUP: CommandResult
 COMMAND_RESULT_LEASE_LOST: CommandResult
 COMMAND_RESULT_INVALID_STATE: CommandResult
 COMMAND_RESULT_INCOMPLETE_GROUP: CommandResult

@@ -70,7 +70,6 @@ pub fn group_state(value: GroupState) -> i32 {
 
 pub fn command_result(value: &CommandError) -> i32 {
     (match value {
-        CommandError::UnknownGroup => proto::CommandResult::UnknownGroup,
         CommandError::LeaseLost => proto::CommandResult::LeaseLost,
         CommandError::InvalidState => proto::CommandResult::InvalidState,
         CommandError::IncompleteGroup => proto::CommandResult::IncompleteGroup,
