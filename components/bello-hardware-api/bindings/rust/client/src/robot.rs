@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest, ListHardwareResponse};
@@ -7,16 +8,13 @@ use tonic::transport::Channel;
 
 use crate::inventory::{GroupDefinition, Inventory, Motor};
 use crate::unary::UnaryClient;
-use crate::{
-    ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates, StateStreamOptions,
-};
+use crate::{ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates};
 
 /// Connected robot with a cached hardware inventory.
 #[derive(Clone)]
 pub struct Robot {
     pub(crate) maintenance: Maintenance,
     pub(crate) reads: Arc<UnaryClient<HardwareServiceClient<Channel>>>,
-    pub(crate) hardware: HardwareServiceClient<Channel>,
     pub(crate) inventory: Arc<Inventory>,
 }
 
@@ -31,13 +29,14 @@ impl Robot {
         tokio::time::timeout(connect_timeout, async {
             let channel = endpoint.connect().await?;
             let maintenance = Maintenance::new(channel.clone(), maintenance_timeout);
-            let hardware = HardwareServiceClient::new(channel);
-            let reads = Arc::new(UnaryClient::new(hardware.clone(), read_timeout));
+            let reads = Arc::new(UnaryClient::new(
+                HardwareServiceClient::new(channel),
+                read_timeout,
+            ));
             let inventory = Arc::new(Inventory::from_proto(reads.list_hardware().await?)?);
             Ok(Self {
                 maintenance,
                 reads,
-                hardware,
                 inventory,
             })
         })
@@ -122,9 +121,9 @@ impl Robot {
     /// Opens a stream of the latest known state, which can be partial.
     pub async fn watch_latest_state(
         &self,
-        options: StateStreamOptions,
+        reconnect: Option<Duration>,
     ) -> Result<RobotStates, Error> {
-        RobotStates::open(self.clone(), options).await
+        RobotStates::open(self.clone(), reconnect).await
     }
 }
 

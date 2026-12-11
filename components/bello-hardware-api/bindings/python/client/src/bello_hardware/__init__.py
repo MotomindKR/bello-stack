@@ -37,19 +37,9 @@ from .errors import (
 )
 from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
-    PowerBattery,
-    PowerBoardReader,
     PowerBoardSnapshot,
-    PowerEncoder,
-    PowerEnvironment,
-    PowerFlags,
-    PowerGpi,
-    PowerIwc,
-    PowerLegacyFault,
-    PowerLocalRails,
     PowerReading,
     PowerSample,
-    VoltageCurrent,
 )
 from .robot import Robot
 from .state import RobotState, RobotStates
@@ -126,18 +116,9 @@ __all__ = [
     "MotorLimits",
     "MotorMaintenance",
     "MotorTelemetry",
-    "PowerBattery",
     "PowerBoard",
-    "PowerBoardReader",
     "PowerBoardSnapshot",
     "PowerBoardTelemetry",
-    "PowerEncoder",
-    "PowerEnvironment",
-    "PowerFlags",
-    "PowerGpi",
-    "PowerIwc",
-    "PowerLegacyFault",
-    "PowerLocalRails",
     "PowerReading",
     "PowerSample",
     "ProtocolError",
@@ -158,5 +139,4 @@ __all__ = [
     "TelemetryStream",
     "TlsCredentials",
     "Vector3",
-    "VoltageCurrent",
 ]

@@ -35,7 +35,7 @@ pub use power::{PowerBoard, PowerBoardSnapshot, PowerReadOptions, PowerReading, 
 pub use robot::{MotorGroup, Robot};
 pub use state::{
     CommandPolicySnapshot, GroupSnapshot, HealthSnapshot, ImuSnapshot, MotorSnapshot, Quaternion,
-    RobotState, RobotStateChange, RobotStates, StateStreamOptions, Vector3,
+    RobotState, RobotStates, Vector3,
 };
 pub use tonic::Code as RpcCode;
 
@@ -44,7 +44,5 @@ pub use maintenance::{
     Maintenance, MotorConfigurationKind, MotorConfigurationPhase, MotorConfigurationStatus,
 };
 pub use state::TelemetryEvent;
-pub use state_frame::{
-    HardwareStateFrame, StateFrameGroup, StateFrameImu, StateFrameMotor, StateFrameOptions,
-};
+pub use state_frame::{HardwareStateFrame, StateFrameGroup, StateFrameOptions};
 pub use telemetry::{TelemetryKind, TelemetryOptions, TelemetryStream};

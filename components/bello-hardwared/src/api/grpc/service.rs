@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use super::{command_stream, conversion, hands, inventory, state_frame, telemetry_stream};
 use crate::app::{Cameras, HardwareDaemon};
 use crate::control::{GroupQueueError, LifecycleAction, Transition};
-use crate::domain::{GroupName, ImuName};
+use crate::domain::GroupName;
 use crate::lease::LeaseError;
 use bello_hardware_api::hardware_service_server::HardwareService;
 use bello_hardware_api::*;
@@ -153,17 +153,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<ReleaseLeaseRequest>,
     ) -> Result<Response<ReleaseLeaseResponse>, Status> {
         let token = conversion::lease_token(&request.into_inner().token)?;
-        let (_, transition) = self
-            .daemon
-            .release_lease(token)
-            .await
-            .map_err(operation_status)?;
-        if !transition.ok {
-            return Err(Status::failed_precondition(transition.message));
-        }
-        Ok(Response::new(ReleaseLeaseResponse {
-            state: conversion::group_state(transition.to),
-        }))
+        transition_reply(self.daemon.release_lease(token).await)
     }
 
     async fn enable_group(
@@ -171,19 +161,14 @@ impl HardwareService for HardwareGrpc {
         request: Request<EnableGroupRequest>,
     ) -> Result<Response<EnableGroupResponse>, Status> {
         let request = request.into_inner();
-        command_stream::check_layout(
-            &self.daemon,
-            &GroupName::from(request.group.as_str()),
-            &request.layout_fingerprint,
-        )?;
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Enable,
-            )
-            .await?;
-        Ok(Response::new(EnableGroupResponse::from(transition)))
+        let group = GroupName::from(request.group);
+        command_stream::check_layout(&self.daemon, &group, &request.layout_fingerprint)?;
+        let token = conversion::lease_token(&request.lease_token)?;
+        transition_reply(
+            self.daemon
+                .group_operation(&group, token, LifecycleAction::Enable)
+                .await,
+        )
     }
 
     async fn start_control(
@@ -193,22 +178,19 @@ impl HardwareService for HardwareGrpc {
         let request = request.into_inner();
         let group = GroupName::from(request.group);
         command_stream::check_layout(&self.daemon, &group, &request.layout_fingerprint)?;
+        let token = conversion::lease_token(&request.lease_token)?;
         let batch = conversion::command_batch(
-            group,
-            conversion::lease_token(&request.lease_token)?,
+            group.clone(),
+            token,
             0,
             request.valid_for_ms,
             request.targets,
         );
-        let transition = self
-            .daemon
-            .start_control(batch)
-            .await
-            .map_err(operation_status)?;
-        if !transition.ok {
-            return Err(Status::failed_precondition(transition.message));
-        }
-        Ok(Response::new(StartControlResponse::from(transition)))
+        let action = LifecycleAction::Start {
+            batch,
+            submitted_at: Instant::now(),
+        };
+        transition_reply(self.daemon.group_operation(&group, token, action).await)
     }
 
     async fn stop_control(
@@ -216,10 +198,8 @@ impl HardwareService for HardwareGrpc {
         request: Request<StopControlRequest>,
     ) -> Result<Response<StopControlResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(&request.group, &request.lease_token, LifecycleAction::Stop)
-            .await?;
-        Ok(Response::new(StopControlResponse::from(transition)))
+        self.group_operation(&request.group, &request.lease_token, LifecycleAction::Stop)
+            .await
     }
 
     async fn disable_group(
@@ -227,14 +207,12 @@ impl HardwareService for HardwareGrpc {
         request: Request<DisableGroupRequest>,
     ) -> Result<Response<DisableGroupResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Disable,
-            )
-            .await?;
-        Ok(Response::new(DisableGroupResponse::from(transition)))
+        self.group_operation(
+            &request.group,
+            &request.lease_token,
+            LifecycleAction::Disable,
+        )
+        .await
     }
 
     async fn recover_group(
@@ -242,14 +220,12 @@ impl HardwareService for HardwareGrpc {
         request: Request<RecoverGroupRequest>,
     ) -> Result<Response<RecoverGroupResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Recover,
-            )
-            .await?;
-        Ok(Response::new(RecoverGroupResponse::from(transition)))
+        self.group_operation(
+            &request.group,
+            &request.lease_token,
+            LifecycleAction::Recover,
+        )
+        .await
     }
 
     async fn stream_commands(
@@ -265,28 +241,22 @@ impl HardwareService for HardwareGrpc {
 }
 
 impl HardwareGrpc {
-    async fn group_operation(
+    async fn group_operation<T: From<Transition>>(
         &self,
         group_name: &str,
         lease_token: &str,
         action: LifecycleAction,
-    ) -> Result<Transition, Status> {
+    ) -> Result<Response<T>, Status> {
         let group_name = GroupName::from(group_name);
         let lease_token = conversion::lease_token(lease_token)?;
         self.daemon
             .group(&group_name)
             .map_err(|error| Status::not_found(error.to_string()))?;
-        self.daemon
-            .group_operation(&group_name, lease_token, action)
-            .await
-            .map_err(operation_status)
-            .and_then(|transition| {
-                if transition.ok {
-                    Ok(transition)
-                } else {
-                    Err(Status::failed_precondition(transition.message))
-                }
-            })
+        transition_reply(
+            self.daemon
+                .group_operation(&group_name, lease_token, action)
+                .await,
+        )
     }
 
     fn validate_telemetry_selectors(&self, request: &WatchTelemetryRequest) -> Result<(), Status> {
@@ -295,56 +265,18 @@ impl HardwareGrpc {
                 "power board selectors require include_power_boards=true",
             ));
         }
-        for board in &request.power_boards {
-            if board.trim().is_empty()
-                || self
-                    .daemon
-                    .topology
-                    .power_boards()
-                    .all(|(name, _)| name.as_str() != board)
-            {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry power board {board:?}"
-                )));
-            }
-        }
-        for group in &request.groups {
-            if group.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "telemetry group selectors must be non-empty",
-                ));
-            }
-            let group = GroupName::from(group.as_str());
-            if self
-                .daemon
-                .topology
-                .groups()
-                .all(|(name, _)| name != &group)
-            {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry group {group}"
-                )));
-            }
-        }
+        let topology = &self.daemon.topology;
+        let power_boards = topology.power_boards().map(|(name, _)| name.as_str());
+        require_known(&request.power_boards, power_boards, "telemetry power board")?;
+        let groups = topology.groups().map(|(name, _)| name.as_str());
+        require_known(&request.groups, groups, "telemetry group")?;
         if !request.include_imu && !request.imus.is_empty() {
             return Err(Status::invalid_argument(
                 "imu selectors require include_imu=true",
             ));
         }
-        for imu in &request.imus {
-            if imu.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "telemetry IMU selectors must be non-empty",
-                ));
-            }
-            let imu = ImuName::from(imu.as_str());
-            if self.daemon.topology.imus().all(|(name, _)| name != &imu) {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry IMU {imu}"
-                )));
-            }
-        }
-        Ok(())
+        let imus = topology.imus().map(|(name, _)| name.as_str());
+        require_known(&request.imus, imus, "telemetry IMU")
     }
 
     fn validate_state_frame_selectors(&self, request: &GetStateFrameRequest) -> Result<(), Status> {
@@ -363,20 +295,38 @@ impl HardwareGrpc {
                 "state frame IMU selectors must be unique",
             ));
         }
-        if request.group_ids.iter().any(|id| {
-            self.daemon
-                .topology
-                .groups()
-                .all(|(_, group)| group.group_id != *id)
-        }) {
-            return Err(Status::invalid_argument("unknown state frame group ID"));
-        }
-        self.validate_telemetry_selectors(&WatchTelemetryRequest {
-            include_imu: true,
-            imus: request.imus.clone(),
-            ..Default::default()
-        })
+        let topology = &self.daemon.topology;
+        let group_ids = topology.groups().map(|(_, group)| &group.group_id);
+        require_known(&request.group_ids, group_ids, "state frame group ID")?;
+        let imus = topology.imus().map(|(name, _)| name.as_str());
+        require_known(&request.imus, imus, "state frame IMU")
     }
+}
+
+fn transition_reply<T: From<Transition>>(
+    result: anyhow::Result<Transition>,
+) -> Result<Response<T>, Status> {
+    let transition = result.map_err(operation_status)?;
+    if !transition.ok {
+        return Err(Status::failed_precondition(transition.message));
+    }
+    Ok(Response::new(T::from(transition)))
+}
+
+fn require_known<'a, T: PartialEq<K> + std::fmt::Debug, K: ?Sized + 'a>(
+    values: &[T],
+    known: impl Iterator<Item = &'a K>,
+    kind: &str,
+) -> Result<(), Status> {
+    let known: Vec<_> = known.collect();
+    for value in values {
+        if !known.iter().any(|name| value == *name) {
+            return Err(Status::invalid_argument(format!(
+                "unknown {kind} {value:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn has_duplicates<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
@@ -444,6 +394,7 @@ macro_rules! impl_transition_response {
 }
 
 impl_transition_response!(
+    ReleaseLeaseResponse,
     EnableGroupResponse,
     StartControlResponse,
     StopControlResponse,

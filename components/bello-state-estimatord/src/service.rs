@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use bello_hardware_client::{
-    ConnectOptions, Error as HardwareError, Robot, RobotStateChange, StateStreamOptions,
+    ConnectOptions, Error as HardwareError, Robot, TelemetryEvent, TelemetryKind, TelemetryOptions,
 };
 use bello_pose_api::pose_service_server::{PoseService, PoseServiceServer};
 use bello_pose_api::{
@@ -249,12 +249,11 @@ async fn monitor_hardware(
         }
         let previous_sequence = sequence;
         let session = async {
-            let robot = tokio::time::timeout(
-                Duration::from_secs(3),
-                Robot::connect(config.hardware_endpoint.clone()),
+            let robot = Robot::connect(
+                ConnectOptions::new(config.hardware_endpoint.as_str())
+                    .connect_timeout(Duration::from_secs(3)),
             )
-            .await
-            .map_err(|_| HardwareError::Unavailable("hardware connection timed out".into()))??;
+            .await?;
             consume_hardware(
                 robot,
                 &config,
@@ -304,14 +303,18 @@ async fn consume_hardware(
     filter: &mut ContactFilter,
     sequence: &mut u64,
 ) -> anyhow::Result<()> {
-    let mut states = tokio::time::timeout(
+    let mut telemetry = tokio::time::timeout(
         Duration::from_secs(3),
-        robot.watch_latest_state(StateStreamOptions::default().reconnect_on_unavailable(false)),
+        robot.watch_telemetry(TelemetryOptions {
+            kinds: vec![TelemetryKind::Motor, TelemetryKind::Imu],
+            reconnect: None,
+            ..Default::default()
+        }),
     )
     .await
     .map_err(|_| HardwareError::Unavailable("open hardware stream timed out".into()))?
-    .context("open hardware state stream")?;
-    validate_inventory(states.latest().robot(), config, model)?;
+    .context("open hardware telemetry stream")?;
+    validate_inventory(telemetry.robot(), config, model)?;
     info!("hardware telemetry connected; preserving pose and discarding outage time");
     let mut imu_low_pass = ImuLowPass::new(
         config.orientation_lpf_cutoff_hz,
@@ -325,22 +328,18 @@ async fn consume_hardware(
     let mut last_diagnostics = Instant::now();
 
     loop {
-        let state = match tokio::time::timeout(
+        let event = tokio::time::timeout(
             config
                 .imu_stale()
                 .max(config.motor_stale())
                 .max(Duration::from_secs(1)),
-            states.changed(),
+            telemetry.next(),
         )
         .await
         .map_err(|_| HardwareError::Unavailable("hardware telemetry stalled".into()))?
-        .context("read hardware state stream")?
-        {
-            Some(state) => state,
-            None => return Ok(()),
-        };
-        let imu = match state.last_change() {
-            Some(RobotStateChange::Motor(motor)) => {
+        .context("read hardware telemetry stream")?;
+        let imu = match event {
+            Some(TelemetryEvent::Motor(motor)) => {
                 if model
                     .required_coordinates()
                     .iter()
@@ -349,15 +348,16 @@ async fn consume_hardware(
                     coordinate_history.observe(
                         &motor.coordinate,
                         motor.monotonic_ns,
-                        motor.feedback_age,
+                        motor.sample_age,
                         motor.position,
                         motor.velocity,
                     );
                 }
                 continue;
             }
-            Some(RobotStateChange::Imu(imu)) => imu,
-            _ => continue,
+            Some(TelemetryEvent::Imu(imu)) => imu,
+            Some(_) => continue,
+            None => return Ok(()),
         };
         if imu.imu != config.imu || imu.sample_age > config.imu_stale() {
             continue;

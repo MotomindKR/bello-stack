@@ -24,7 +24,7 @@ with Robot.connect() as robot:
 | `robot.inventory.hands`, `robot.hand_state("left")` | Discover hands and read position and fault samples in inventory axis order. |
 | `robot.refresh_inventory()` | Fetch and cache new inventory. Existing group handles keep their layout. |
 | `robot.state_frame(groups=..., imus=..., timeout=...)` | Wait for a complete frame. Omit `groups` or pass an empty sequence to read all groups. Pass `imus=None` for all IMUs or `imus=()` to skip IMUs. |
-| `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
+| `robot.read_power(boards=..., timeout=...)` | A snapshot per board, sorted by name. Omit `boards` to read every board. Use `board.is_stale(sample)` for freshness. Each `sample.reading` is the protobuf message that `sample.kind` names. Check optional fields such as battery charge with `HasField`. |
 
 The default endpoint is `http://127.0.0.1:50051`. An endpoint must start with `http://`, `https://`, or `unix:///absolute/path`, such as `unix:///run/bello/hardwared.sock`. `Robot.connect()` raises `ValueError` for a bare `host:port`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
@@ -32,7 +32,7 @@ The default endpoint is `http://127.0.0.1:50051`. An endpoint must start with `h
 
 Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. [Live motor example](examples/watch_states.py)
 
-Use `robot.watch_latest_state()` for the latest value of each device. It takes the same `reconnect` and `reconnect_delay` options as `watch_telemetry`. Replace `hip` with a configured coordinate.
+Use `robot.watch_latest_state()` for the latest value of each device. It takes the same `reconnect_delay` option as `watch_telemetry`. Pass `reconnect_delay=None` to raise on a disconnect instead of resubscribing. Replace `hip` with a configured coordinate.
 
 ```python
 from bello_hardware import Robot, StateUnavailableError

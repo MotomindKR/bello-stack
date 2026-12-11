@@ -9,9 +9,11 @@ use tokio::task::JoinHandle;
 
 use crate::command::{CommandReceipt, CommandStream};
 use crate::duration::{check_rpc_deadline, requested_milliseconds};
-use crate::lease::{active_health, ensure_owned};
+use crate::lease::{Transition, active_health, check_renewal, ensure_owned};
 use crate::unary::UnaryClient;
 use crate::{CommandFrame, EnumValue, Error, GroupLease, GroupState, MotorGroup};
+
+const TASK_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Debug)]
 pub struct ControlOptions {
@@ -21,7 +23,6 @@ pub struct ControlOptions {
     command_validity: Option<Duration>,
     max_pending: usize,
     acknowledgement_timeout: Duration,
-    task_shutdown_timeout: Duration,
     rpc_timeout: Duration,
 }
 
@@ -34,7 +35,6 @@ impl ControlOptions {
             command_validity: None,
             max_pending: 1,
             acknowledgement_timeout: Duration::from_secs(1),
-            task_shutdown_timeout: Duration::from_secs(1),
             rpc_timeout: Duration::from_secs(5),
         }
     }
@@ -66,11 +66,6 @@ impl ControlOptions {
         self
     }
 
-    pub fn task_shutdown_timeout(mut self, timeout: Duration) -> Self {
-        self.task_shutdown_timeout = timeout;
-        self
-    }
-
     /// Sets the deadline for each lease, lifecycle, and hand-position RPC (five seconds by
     /// default). The command stream has no deadline.
     pub fn rpc_timeout(mut self, timeout: Duration) -> Self {
@@ -89,11 +84,6 @@ impl ControlOptions {
                 "acknowledgement timeout must be positive".into(),
             ));
         }
-        if self.task_shutdown_timeout.is_zero() {
-            return Err(Error::InvalidArgument(
-                "task shutdown timeout must be positive".into(),
-            ));
-        }
         check_rpc_deadline("RPC", self.rpc_timeout)
     }
 }
@@ -106,23 +96,6 @@ pub enum ControlState {
     Uncertain,
 }
 
-impl ControlState {
-    fn description(self) -> &'static str {
-        match self {
-            Self::Ready => "ready",
-            Self::Damped => "damped",
-            Self::Running => "running",
-            Self::Uncertain => "uncertain",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum RenewalStatus {
-    Running,
-    Failed(String),
-}
-
 /// Exclusive, automatically renewed control authority for one motor group.
 ///
 /// Dropping an unreleased session inside a Tokio runtime releases its lease in the background.
@@ -133,10 +106,9 @@ pub struct ControlSession {
     lease: Arc<GroupLease>,
     command_stream: Option<CommandStream>,
     state: ControlState,
-    next_sequence: Option<u64>,
+    next_sequence: u64,
     valid_for_ms: u64,
     renewal_cancel: watch::Sender<bool>,
-    renewal_status: watch::Receiver<RenewalStatus>,
     renewal_task: Option<JoinHandle<()>>,
 }
 
@@ -168,7 +140,7 @@ impl MotorGroup {
             requested_milliseconds(options.lease_duration, "lease duration")?;
         let lease = Arc::new(
             GroupLease::acquire(
-                UnaryClient::new(self.robot.hardware.clone(), options.rpc_timeout),
+                UnaryClient::new(self.robot.reads.client.clone(), options.rpc_timeout),
                 self.name(),
                 self.layout_fingerprint(),
                 &options.owner,
@@ -177,22 +149,16 @@ impl MotorGroup {
             .await?,
         );
         let (renewal_cancel, cancel_receiver) = watch::channel(false);
-        let (renewal_status_sender, renewal_status) = watch::channel(RenewalStatus::Running);
-        let renewal_task = tokio::spawn(renewal_loop(
-            Arc::clone(&lease),
-            cancel_receiver,
-            renewal_status_sender,
-        ));
+        let renewal_task = tokio::spawn(renewal_loop(Arc::clone(&lease), cancel_receiver));
         Ok(ControlSession {
             group: self.clone(),
             options,
             lease,
             command_stream: None,
             state: ControlState::Ready,
-            next_sequence: Some(1),
+            next_sequence: 1,
             valid_for_ms,
             renewal_cancel,
-            renewal_status,
             renewal_task: Some(renewal_task),
         })
     }
@@ -218,7 +184,7 @@ impl ControlSession {
         self.require_state(ControlState::Ready, "enable")?;
         self.check_renewal()?;
         self.state = ControlState::Uncertain;
-        self.lease.enable().await?;
+        self.lease.transition(Transition::Enable).await?;
         self.state = ControlState::Damped;
         Ok(())
     }
@@ -232,16 +198,14 @@ impl ControlSession {
         self.check_renewal()?;
         self.state = ControlState::Damped;
         self.command_stream.take();
-        let stream = CommandStream::open(
-            &self.lease,
-            self.options.max_pending,
-            self.renewal_status.clone(),
-        )
-        .await?;
+        let stream = CommandStream::open(&self.lease, self.options.max_pending).await?;
         self.state = ControlState::Uncertain;
         let result = self
             .lease
-            .start(self.valid_for_ms, initial)
+            .transition(Transition::Start {
+                valid_for_ms: self.valid_for_ms,
+                targets: initial,
+            })
             .await
             .and_then(|()| {
                 self.check_renewal()?;
@@ -299,7 +263,7 @@ impl ControlSession {
         self.require_state(ControlState::Running, "submit a command")?;
         self.check_renewal()?;
         active_health(&self.lease.health)?;
-        let sequence = self.next_sequence.ok_or(Error::SequenceExhausted)?;
+        let sequence = self.next_sequence;
         let commands = frame.into_commands(&self.group)?;
         let request = OrderedCommandFrame {
             sequence,
@@ -311,7 +275,7 @@ impl ControlSession {
             .as_ref()
             .ok_or(Error::CommandStreamClosed)?
             .submit(request, self.options.acknowledgement_timeout)?;
-        self.next_sequence = sequence.checked_add(1);
+        self.next_sequence += 1;
         Ok(receipt)
     }
 
@@ -319,7 +283,7 @@ impl ControlSession {
     pub async fn damp(&mut self) -> Result<(), Error> {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
-        self.lease.damp().await?;
+        self.lease.transition(Transition::Damp).await?;
         self.state = ControlState::Damped;
         Ok(())
     }
@@ -328,7 +292,7 @@ impl ControlSession {
     pub async fn disable(&mut self) -> Result<(), Error> {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
-        self.lease.disable().await?;
+        self.lease.transition(Transition::Disable).await?;
         self.state = ControlState::Ready;
         Ok(())
     }
@@ -338,7 +302,7 @@ impl ControlSession {
         self.command_stream.take();
         self.state = ControlState::Uncertain;
         self.check_renewal()?;
-        self.lease.recover().await?;
+        self.lease.transition(Transition::Recover).await?;
         self.state = ControlState::Ready;
         Ok(())
     }
@@ -348,12 +312,8 @@ impl ControlSession {
     pub async fn release(mut self) -> Result<(), Error> {
         self.command_stream.take();
         let _ = self.renewal_cancel.send(true);
-        let actual = release_after_renewal(
-            Arc::clone(&self.lease),
-            self.renewal_task.take(),
-            self.options.task_shutdown_timeout,
-        )
-        .await?;
+        let actual =
+            release_after_renewal(Arc::clone(&self.lease), self.renewal_task.take()).await?;
         if matches!(
             actual,
             EnumValue::Known(GroupState::Idle | GroupState::Damped | GroupState::Fault)
@@ -370,17 +330,7 @@ impl ControlSession {
     }
 
     fn check_renewal(&self) -> Result<(), Error> {
-        match self.renewal_status.borrow().clone() {
-            RenewalStatus::Running if self.renewal_status.has_changed().is_ok() => Ok(()),
-            RenewalStatus::Running => Err(Error::RenewalFailed {
-                group: self.group.name().into(),
-                detail: "renewal task stopped unexpectedly".into(),
-            }),
-            RenewalStatus::Failed(detail) => Err(Error::RenewalFailed {
-                group: self.group.name().into(),
-                detail,
-            }),
-        }
+        check_renewal(&self.lease.health, self.group.name())
     }
 
     fn require_state(&self, expected: ControlState, operation: &'static str) -> Result<(), Error> {
@@ -395,7 +345,7 @@ impl ControlSession {
         Error::InvalidSessionState {
             group: self.group.name().into(),
             operation,
-            state: self.session_state().description(),
+            state: self.session_state(),
         }
     }
 }
@@ -418,11 +368,7 @@ impl Drop for ControlSession {
         let renewal = self.renewal_task.take();
         match tokio::runtime::Handle::try_current() {
             Ok(runtime) if ensure_owned(&self.lease.health).is_ok() => {
-                runtime.spawn(release_after_renewal(
-                    Arc::clone(&self.lease),
-                    renewal,
-                    self.options.task_shutdown_timeout,
-                ));
+                runtime.spawn(release_after_renewal(Arc::clone(&self.lease), renewal));
             }
             _ => {
                 if let Some(task) = renewal {
@@ -436,10 +382,9 @@ impl Drop for ControlSession {
 async fn release_after_renewal(
     lease: Arc<GroupLease>,
     renewal: Option<JoinHandle<()>>,
-    shutdown_timeout: Duration,
 ) -> Result<EnumValue<GroupState>, Error> {
     if let Some(mut task) = renewal
-        && tokio::time::timeout(shutdown_timeout, &mut task)
+        && tokio::time::timeout(TASK_SHUTDOWN_TIMEOUT, &mut task)
             .await
             .is_err()
     {
@@ -449,11 +394,7 @@ async fn release_after_renewal(
     lease.release().await
 }
 
-async fn renewal_loop(
-    lease: Arc<GroupLease>,
-    mut cancel: watch::Receiver<bool>,
-    status: watch::Sender<RenewalStatus>,
-) {
+async fn renewal_loop(lease: Arc<GroupLease>, mut cancel: watch::Receiver<bool>) {
     loop {
         let wait = (lease.remaining() / 2).max(Duration::from_millis(1));
         tokio::select! {
@@ -465,7 +406,9 @@ async fn renewal_loop(
             _ = tokio::time::sleep(wait) => {}
         }
         if let Err(error) = lease.renew().await {
-            status.send_replace(RenewalStatus::Failed(error.to_string()));
+            lease
+                .health
+                .send_modify(|health| health.renewal_failure = Some(error.to_string()));
             return;
         }
     }

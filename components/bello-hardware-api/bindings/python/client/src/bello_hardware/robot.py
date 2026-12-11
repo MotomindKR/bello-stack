@@ -15,7 +15,7 @@ from ._inventory import Inventory, MotorGroup
 from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import _read_state_frame
 from .maintenance import MotorMaintenance
-from .power import PowerBoardReader
+from .power import PowerBoardSnapshot, _read_power
 from .state import RobotStates
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
@@ -72,13 +72,10 @@ class Robot:
             return self._inventory
 
     def _fetch_inventory(self) -> Inventory:
-        try:
-            response = self._stub.ListHardware(
-                proto.ListHardwareRequest(), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("list hardware", error) from error
-        return Inventory(response)
+        return Inventory(
+            self._unary("list hardware", self._stub.ListHardware, proto.ListHardwareRequest()),
+            self,
+        )
 
     def group(self, name: str | None = None) -> MotorGroup:
         inventory = self.inventory
@@ -87,9 +84,9 @@ class Robot:
             if len(names) != 1:
                 raise ValueError(f"select one of the configured groups: {names}")
             name = names[0]
-        if name not in inventory._definitions:
+        if name not in inventory._groups:
             raise KeyError(f"unknown motor group {name!r}")
-        return MotorGroup(self, inventory, name)
+        return inventory._groups[name]
 
     def state_frame(
         self,
@@ -112,27 +109,21 @@ class Robot:
         groups: tuple[str, ...] = (),
         imus: tuple[str, ...] = (),
         power_boards: tuple[str, ...] = (),
-        reconnect: bool = True,
-        reconnect_delay: float = 0.2,
+        reconnect_delay: float | None = 0.2,
     ) -> TelemetryStream:
         """Subscribe to individual events. A resumed stream yields TelemetryReconnected."""
-        return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect, reconnect_delay)
+        return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect_delay)
 
-    def watch_latest_state(
-        self, *, reconnect: bool = True, reconnect_delay: float = 0.2
-    ) -> RobotStates:
+    def watch_latest_state(self, *, reconnect_delay: float | None = 0.2) -> RobotStates:
         """Follow the latest value per device. A reconnect clears the state."""
-        return RobotStates(self, reconnect, reconnect_delay)
+        return RobotStates(self, reconnect_delay)
 
     def cameras(self) -> proto.GetCamerasResponse:
         """Discover the current cameras and any host-local JPEG sockets."""
         self._ensure_open()
-        try:
-            catalog: proto.GetCamerasResponse = self._stub.GetCameras(
-                proto.GetCamerasRequest(), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("get cameras", error) from error
+        catalog: proto.GetCamerasResponse = self._unary(
+            "get cameras", self._stub.GetCameras, proto.GetCamerasRequest()
+        )
         return catalog
 
     def watch_frames(self, name: str, *, mode: FrameMode = "latest") -> FrameStream:
@@ -146,12 +137,9 @@ class Robot:
     def hand_state(self, name: str) -> HandState:
         """Read the latest position and fault samples, each absent until first received."""
         self._ensure_open()
-        try:
-            state = self._stub.GetHandState(
-                proto.GetHandStateRequest(name=name), timeout=self._rpc_timeout
-            )
-        except grpc.RpcError as error:
-            raise rpc_error("get hand state", error) from error
+        state = self._unary(
+            "get hand state", self._stub.GetHandState, proto.GetHandStateRequest(name=name)
+        )
 
         def sample(value: proto.HandSample) -> HandSample:
             return HandSample(value.values, value.received_monotonic_ns, value.stale)
@@ -162,10 +150,16 @@ class Robot:
             state.captured_monotonic_ns,
         )
 
-    def power(self, *, boards: tuple[str, ...] = ()) -> PowerBoardReader:
-        """Read board telemetry without changing control state or owning a UART."""
+    def read_power(
+        self, *, boards: tuple[str, ...] = (), timeout: float | None = None
+    ) -> tuple[PowerBoardSnapshot, ...]:
+        """Read board telemetry without changing control state or owning a UART.
+
+        Each call opens a new stream and returns one snapshot per selected board. A board may
+        have no samples yet.
+        """
         self._ensure_open()
-        return PowerBoardReader(self, boards)
+        return _read_power(self, boards, timeout)
 
     def close(self) -> None:
         with self._lifecycle:
@@ -221,8 +215,6 @@ class Robot:
 
     def _finish_child(self, cleanup: Callable[[], None] | None) -> None:
         with self._lifecycle:
-            if self._pending_children == 0:
-                raise RuntimeError("child admission was not reserved")
             if cleanup is not None:
                 self._child_cleanups.add(cleanup)
             self._pending_children -= 1
@@ -231,6 +223,20 @@ class Robot:
     def _unregister(self, cleanup: Callable[[], None]) -> None:
         with self._lifecycle:
             self._child_cleanups.discard(cleanup)
+
+    def _unary(
+        self,
+        operation: str,
+        method: Callable[..., Any],
+        request: Any,
+        *,
+        timeout: float | None = None,
+        error: Callable[[str, grpc.RpcError], BelloError] = rpc_error,
+    ) -> Any:
+        try:
+            return method(request, timeout=self._rpc_timeout if timeout is None else timeout)
+        except grpc.RpcError as failure:
+            raise error(operation, failure) from failure
 
     def _ensure_open(self) -> None:
         with self._lifecycle:

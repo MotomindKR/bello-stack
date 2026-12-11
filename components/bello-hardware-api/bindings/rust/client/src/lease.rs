@@ -17,17 +17,27 @@ use crate::{EnumValue, Error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaseStatus {
     Active,
-    Releasing,
     Released,
     Expired,
     Lost,
-    Dropped,
 }
 
-#[derive(Clone, Copy, Debug)]
+pub(crate) enum Transition {
+    Enable,
+    Start {
+        valid_for_ms: u64,
+        targets: Vec<MotorTarget>,
+    },
+    Damp,
+    Disable,
+    Recover,
+}
+
+#[derive(Clone, Debug)]
 pub(crate) struct LeaseHealth {
     pub(crate) status: LeaseStatus,
     pub(crate) expires_at: Instant,
+    pub(crate) renewal_failure: Option<String>,
 }
 
 pub(crate) struct GroupLease {
@@ -73,6 +83,7 @@ impl GroupLease {
         let (health, _) = watch::channel(LeaseHealth {
             status: LeaseStatus::Active,
             expires_at,
+            renewal_failure: None,
         });
         Ok(Self {
             rpc,
@@ -84,104 +95,76 @@ impl GroupLease {
         })
     }
 
-    pub(crate) async fn enable(&self) -> Result<(), Error> {
-        active_health(&self.health)?;
-        let response = self
-            .rpc
-            .call(
-                EnableGroupRequest {
-                    layout_fingerprint: self.fingerprint.to_vec(),
-                    group: self.group.clone(),
-                    lease_token: self.token.clone(),
-                },
-                HardwareServiceClient::enable_group,
-            )
-            .await
-            .map_err(|error| self.rpc_error(error))?;
-        self.confirm_state("enable", GroupState::Damped, response.state)
-    }
-
-    pub(crate) async fn start(
-        &self,
-        valid_for_ms: u64,
-        commands: Vec<MotorTarget>,
-    ) -> Result<(), Error> {
-        active_health(&self.health)?;
-        let response = self
-            .rpc
-            .call(
-                StartControlRequest {
-                    layout_fingerprint: self.fingerprint.to_vec(),
-                    group: self.group.clone(),
-                    lease_token: self.token.clone(),
+    pub(crate) async fn transition(&self, transition: Transition) -> Result<(), Error> {
+        if matches!(transition, Transition::Enable | Transition::Start { .. }) {
+            active_health(&self.health)?;
+        } else {
+            ensure_owned(&self.health)?;
+        }
+        let rpc = &self.rpc;
+        let group = self.group.clone();
+        let lease_token = self.token.clone();
+        let layout_fingerprint = self.fingerprint.to_vec();
+        let (operation, expected, reply) = match transition {
+            Transition::Enable => {
+                let request = EnableGroupRequest {
+                    layout_fingerprint,
+                    group,
+                    lease_token,
+                };
+                let reply = rpc.call(request, HardwareServiceClient::enable_group).await;
+                ("enable", GroupState::Damped, reply.map(|r| r.state))
+            }
+            Transition::Start {
+                valid_for_ms,
+                targets,
+            } => {
+                let request = StartControlRequest {
+                    layout_fingerprint,
+                    group,
+                    lease_token,
                     valid_for_ms,
-                    targets: commands,
-                },
-                HardwareServiceClient::start_control,
-            )
-            .await
-            .map_err(|error| self.rpc_error(error))?;
-        self.confirm_state("start", GroupState::Running, response.state)
-    }
-
-    pub(crate) async fn damp(&self) -> Result<(), Error> {
-        ensure_owned(&self.health)?;
-        let response = self
-            .rpc
-            .call(
-                StopControlRequest {
-                    group: self.group.clone(),
-                    lease_token: self.token.clone(),
-                },
-                HardwareServiceClient::stop_control,
-            )
-            .await
-            .map_err(|error| self.rpc_error(error))?;
-        self.confirm_state("damp", GroupState::Damped, response.state)
-    }
-
-    pub(crate) async fn disable(&self) -> Result<(), Error> {
-        ensure_owned(&self.health)?;
-        let response = self
-            .rpc
-            .call(
-                DisableGroupRequest {
-                    group: self.group.clone(),
-                    lease_token: self.token.clone(),
-                },
-                HardwareServiceClient::disable_group,
-            )
-            .await
-            .map_err(|error| self.rpc_error(error))?;
-        self.confirm_state("disable", GroupState::Idle, response.state)
-    }
-
-    pub(crate) async fn recover(&self) -> Result<(), Error> {
-        ensure_owned(&self.health)?;
-        let response = self
-            .rpc
-            .call(
-                RecoverGroupRequest {
-                    group: self.group.clone(),
-                    lease_token: self.token.clone(),
-                },
-                HardwareServiceClient::recover_group,
-            )
-            .await
-            .map_err(|error| self.rpc_error(error))?;
-        self.confirm_state("recover", GroupState::Idle, response.state)
+                    targets,
+                };
+                let reply = rpc
+                    .call(request, HardwareServiceClient::start_control)
+                    .await;
+                ("start", GroupState::Running, reply.map(|r| r.state))
+            }
+            Transition::Damp => {
+                let request = StopControlRequest { group, lease_token };
+                let reply = rpc.call(request, HardwareServiceClient::stop_control).await;
+                ("damp", GroupState::Damped, reply.map(|r| r.state))
+            }
+            Transition::Disable => {
+                let request = DisableGroupRequest { group, lease_token };
+                let reply = rpc
+                    .call(request, HardwareServiceClient::disable_group)
+                    .await;
+                ("disable", GroupState::Idle, reply.map(|r| r.state))
+            }
+            Transition::Recover => {
+                let request = RecoverGroupRequest { group, lease_token };
+                let reply = rpc
+                    .call(request, HardwareServiceClient::recover_group)
+                    .await;
+                ("recover", GroupState::Idle, reply.map(|r| r.state))
+            }
+        };
+        let state = reply.map_err(|error| self.rpc_error(error))?;
+        if state != expected as i32 {
+            return Err(Error::UnexpectedGroupState {
+                group: self.group.clone(),
+                operation,
+                expected,
+                actual: EnumValue::from_raw(state),
+            });
+        }
+        Ok(())
     }
 
     pub(crate) async fn release(&self) -> Result<EnumValue<GroupState>, Error> {
         ensure_owned(&self.health)?;
-        self.health.send_if_modified(|health| {
-            if matches!(health.status, LeaseStatus::Active | LeaseStatus::Expired) {
-                health.status = LeaseStatus::Releasing;
-                true
-            } else {
-                false
-            }
-        });
         let response = match self
             .rpc
             .call(
@@ -201,24 +184,6 @@ impl GroupLease {
         self.health
             .send_modify(|health| health.status = LeaseStatus::Released);
         Ok(EnumValue::from_raw(response.state))
-    }
-
-    fn confirm_state(
-        &self,
-        operation: &'static str,
-        expected: GroupState,
-        state: i32,
-    ) -> Result<(), Error> {
-        if state == expected as i32 {
-            Ok(())
-        } else {
-            Err(Error::UnexpectedGroupState {
-                group: self.group.clone(),
-                operation,
-                expected,
-                actual: EnumValue::from_raw(state),
-            })
-        }
     }
 
     fn rpc_error(&self, error: Error) -> Error {
@@ -285,14 +250,8 @@ impl fmt::Debug for GroupLease {
     }
 }
 
-impl Drop for GroupLease {
-    fn drop(&mut self) {
-        set_terminal(&self.health, LeaseStatus::Dropped);
-    }
-}
-
 fn current_health(sender: &watch::Sender<LeaseHealth>) -> LeaseHealth {
-    let health = *sender.borrow();
+    let health = sender.borrow().clone();
     if health.status == LeaseStatus::Active && Instant::now() >= health.expires_at {
         sender.send_if_modified(|current| {
             if current.status == LeaseStatus::Active && Instant::now() >= current.expires_at {
@@ -302,9 +261,19 @@ fn current_health(sender: &watch::Sender<LeaseHealth>) -> LeaseHealth {
                 false
             }
         });
-        *sender.borrow()
+        sender.borrow().clone()
     } else {
         health
+    }
+}
+
+pub(crate) fn check_renewal(sender: &watch::Sender<LeaseHealth>, group: &str) -> Result<(), Error> {
+    match &sender.borrow().renewal_failure {
+        Some(detail) => Err(Error::RenewalFailed {
+            group: group.into(),
+            detail: detail.clone(),
+        }),
+        None => Ok(()),
     }
 }
 
@@ -326,22 +295,15 @@ pub(crate) fn ensure_owned(sender: &watch::Sender<LeaseHealth>) -> Result<(), Er
     }
 }
 
-fn set_terminal(sender: &watch::Sender<LeaseHealth>, status: LeaseStatus) {
+pub(crate) fn mark_lease_lost(sender: &watch::Sender<LeaseHealth>) {
     sender.send_if_modified(|health| {
-        if matches!(
-            health.status,
-            LeaseStatus::Active | LeaseStatus::Expired | LeaseStatus::Releasing
-        ) {
-            health.status = status;
+        if matches!(health.status, LeaseStatus::Active | LeaseStatus::Expired) {
+            health.status = LeaseStatus::Lost;
             true
         } else {
             false
         }
     });
-}
-
-pub(crate) fn mark_lease_lost(sender: &watch::Sender<LeaseHealth>) {
-    set_terminal(sender, LeaseStatus::Lost);
 }
 
 fn conservative_deadline(request_started: Instant, expires_in_ms: u64) -> Result<Instant, Error> {

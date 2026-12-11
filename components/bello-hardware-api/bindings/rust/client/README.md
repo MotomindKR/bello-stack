@@ -23,7 +23,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
 - `robot.read_power(PowerReadOptions::default()).await?` returns one snapshot per configured power board, sorted by name. Set `boards` to read only the named boards. An unknown name returns `Error::InvalidArgument`. If a board does not report within `timeout`, which defaults to five seconds, the read fails with `RpcCode::DeadlineExceeded`. For a continuous feed, subscribe to `TelemetryKind::PowerBoard` events.
-- `StateFrameOptions` sets a deadline for a complete snapshot. Leave `groups` empty to read all groups, or pass handles from `robot.group(...)`. For `imus`, use `None` for all IMUs, `Some(vec![])` to omit them, or `Some(names)` to select by name. Check sample ages and span when freshness matters.
+- `StateFrameOptions` sets a deadline for a complete snapshot. Leave `groups` empty to read all groups, or pass handles from `robot.group(...)`. For `imus`, use `None` for all IMUs, `Some(vec![])` to omit them, or `Some(names)` to select by name. Frames and telemetry events share `MotorSnapshot`, `ImuSnapshot` and `GroupSnapshot`. Each has `monotonic_ns`, the daemon time of the frame or event, and motor and IMU snapshots add `sample_age`, the sample's age at that time. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
@@ -42,7 +42,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_latest_state(Default::default())` and `changed()` for the latest known values. The view can be partial, and its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. `TelemetryOptions::reconnect` sets the delay before another attempt after a temporary outage, during the first subscription or an active stream. It defaults to 200 ms. Set it to `None` to return the outage as an error instead. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. `events.robot()` returns the inventory of the current subscription. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_latest_state(Some(Duration::from_millis(200)))` and `changed()` for the latest known values. It takes the same reconnect delay. The view can be partial, and its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;

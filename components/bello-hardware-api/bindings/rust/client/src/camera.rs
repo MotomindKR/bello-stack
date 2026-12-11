@@ -29,7 +29,8 @@ impl Robot {
         mode: FrameMode,
     ) -> Result<impl Stream<Item = Result<CameraFrame, Error>> + Unpin + Send + use<>, Error> {
         let messages = self
-            .hardware
+            .reads
+            .client
             .clone()
             .max_decoding_message_size(MAX_FRAME_MESSAGE_BYTES)
             .watch_frames(WatchFramesRequest {

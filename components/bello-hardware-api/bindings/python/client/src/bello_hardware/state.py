@@ -18,7 +18,6 @@ if TYPE_CHECKING:
 _Key = TypeVar("_Key", str, tuple[str, int])
 _KNOWN_CHECKS = frozenset(proto.CommandPolicyCheck.values())
 _UNKNOWN_CHECK = -1
-_RETRYABLE = frozenset({"UNAVAILABLE", "CANCELLED", "DEADLINE_EXCEEDED", "UNKNOWN"})
 _Read = Future[TelemetryEvent | TelemetryReconnected | None]
 
 
@@ -146,10 +145,8 @@ class RobotStates:
     close() also interrupts a pending changed().
     """
 
-    def __init__(self, robot: Robot, reconnect: bool, reconnect_delay: float) -> None:
-        self._telemetry = TelemetryStream(
-            robot, ALL_TELEMETRY, (), (), (), reconnect, reconnect_delay, _RETRYABLE
-        )
+    def __init__(self, robot: Robot, reconnect_delay: float | None) -> None:
+        self._telemetry = TelemetryStream(robot, ALL_TELEMETRY, (), (), (), reconnect_delay)
         self._state = RobotState(self._telemetry._inventory)
         self._pending: _Read | None = None
 

@@ -21,7 +21,6 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from ._inventory import _GroupDefinition
     from .robot import Robot
 
 _STATE_FRAME_RETRY_SECONDS = 0.01
@@ -37,55 +36,51 @@ def _read_state_frame(
     if timeout is not None and (not math.isfinite(timeout) or timeout <= 0.0):
         raise ValueError("state frame timeout must be positive and finite")
     inventory = robot.inventory
-    selected: dict[int, _GroupDefinition] = {}
+    selected: dict[int, MotorGroup] = {}
     for group in groups:
         if not isinstance(group, MotorGroup):
             raise TypeError("state frame groups must be MotorGroup handles")
         if group._robot is not robot:
             raise ValueError(f"motor group {group.name!r} belongs to another robot connection")
-        current = inventory._definitions.get(group.name)
+        current = inventory._groups.get(group.name)
         if current is None or current.layout_fingerprint != group.layout_fingerprint:
             raise ProtocolError(f"unknown or changed layout for group {group.name!r}")
-        selected[current.group_id] = current
+        selected[current._group_id] = current
     layouts = selected or inventory._group_ids
     expected_imus = {imu.name for imu in inventory.imus} if imus is None else set(imus)
     request = proto.GetStateFrameRequest(
         group_ids=list(selected), imus=imus or (), exclude_imus=imus is not None and not imus
     )
 
-    timeout_seconds = robot._rpc_timeout if timeout is None else timeout
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + (robot._rpc_timeout if timeout is None else timeout)
     request_started_ns = time.monotonic_ns()
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
-            raise TimeoutError("timed out waiting for complete hardware state")
+    cause: grpc.RpcError | None = None
+    while (remaining := deadline - time.monotonic()) > 0.0:
         try:
             response = robot._stub.GetStateFrame(request, timeout=remaining)
-            break
         except grpc.RpcError as error:
+            cause = error
             if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
-                raise TimeoutError("timed out waiting for complete hardware state") from error
+                break
             if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
                 raise rpc_error("get state frame", error) from error
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.0:
-                raise TimeoutError("timed out waiting for complete hardware state") from error
-            time.sleep(min(_STATE_FRAME_RETRY_SECONDS, remaining))
-    received_ns = time.monotonic_ns()
-    return _decode_frame(
-        response,
-        layouts=layouts,
-        expected_imus=expected_imus,
-        received_monotonic_ns=received_ns,
-        round_trip_ns=max(0, received_ns - request_started_ns),
-    )
+            time.sleep(min(_STATE_FRAME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
+        else:
+            received_ns = time.monotonic_ns()
+            return _decode_frame(
+                response,
+                layouts=layouts,
+                expected_imus=expected_imus,
+                received_monotonic_ns=received_ns,
+                round_trip_ns=max(0, received_ns - request_started_ns),
+            )
+    raise TimeoutError("timed out waiting for complete hardware state") from cause
 
 
 def _decode_frame(
     response: proto.GetStateFrameResponse,
     *,
-    layouts: dict[int, _GroupDefinition],
+    layouts: dict[int, MotorGroup],
     expected_imus: set[str],
     received_monotonic_ns: int,
     round_trip_ns: int,

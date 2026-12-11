@@ -2,7 +2,7 @@ use thiserror::Error;
 use tonic::Code;
 
 use crate::lease::LeaseStatus;
-use crate::{CommandResult, EnumValue, GroupState};
+use crate::{CommandResult, ControlState, EnumValue, GroupState};
 
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -23,8 +23,6 @@ pub enum Error {
     CommandStreamClosed,
     #[error("command queue is full")]
     QueueFull,
-    #[error("command sequence is exhausted")]
-    SequenceExhausted,
     #[error("hardware inventory is inconsistent: {0}")]
     InvalidInventory(String),
     #[error("unknown motor group {0:?}")]
@@ -33,11 +31,11 @@ pub enum Error {
     FrameGroupMismatch { expected: String, actual: String },
     #[error("invalid command target for coordinate {coordinate:?}: {detail}")]
     InvalidTarget { coordinate: String, detail: String },
-    #[error("control session for {group:?} cannot {operation} while it is {state}")]
+    #[error("control session for {group:?} cannot {operation} while it is {state:?}")]
     InvalidSessionState {
         group: String,
         operation: &'static str,
-        state: &'static str,
+        state: ControlState,
     },
     #[error("{operation} for motor group {group:?} returned {actual:?}, expected {expected:?}")]
     UnexpectedGroupState {

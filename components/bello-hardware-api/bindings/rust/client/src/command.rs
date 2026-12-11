@@ -14,8 +14,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_stream::wrappers::ReceiverStream;
 
-use crate::control::RenewalStatus;
-use crate::lease::{GroupLease, LeaseHealth, active_health, mark_lease_lost};
+use crate::lease::{GroupLease, LeaseHealth, active_health, check_renewal, mark_lease_lost};
 use crate::{ControlState, EnumValue, Error};
 
 /// Resolves when the daemon acknowledges this command. Dropping it only stops observation.
@@ -53,11 +52,7 @@ pub(crate) struct CommandStream {
 }
 
 impl CommandStream {
-    pub(crate) async fn open(
-        lease: &GroupLease,
-        capacity: usize,
-        renewal: tokio::sync::watch::Receiver<RenewalStatus>,
-    ) -> Result<Self, Error> {
+    pub(crate) async fn open(lease: &GroupLease, capacity: usize) -> Result<Self, Error> {
         active_health(&lease.health)?;
         let (requests, rx) = mpsc::channel(capacity);
         requests
@@ -86,7 +81,6 @@ impl CommandStream {
             responses,
             lease.group.clone(),
             lease.health.clone(),
-            renewal,
             Arc::clone(&pending),
             Arc::clone(&slots),
             Arc::clone(&changed),
@@ -156,14 +150,15 @@ async fn receive(
     mut responses: tonic::Streaming<StreamCommandsResponse>,
     group: String,
     health: tokio::sync::watch::Sender<LeaseHealth>,
-    mut renewal: tokio::sync::watch::Receiver<RenewalStatus>,
     pending: Arc<Mutex<PendingCommands>>,
     slots: Arc<Semaphore>,
     changed: Arc<Notify>,
 ) {
     let mut health_changed = health.subscribe();
     let (failed_sequence, error) = loop {
-        let lease = match active_health(&health) {
+        let lease = match active_health(&health)
+            .and_then(|lease| check_renewal(&health, &group).map(|()| lease))
+        {
             Ok(lease) => lease,
             Err(error) => break (None, error),
         };
@@ -189,13 +184,6 @@ async fn receive(
             biased;
             _ = tokio::time::sleep_until(deadline) => continue,
             _ = health_changed.changed() => continue,
-            changed = renewal.changed() => {
-                let detail = match (changed, &*renewal.borrow()) {
-                    (Ok(()), RenewalStatus::Failed(detail)) => detail.clone(),
-                    _ => "renewal task stopped unexpectedly".into(),
-                };
-                break (None, Error::RenewalFailed { group: group.clone(), detail });
-            }
             response = responses.message() => response,
             _ = changed.notified() => continue,
         };

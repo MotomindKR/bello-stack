@@ -8,15 +8,15 @@ import pytest
 from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc
 
-from bello_hardware import PowerBattery, PowerGpi, Robot
+from bello_hardware import Robot
 from bello_hardware.errors import ProtocolError
-from bello_hardware.power import _decode_sample
+from bello_hardware.power import _validate_sample
 
 from .conftest import FakeHardware
 
 
 @pytest.mark.parametrize("boards", [(), ("power", "power")])
-def test_power_reader_uses_telemetry_without_control_or_state_frame(
+def test_read_power_uses_telemetry_without_control_or_state_frame(
     boards: tuple[str, ...],
 ) -> None:
     class BoardHardware(FakeHardware):
@@ -58,15 +58,16 @@ def test_power_reader_uses_telemetry_without_control_or_state_frame(
     server.start()
     try:
         with Robot.connect(f"http://127.0.0.1:{port}") as robot:
-            (snapshot,) = robot.power(boards=boards).read(timeout=1)
+            (snapshot,) = robot.read_power(boards=boards, timeout=1)
             assert snapshot.connection_generation == 2
-            assert snapshot.samples[0].reading == PowerBattery(
+            assert snapshot.samples[0].kind == "battery"
+            assert snapshot.samples[0].reading == proto.PowerBattery(
                 voltage_v=48.5, current_a=-1.25, soc_percent=73
             )
             assert snapshot.is_stale(snapshot.samples[0])
             assert service.command_count == 0 and service.state_frame_calls == 0
             with pytest.raises(ValueError, match="unknown"):
-                robot.power(boards=("missing",))
+                robot.read_power(boards=("missing",))
     finally:
         server.stop(0).wait()
 
@@ -84,20 +85,18 @@ def test_power_reader_uses_telemetry_without_control_or_state_frame(
 )
 def test_invalid_power_samples_are_rejected(sample: proto.PowerBoardSample) -> None:
     with pytest.raises(ProtocolError):
-        _decode_sample(sample)
+        _validate_sample(sample)
 
 
-@pytest.mark.parametrize("soc_percent", [None, 0])
-def test_battery_charge_presence(soc_percent: int | None) -> None:
-    sample = _decode_sample(
-        proto.PowerBoardSample(
-            battery=proto.PowerBattery(voltage_v=24, current_a=1, soc_percent=soc_percent),
-        )
-    )
-    assert sample.reading == PowerBattery(voltage_v=24, current_a=1, soc_percent=soc_percent)
-
-
-@pytest.mark.parametrize("second_bits", [None, 0])
-def test_gpi_second_register_presence(second_bits: int | None) -> None:
-    sample = _decode_sample(proto.PowerBoardSample(gpi=proto.PowerGpi(second_bits=second_bits)))
-    assert sample.reading == PowerGpi(bits=0, second_bits=second_bits)
+@pytest.mark.parametrize(
+    "sample",
+    [
+        proto.PowerBoardSample(battery=proto.PowerBattery(voltage_v=24, current_a=1)),
+        proto.PowerBoardSample(battery=proto.PowerBattery(soc_percent=0)),
+        proto.PowerBoardSample(battery=proto.PowerBattery(soc_percent=100)),
+        proto.PowerBoardSample(gpi=proto.PowerGpi()),
+        proto.PowerBoardSample(sequence=255, tick_count=1),
+    ],
+)
+def test_valid_power_samples_are_accepted(sample: proto.PowerBoardSample) -> None:
+    assert _validate_sample(sample) == sample.WhichOneof("reading")

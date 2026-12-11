@@ -9,6 +9,7 @@ import warnings
 from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,6 +43,15 @@ def _milliseconds(seconds: float | None, field: str) -> int:
         raise ValueError(f"{field} is too large")
     whole_ms = int(milliseconds)
     return whole_ms + 1 if whole_ms / 1_000 < seconds else whole_ms
+
+
+@dataclass(frozen=True, slots=True)
+class _ControlOptions:
+    lease_duration_ms: int
+    command_validity_ms: int
+    max_pending: int
+    acknowledgement_timeout: float
+    rpc_timeout: float
 
 
 class CommandReceipt:
@@ -117,7 +127,7 @@ class _CommandStream:
         with self._changed:
             if self._closed is not None:
                 raise self._closed
-            if len(self._pending) >= session._max_pending:
+            if len(self._pending) >= session._options.max_pending:
                 raise CommandQueueFullError("maximum pending command count reached")
             try:
                 session._check_renewal()
@@ -127,7 +137,9 @@ class _CommandStream:
             sequence = next(session._sequences)
             request = proto.StreamCommandsRequest(
                 frame=proto.OrderedCommandFrame(
-                    sequence=sequence, valid_for_ms=session._command_validity_ms, targets=commands
+                    sequence=sequence,
+                    valid_for_ms=session._options.command_validity_ms,
+                    targets=commands,
                 ),
             )
             receipt = CommandReceipt()
@@ -145,7 +157,9 @@ class _CommandStream:
                     continue
                 sequence, receipt = first
                 remaining = (
-                    receipt._submitted + self._session._acknowledgement_timeout - time.monotonic()
+                    receipt._submitted
+                    + self._session._options.acknowledgement_timeout
+                    - time.monotonic()
                 )
                 if remaining <= 0:
                     self._fail(self._timeout(sequence))
@@ -168,7 +182,7 @@ class _CommandStream:
                         raise AcknowledgementError(
                             f"unexpected acknowledgement for sequence {response.sequence}"
                         )
-                    if now > receipt._submitted + self._session._acknowledgement_timeout:
+                    if now > receipt._submitted + self._session._options.acknowledgement_timeout:
                         raise self._timeout(response.sequence)
                     self._session._check_renewal()
                     try:
@@ -209,38 +223,23 @@ class _CommandStream:
             if self._closed is None:
                 self._finish(AcknowledgementError("command stream closed"))
         self._call.cancel()
-        self._receiver.join(timeout=self._session._rpc_timeout)
-        self._watchdog.join(timeout=self._session._rpc_timeout)
+        self._receiver.join(timeout=self._session._options.rpc_timeout)
+        self._watchdog.join(timeout=self._session._options.rpc_timeout)
 
 
 class ControlSession:
     """Exclusive control authority for one motor group."""
 
     def __init__(
-        self,
-        group: MotorGroup,
-        *,
-        token: str,
-        lease_duration_ms: int,
-        expires_in_ms: int,
-        command_validity_ms: int,
-        max_pending: int,
-        acknowledgement_timeout: float,
-        rpc_timeout: float,
-        request_started: float,
+        self, group: MotorGroup, token: str, deadline: float, options: _ControlOptions
     ) -> None:
         self._group = group
         self._token = token
-        self._lease_duration_ms = lease_duration_ms
-        self._command_validity_ms = command_validity_ms
-        self._max_pending = max_pending
-        self._acknowledgement_timeout = acknowledgement_timeout
-        self._rpc_timeout = rpc_timeout
+        self._options = options
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
-        self._release_lock = threading.Lock()
         self._state = ControlState.READY
-        self._deadline = request_started + expires_in_ms / 1_000.0
+        self._deadline = deadline
         self._renewal_error: BaseException | None = None
         self._renewal_stop = threading.Event()
         self._stream: _CommandStream | None = None
@@ -270,8 +269,13 @@ class ControlSession:
             raise ValueError("maximum pending commands must be positive")
         if not (0 < acknowledgement_timeout < math.inf and 0 < rpc_timeout < math.inf):
             raise ValueError("acknowledgement and RPC timeouts must be positive")
-        lease_duration_ms = _milliseconds(lease_duration, "lease duration")
-        command_validity_ms = _milliseconds(command_validity, "command validity")
+        options = _ControlOptions(
+            _milliseconds(lease_duration, "lease duration"),
+            _milliseconds(command_validity, "command validity"),
+            max_pending,
+            acknowledgement_timeout,
+            rpc_timeout,
+        )
         robot = group._robot
         robot._begin_child()
         admitted = False
@@ -282,23 +286,14 @@ class ControlSession:
                 proto.AcquireLeaseRequest(
                     group=group.name,
                     client_name=owner,
-                    requested_duration_ms=lease_duration_ms,
+                    requested_duration_ms=options.lease_duration_ms,
                 ),
                 timeout=rpc_timeout,
             )
             if response.group != group.name or not response.token or response.expires_in_ms == 0:
                 raise ProtocolError("invalid acquire-lease response")
-            session = cls(
-                group,
-                token=response.token,
-                lease_duration_ms=lease_duration_ms,
-                expires_in_ms=response.expires_in_ms,
-                command_validity_ms=command_validity_ms,
-                max_pending=max_pending,
-                acknowledgement_timeout=acknowledgement_timeout,
-                rpc_timeout=rpc_timeout,
-                request_started=started,
-            )
+            deadline = started + response.expires_in_ms / 1_000.0
+            session = cls(group, response.token, deadline, options)
             robot._finish_child(session.release)
             admitted = True
             return session
@@ -328,21 +323,19 @@ class ControlSession:
 
     def enable(self) -> None:
         """Enable the drives with damping."""
-        with self._operation_lock:
-            self._require(ControlState.READY, "enable")
-            self._check_renewal()
-            self._set_state(ControlState.UNCERTAIN)
-            response = self._unary(
-                "enable group",
-                self._group._robot._stub.EnableGroup,
-                proto.EnableGroupRequest(
-                    group=self._group.name,
-                    lease_token=self._token,
-                    layout_fingerprint=self._group.layout_fingerprint,
-                ),
-            )
-            self._expect("enable", proto.GROUP_STATE_DAMPED, response.state)
-            self._set_state(ControlState.DAMPED)
+        self._transition(
+            "enable",
+            "enable group",
+            self._group._robot._stub.EnableGroup,
+            proto.EnableGroupRequest(
+                group=self._group.name,
+                lease_token=self._token,
+                layout_fingerprint=self._group.layout_fingerprint,
+            ),
+            ControlState.DAMPED,
+            renew=True,
+            source=ControlState.READY,
+        )
 
     def start(self, targets: Sequence[CoordinateTarget]) -> None:
         """Start from damping with an initial target and roll back to damping on failure."""
@@ -360,12 +353,12 @@ class ControlSession:
                     proto.StartControlRequest(
                         group=self._group.name,
                         lease_token=self._token,
-                        valid_for_ms=self._command_validity_ms,
+                        valid_for_ms=self._options.command_validity_ms,
                         targets=commands,
                         layout_fingerprint=self._group.layout_fingerprint,
                     ),
                 )
-                self._expect("start", proto.GROUP_STATE_RUNNING, response.state)
+                self._expect_any("start", (proto.GROUP_STATE_RUNNING,), response.state)
                 self._stream.mark_running()
             except BaseException as primary:
                 try:
@@ -401,40 +394,34 @@ class ControlSession:
 
     def damp(self) -> None:
         """Apply damping and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("damp")
-            response = self._unary(
-                "stop control",
-                self._group._robot._stub.StopControl,
-                proto.StopControlRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("damp", proto.GROUP_STATE_DAMPED, response.state)
-            self._set_state(ControlState.DAMPED)
+        self._transition(
+            "damp",
+            "stop control",
+            self._group._robot._stub.StopControl,
+            proto.StopControlRequest(group=self._group.name, lease_token=self._token),
+            ControlState.DAMPED,
+        )
 
     def disable(self) -> None:
         """Disable the drives and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("disable")
-            response = self._unary(
-                "disable group",
-                self._group._robot._stub.DisableGroup,
-                proto.DisableGroupRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("disable", proto.GROUP_STATE_IDLE, response.state)
-            self._set_state(ControlState.READY)
+        self._transition(
+            "disable",
+            "disable group",
+            self._group._robot._stub.DisableGroup,
+            proto.DisableGroupRequest(group=self._group.name, lease_token=self._token),
+            ControlState.READY,
+        )
 
     def recover(self) -> None:
         """Recover a faulted group to Idle and keep the lease."""
-        with self._operation_lock:
-            self._begin_transition("recover")
-            self._check_renewal()
-            response = self._unary(
-                "recover group",
-                self._group._robot._stub.RecoverGroup,
-                proto.RecoverGroupRequest(group=self._group.name, lease_token=self._token),
-            )
-            self._expect("recover", proto.GROUP_STATE_IDLE, response.state)
-            self._set_state(ControlState.READY)
+        self._transition(
+            "recover",
+            "recover group",
+            self._group._robot._stub.RecoverGroup,
+            proto.RecoverGroupRequest(group=self._group.name, lease_token=self._token),
+            ControlState.READY,
+            renew=True,
+        )
 
     def release(self) -> None:
         """Release the lease. The daemon applies damping if the group is running."""
@@ -443,15 +430,13 @@ class ControlSession:
                 return
             self._close_stream()
             self._renewal_stop.set()
-            if self._renewal is not threading.current_thread():
-                self._renewal.join(timeout=self._rpc_timeout + 0.1)
+            self._renewal.join()
             try:
-                with self._release_lock:
-                    response = self._unary(
-                        "release lease",
-                        self._group._robot._stub.ReleaseLease,
-                        proto.ReleaseLeaseRequest(token=self._token),
-                    )
+                response = self._unary(
+                    "release lease",
+                    self._group._robot._stub.ReleaseLease,
+                    proto.ReleaseLeaseRequest(token=self._token),
+                )
                 self._expect_any(
                     "release",
                     (proto.GROUP_STATE_IDLE, proto.GROUP_STATE_DAMPED, proto.GROUP_STATE_FAULT),
@@ -496,14 +481,13 @@ class ControlSession:
                 return
             started = time.monotonic()
             try:
-                with self._release_lock:
-                    response = self._group._robot._stub.RenewLease(
-                        proto.RenewLeaseRequest(
-                            token=self._token,
-                            requested_duration_ms=self._lease_duration_ms,
-                        ),
-                        timeout=self._rpc_timeout,
-                    )
+                response = self._group._robot._stub.RenewLease(
+                    proto.RenewLeaseRequest(
+                        token=self._token,
+                        requested_duration_ms=self._options.lease_duration_ms,
+                    ),
+                    timeout=self._options.rpc_timeout,
+                )
                 if (
                     response.group != self._group.name
                     or response.token != self._token
@@ -538,13 +522,9 @@ class ControlSession:
             raise LeaseLostError(f"lease for motor group {self._group.name!r} expired")
 
     def _unary(self, operation: str, method: Any, request: Any) -> Any:
-        try:
-            return method(request, timeout=self._rpc_timeout)
-        except grpc.RpcError as error:
-            raise control_rpc_error(operation, error) from error
-
-    def _expect(self, operation: str, expected: proto.GroupState, actual_value: int) -> None:
-        self._expect_any(operation, (expected,), actual_value)
+        return self._group._robot._unary(
+            operation, method, request, timeout=self._options.rpc_timeout, error=control_rpc_error
+        )
 
     def _expect_any(
         self,
@@ -584,11 +564,30 @@ class ControlSession:
                     else ControlState.UNCERTAIN
                 )
 
-    def _begin_transition(self, operation: str) -> None:
-        if self.session_state == ControlState.CLOSED:
-            raise self._invalid(operation)
-        self._close_stream()
-        self._set_state(ControlState.UNCERTAIN)
+    def _transition(
+        self,
+        operation: str,
+        rpc: str,
+        method: Any,
+        request: Any,
+        result: ControlState,
+        *,
+        renew: bool = False,
+        source: ControlState | None = None,
+    ) -> None:
+        with self._operation_lock:
+            state = self.session_state
+            if state == ControlState.CLOSED or (source is not None and state != source):
+                raise self._invalid(operation)
+            if renew:
+                self._check_renewal()
+            self._close_stream()
+            self._set_state(ControlState.UNCERTAIN)
+            response = self._unary(rpc, method, request)
+            damped = result == ControlState.DAMPED
+            expected = proto.GROUP_STATE_DAMPED if damped else proto.GROUP_STATE_IDLE
+            self._expect_any(operation, (expected,), response.state)
+            self._set_state(result)
 
     def _close_stream(self) -> None:
         with self._state_lock:

@@ -11,6 +11,7 @@ from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc as rpc
 
 from bello_hardware import (
+    ProtocolError,
     RequestError,
     Robot,
     StateUnavailableError,
@@ -280,7 +281,7 @@ def test_stream_without_reconnect_surfaces_error(
 ) -> None:
     endpoint, service = managed_server
     with Robot.connect(endpoint) as robot:
-        events = robot.watch_telemetry(kinds=("motor",), reconnect=False)
+        events = robot.watch_telemetry(kinds=("motor",), reconnect_delay=None)
         next(events)
         with pytest.raises(RequestError) as failure:
             next(events)
@@ -417,17 +418,54 @@ def test_latest_state_clears_and_advances_generation_on_reconnect(
         assert states.latest.generation == 1
 
 
-def test_watch_telemetry_reconnects_only_when_unavailable(
-    managed_server: tuple[str, ManagedHardware],
+@pytest.mark.parametrize(
+    "samples",
+    [
+        [proto.PowerBoardSample(tick_count=1), proto.PowerBoardSample(tick_count=2)],
+        [proto.PowerBoardSample(sequence=256, tick_count=1)],
+    ],
+)
+def test_latest_state_rejects_invalid_power_samples(
+    managed_server: tuple[str, ManagedHardware], samples: list[proto.PowerBoardSample]
 ) -> None:
     endpoint, service = managed_server
-    service.disconnect_code = grpc.StatusCode.UNKNOWN
-    with Robot.connect(endpoint) as robot, robot.watch_telemetry() as events:
+    service.telemetry_replies = [
+        proto.WatchTelemetryResponse(
+            power_board=proto.PowerBoardTelemetry(board_name="aux", samples=samples)
+        )
+    ]
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_latest_state() as states,
+        pytest.raises(ProtocolError),
+    ):
+        states.changed()
+
+
+@pytest.mark.parametrize(
+    ("code", "reconnects"),
+    [
+        (grpc.StatusCode.UNAVAILABLE, True),
+        (grpc.StatusCode.CANCELLED, True),
+        (grpc.StatusCode.DEADLINE_EXCEEDED, True),
+        (grpc.StatusCode.UNKNOWN, True),
+        (grpc.StatusCode.INTERNAL, False),
+    ],
+)
+def test_watch_telemetry_reconnects_only_on_transient_codes(
+    managed_server: tuple[str, ManagedHardware], code: grpc.StatusCode, reconnects: bool
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_code = code
+    with Robot.connect(endpoint) as robot, robot.watch_telemetry(reconnect_delay=0.001) as events:
         next(events)
         next(events)
-        with pytest.raises(RequestError) as failure:
-            next(events)
-        assert failure.value.code == "UNKNOWN"
+        if reconnects:
+            assert isinstance(next(events), TelemetryReconnected)
+        else:
+            with pytest.raises(RequestError) as failure:
+                next(events)
+            assert failure.value.code == code.name
 
 
 def test_latest_state_timeout_keeps_the_pending_read(

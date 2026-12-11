@@ -11,6 +11,7 @@ import grpc  # type: ignore[import-untyped]
 from bello_hardware_api import hardware_pb2 as proto
 
 from .errors import ProtocolError, RequestError, rpc_error
+from .power import _validate_board
 
 if TYPE_CHECKING:
     from .robot import Robot
@@ -34,6 +35,7 @@ TelemetryPayload = (
     | proto.PowerBoardTelemetry
 )
 FrameMode = Literal["latest", "ordered"]
+_RETRYABLE = frozenset({"UNAVAILABLE", "CANCELLED", "DEADLINE_EXCEEDED", "UNKNOWN"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,17 +127,13 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
         groups: tuple[str, ...],
         imus: tuple[str, ...],
         power_boards: tuple[str, ...],
-        reconnect: bool,
-        reconnect_delay: float,
-        retryable: frozenset[str] = frozenset({"UNAVAILABLE"}),
+        reconnect_delay: float | None,
     ) -> None:
-        self._retryable = retryable
         self._kinds = frozenset(kinds)
         if unknown := self._kinds.difference(ALL_TELEMETRY):
             raise ValueError(f"unknown telemetry kinds: {sorted(unknown)}")
-        if reconnect and (not math.isfinite(reconnect_delay) or reconnect_delay <= 0):
+        if reconnect_delay is not None and not 0 < reconnect_delay < math.inf:
             raise ValueError("telemetry reconnect delay must be positive and finite")
-        self._reconnect = reconnect
         self._delay = reconnect_delay
         request = proto.WatchTelemetryRequest(
             groups=groups,
@@ -178,19 +176,21 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
                                     f"unknown telemetry group ID {reply.group.group_id}"
                                 )
                             group = layout.name
+                        elif kind == "power_board":
+                            _validate_board(reply.power_board)
                         yield TelemetryEvent(
                             reply.monotonic_ns, getattr(reply, kind), group, motor_name
                         )
                 return
             except grpc.RpcError as error:
-                if not self._reconnect or error.code().name not in self._retryable:
+                if self._delay is None or error.code().name not in _RETRYABLE:
                     raise
             while not self._closed.wait(self._delay):
                 try:
                     self._inventory = self._robot.refresh_inventory()
                     break
                 except RequestError as error:
-                    if error.code not in self._retryable:
+                    if error.code not in _RETRYABLE:
                         raise
             else:
                 return

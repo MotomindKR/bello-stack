@@ -1148,7 +1148,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
         .await
         .expect("connect robot");
     let mut states = robot
-        .watch_latest_state(Default::default())
+        .watch_latest_state(None)
         .await
         .expect("open robot state stream");
     let state = states
@@ -1164,7 +1164,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     );
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Group(changed))
+        Some(bello_hardware_client::TelemetryEvent::Group(changed))
             if changed.group == GROUP
     ));
     let state = states
@@ -1179,7 +1179,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(coordinate.temperature, 32.0);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Motor(changed))
+        Some(bello_hardware_client::TelemetryEvent::Motor(changed))
             if changed.motor == "motor_a"
     ));
     let state = states
@@ -1192,7 +1192,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(imu.linear_acceleration.z, 9.81);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Imu(changed))
+        Some(bello_hardware_client::TelemetryEvent::Imu(changed))
             if changed.imu == "test_imu"
     ));
     let state = states
@@ -1211,7 +1211,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert_eq!(state.health_snapshots().count(), 1);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::Health(changed))
+        Some(bello_hardware_client::TelemetryEvent::Health(changed))
             if changed.component == "can/test_bus"
     ));
     let state = states
@@ -1233,7 +1233,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     assert!(!policies[0].command_rejected);
     assert!(matches!(
         state.last_change(),
-        Some(bello_hardware_client::RobotStateChange::CommandPolicy(changed))
+        Some(bello_hardware_client::TelemetryEvent::CommandPolicy(changed))
             if changed.motor == "motor_a"
     ));
 
@@ -1463,7 +1463,7 @@ async fn ergonomic_control_surfaces_automatic_renewal_failure() {
 
     assert!(matches!(
         control.start(frame).await,
-        Err(Error::RenewalFailed { .. })
+        Err(Error::RenewalFailed { detail, .. }) if detail.contains("renewal unavailable")
     ));
     assert!(server.state.lock().unwrap().starts.is_empty());
     let _ = control.release().await;
@@ -1543,6 +1543,32 @@ async fn running_control(
     control.enable().await.unwrap();
     control.start(frame.clone()).await.unwrap();
     (control, frame)
+}
+
+#[tokio::test]
+async fn failed_renewal_fails_the_pending_command() {
+    let server = FakeServer::start().await;
+    server
+        .settings
+        .acquire_expires_ms
+        .store(600, Ordering::Relaxed);
+    let (mut control, frame) = running_control(
+        &server,
+        ControlOptions::new("renewal").acknowledgement_timeout(Duration::from_secs(5)),
+    )
+    .await;
+    server.settings.fail_renew.store(true, Ordering::Relaxed);
+    let (received, unpause) = pause_next_ack(&server);
+    let receipt = control.submit(frame).unwrap();
+    received.await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), receipt).await,
+        Ok(Err(Error::RenewalFailed { detail, .. })) if detail.contains("renewal unavailable")
+    ));
+    assert_eq!(control.session_state(), ControlState::Uncertain);
+    drop(unpause);
+    let _ = control.release().await;
+    server.stop().await;
 }
 
 #[tokio::test]
@@ -1956,12 +1982,19 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
         .await
         .unwrap();
     assert_eq!(frame.groups[0].motors[0].coordinate, "coordinate_a");
-    assert_eq!(frame.groups[0].motors[0].sample_age_ns, 6);
+    assert_eq!(
+        frame.groups[0].motors[0].sample_age,
+        Duration::from_nanos(6)
+    );
+    assert_eq!(frame.groups[0].motors[0].monotonic_ns, 100);
     assert_eq!(frame.groups[0].motors[0].position, 0.25);
-    assert_eq!(frame.groups[0].group, GROUP);
+    assert_eq!(frame.groups[0].status.group, GROUP);
     assert_eq!(frame.imus[0].orientation.w, 1.0);
     assert_eq!(frame.captured_monotonic_ns, 100);
-    assert_eq!((frame.oldest_sample_age_ns, frame.sample_span_ns), (9, 5));
+    assert_eq!(
+        (frame.oldest_sample_age, frame.sample_span),
+        (Duration::from_nanos(9), Duration::from_nanos(5))
+    );
     assert!(frame.round_trip >= Duration::from_millis(10));
     {
         let recorded = server.state.lock().unwrap();
@@ -1995,7 +2028,7 @@ async fn state_frame_defaults_to_all_devices_and_can_omit_imus() {
         .state_frame(StateFrameOptions::default())
         .await
         .unwrap();
-    assert_eq!(all.groups[0].group, GROUP);
+    assert_eq!(all.groups[0].status.group, GROUP);
     assert_eq!(all.imus[0].imu, "test_imu");
     let groups_only = robot
         .state_frame(StateFrameOptions {
@@ -2053,7 +2086,7 @@ async fn state_frame_validates_group_connection_and_layout_after_refresh() {
         .state_frame(options(original_group.clone()))
         .await
         .unwrap();
-    assert_eq!(frame.groups[0].group, GROUP);
+    assert_eq!(frame.groups[0].status.group, GROUP);
 
     server.settings.group_layout.store(6, Ordering::Relaxed);
     robot.refresh_inventory().await.unwrap();
@@ -2124,7 +2157,7 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         .watch_telemetry(TelemetryOptions {
             kinds: vec![TelemetryKind::Motor],
             groups: vec![GROUP.into()],
-            reconnect_delay: Duration::from_millis(1),
+            reconnect: Some(Duration::from_millis(1)),
             ..Default::default()
         })
         .await
@@ -2288,10 +2321,10 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         Status::unavailable("disabled retry"),
         Status::invalid_argument("invalid selector"),
         Status::unavailable("starting up"),
-        Status::unavailable("still starting"),
+        Status::deadline_exceeded("still starting"),
     ]);
     let disabled = TelemetryOptions {
-        reconnect_on_unavailable: false,
+        reconnect: None,
         ..Default::default()
     };
     let error = robot
@@ -2301,7 +2334,7 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         .expect("must fail on first rejection");
     assert_eq!(error.rpc_code(), Some(RpcCode::Unavailable));
     let retry = TelemetryOptions {
-        reconnect_delay: Duration::from_millis(1),
+        reconnect: Some(Duration::from_millis(1)),
         ..Default::default()
     };
     let error = robot
