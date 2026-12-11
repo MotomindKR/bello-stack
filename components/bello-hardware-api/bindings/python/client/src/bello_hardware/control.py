@@ -238,7 +238,6 @@ class ControlSession:
         self._rpc_timeout = rpc_timeout
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
-        self._release_lock = threading.Lock()
         self._state = ControlState.READY
         self._deadline = request_started + expires_in_ms / 1_000.0
         self._renewal_error: BaseException | None = None
@@ -443,15 +442,13 @@ class ControlSession:
                 return
             self._close_stream()
             self._renewal_stop.set()
-            if self._renewal is not threading.current_thread():
-                self._renewal.join(timeout=self._rpc_timeout + 0.1)
+            self._renewal.join()
             try:
-                with self._release_lock:
-                    response = self._unary(
-                        "release lease",
-                        self._group._robot._stub.ReleaseLease,
-                        proto.ReleaseLeaseRequest(token=self._token),
-                    )
+                response = self._unary(
+                    "release lease",
+                    self._group._robot._stub.ReleaseLease,
+                    proto.ReleaseLeaseRequest(token=self._token),
+                )
                 self._expect_any(
                     "release",
                     (proto.GROUP_STATE_IDLE, proto.GROUP_STATE_DAMPED, proto.GROUP_STATE_FAULT),
@@ -496,14 +493,13 @@ class ControlSession:
                 return
             started = time.monotonic()
             try:
-                with self._release_lock:
-                    response = self._group._robot._stub.RenewLease(
-                        proto.RenewLeaseRequest(
-                            token=self._token,
-                            requested_duration_ms=self._lease_duration_ms,
-                        ),
-                        timeout=self._rpc_timeout,
-                    )
+                response = self._group._robot._stub.RenewLease(
+                    proto.RenewLeaseRequest(
+                        token=self._token,
+                        requested_duration_ms=self._lease_duration_ms,
+                    ),
+                    timeout=self._rpc_timeout,
+                )
                 if (
                     response.group != self._group.name
                     or response.token != self._token
