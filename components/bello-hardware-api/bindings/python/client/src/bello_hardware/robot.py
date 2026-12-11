@@ -109,17 +109,14 @@ class Robot:
         groups: tuple[str, ...] = (),
         imus: tuple[str, ...] = (),
         power_boards: tuple[str, ...] = (),
-        reconnect: bool = True,
-        reconnect_delay: float = 0.2,
+        reconnect_delay: float | None = 0.2,
     ) -> TelemetryStream:
         """Subscribe to individual events. A resumed stream yields TelemetryReconnected."""
-        return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect, reconnect_delay)
+        return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect_delay)
 
-    def watch_latest_state(
-        self, *, reconnect: bool = True, reconnect_delay: float = 0.2
-    ) -> RobotStates:
+    def watch_latest_state(self, *, reconnect_delay: float | None = 0.2) -> RobotStates:
         """Follow the latest value per device. A reconnect clears the state."""
-        return RobotStates(self, reconnect, reconnect_delay)
+        return RobotStates(self, reconnect_delay)
 
     def cameras(self) -> proto.GetCamerasResponse:
         """Discover the current cameras and any host-local JPEG sockets."""

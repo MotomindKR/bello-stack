@@ -32,7 +32,7 @@ The default endpoint is `http://127.0.0.1:50051`. An endpoint must start with `h
 
 Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. [Live motor example](examples/watch_states.py)
 
-Use `robot.watch_latest_state()` for the latest value of each device. It takes the same `reconnect` and `reconnect_delay` options as `watch_telemetry`. Replace `hip` with a configured coordinate.
+Use `robot.watch_latest_state()` for the latest value of each device. It takes the same `reconnect_delay` option as `watch_telemetry`. Pass `reconnect_delay=None` to raise on a disconnect instead of resubscribing. Replace `hip` with a configured coordinate.
 
 ```python
 from bello_hardware import Robot, StateUnavailableError

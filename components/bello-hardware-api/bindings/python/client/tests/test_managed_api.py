@@ -281,7 +281,7 @@ def test_stream_without_reconnect_surfaces_error(
 ) -> None:
     endpoint, service = managed_server
     with Robot.connect(endpoint) as robot:
-        events = robot.watch_telemetry(kinds=("motor",), reconnect=False)
+        events = robot.watch_telemetry(kinds=("motor",), reconnect_delay=None)
         next(events)
         with pytest.raises(RequestError) as failure:
             next(events)
@@ -442,17 +442,30 @@ def test_latest_state_rejects_invalid_power_samples(
         states.changed()
 
 
-def test_watch_telemetry_reconnects_only_when_unavailable(
-    managed_server: tuple[str, ManagedHardware],
+@pytest.mark.parametrize(
+    ("code", "reconnects"),
+    [
+        (grpc.StatusCode.UNAVAILABLE, True),
+        (grpc.StatusCode.CANCELLED, True),
+        (grpc.StatusCode.DEADLINE_EXCEEDED, True),
+        (grpc.StatusCode.UNKNOWN, True),
+        (grpc.StatusCode.INTERNAL, False),
+    ],
+)
+def test_watch_telemetry_reconnects_only_on_transient_codes(
+    managed_server: tuple[str, ManagedHardware], code: grpc.StatusCode, reconnects: bool
 ) -> None:
     endpoint, service = managed_server
-    service.disconnect_code = grpc.StatusCode.UNKNOWN
-    with Robot.connect(endpoint) as robot, robot.watch_telemetry() as events:
+    service.disconnect_code = code
+    with Robot.connect(endpoint) as robot, robot.watch_telemetry(reconnect_delay=0.001) as events:
         next(events)
         next(events)
-        with pytest.raises(RequestError) as failure:
-            next(events)
-        assert failure.value.code == "UNKNOWN"
+        if reconnects:
+            assert isinstance(next(events), TelemetryReconnected)
+        else:
+            with pytest.raises(RequestError) as failure:
+                next(events)
+            assert failure.value.code == code.name
 
 
 def test_latest_state_timeout_keeps_the_pending_read(
