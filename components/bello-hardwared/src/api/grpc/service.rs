@@ -153,17 +153,7 @@ impl HardwareService for HardwareGrpc {
         request: Request<ReleaseLeaseRequest>,
     ) -> Result<Response<ReleaseLeaseResponse>, Status> {
         let token = conversion::lease_token(&request.into_inner().token)?;
-        let (_, transition) = self
-            .daemon
-            .release_lease(token)
-            .await
-            .map_err(operation_status)?;
-        if !transition.ok {
-            return Err(Status::failed_precondition(transition.message));
-        }
-        Ok(Response::new(ReleaseLeaseResponse {
-            state: conversion::group_state(transition.to),
-        }))
+        transition_reply(self.daemon.release_lease(token).await)
     }
 
     async fn enable_group(
@@ -171,19 +161,14 @@ impl HardwareService for HardwareGrpc {
         request: Request<EnableGroupRequest>,
     ) -> Result<Response<EnableGroupResponse>, Status> {
         let request = request.into_inner();
-        command_stream::check_layout(
-            &self.daemon,
-            &GroupName::from(request.group.as_str()),
-            &request.layout_fingerprint,
-        )?;
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Enable,
-            )
-            .await?;
-        Ok(Response::new(EnableGroupResponse::from(transition)))
+        let group = GroupName::from(request.group);
+        command_stream::check_layout(&self.daemon, &group, &request.layout_fingerprint)?;
+        let token = conversion::lease_token(&request.lease_token)?;
+        transition_reply(
+            self.daemon
+                .group_operation(&group, token, LifecycleAction::Enable)
+                .await,
+        )
     }
 
     async fn start_control(
@@ -193,22 +178,19 @@ impl HardwareService for HardwareGrpc {
         let request = request.into_inner();
         let group = GroupName::from(request.group);
         command_stream::check_layout(&self.daemon, &group, &request.layout_fingerprint)?;
+        let token = conversion::lease_token(&request.lease_token)?;
         let batch = conversion::command_batch(
-            group,
-            conversion::lease_token(&request.lease_token)?,
+            group.clone(),
+            token,
             0,
             request.valid_for_ms,
             request.targets,
         );
-        let transition = self
-            .daemon
-            .start_control(batch)
-            .await
-            .map_err(operation_status)?;
-        if !transition.ok {
-            return Err(Status::failed_precondition(transition.message));
-        }
-        Ok(Response::new(StartControlResponse::from(transition)))
+        let action = LifecycleAction::Start {
+            batch,
+            submitted_at: Instant::now(),
+        };
+        transition_reply(self.daemon.group_operation(&group, token, action).await)
     }
 
     async fn stop_control(
@@ -216,10 +198,8 @@ impl HardwareService for HardwareGrpc {
         request: Request<StopControlRequest>,
     ) -> Result<Response<StopControlResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(&request.group, &request.lease_token, LifecycleAction::Stop)
-            .await?;
-        Ok(Response::new(StopControlResponse::from(transition)))
+        self.group_operation(&request.group, &request.lease_token, LifecycleAction::Stop)
+            .await
     }
 
     async fn disable_group(
@@ -227,14 +207,12 @@ impl HardwareService for HardwareGrpc {
         request: Request<DisableGroupRequest>,
     ) -> Result<Response<DisableGroupResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Disable,
-            )
-            .await?;
-        Ok(Response::new(DisableGroupResponse::from(transition)))
+        self.group_operation(
+            &request.group,
+            &request.lease_token,
+            LifecycleAction::Disable,
+        )
+        .await
     }
 
     async fn recover_group(
@@ -242,14 +220,12 @@ impl HardwareService for HardwareGrpc {
         request: Request<RecoverGroupRequest>,
     ) -> Result<Response<RecoverGroupResponse>, Status> {
         let request = request.into_inner();
-        let transition = self
-            .group_operation(
-                &request.group,
-                &request.lease_token,
-                LifecycleAction::Recover,
-            )
-            .await?;
-        Ok(Response::new(RecoverGroupResponse::from(transition)))
+        self.group_operation(
+            &request.group,
+            &request.lease_token,
+            LifecycleAction::Recover,
+        )
+        .await
     }
 
     async fn stream_commands(
@@ -265,28 +241,22 @@ impl HardwareService for HardwareGrpc {
 }
 
 impl HardwareGrpc {
-    async fn group_operation(
+    async fn group_operation<T: From<Transition>>(
         &self,
         group_name: &str,
         lease_token: &str,
         action: LifecycleAction,
-    ) -> Result<Transition, Status> {
+    ) -> Result<Response<T>, Status> {
         let group_name = GroupName::from(group_name);
         let lease_token = conversion::lease_token(lease_token)?;
         self.daemon
             .group(&group_name)
             .map_err(|error| Status::not_found(error.to_string()))?;
-        self.daemon
-            .group_operation(&group_name, lease_token, action)
-            .await
-            .map_err(operation_status)
-            .and_then(|transition| {
-                if transition.ok {
-                    Ok(transition)
-                } else {
-                    Err(Status::failed_precondition(transition.message))
-                }
-            })
+        transition_reply(
+            self.daemon
+                .group_operation(&group_name, lease_token, action)
+                .await,
+        )
     }
 
     fn validate_telemetry_selectors(&self, request: &WatchTelemetryRequest) -> Result<(), Status> {
@@ -379,6 +349,16 @@ impl HardwareGrpc {
     }
 }
 
+fn transition_reply<T: From<Transition>>(
+    result: anyhow::Result<Transition>,
+) -> Result<Response<T>, Status> {
+    let transition = result.map_err(operation_status)?;
+    if !transition.ok {
+        return Err(Status::failed_precondition(transition.message));
+    }
+    Ok(Response::new(T::from(transition)))
+}
+
 fn has_duplicates<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
     let mut seen = std::collections::HashSet::with_capacity(values.len());
     values.iter().any(|value| !seen.insert(value))
@@ -444,6 +424,7 @@ macro_rules! impl_transition_response {
 }
 
 impl_transition_response!(
+    ReleaseLeaseResponse,
     EnableGroupResponse,
     StartControlResponse,
     StopControlResponse,

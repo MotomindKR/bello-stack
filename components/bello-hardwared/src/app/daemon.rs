@@ -295,10 +295,7 @@ impl HardwareDaemon {
                 .leases
                 .verify(group, token)
                 .map_err(anyhow::Error::from)?;
-            self.groups
-                .get(group)
-                .ok_or_else(|| anyhow!("unknown group {group}"))?
-                .enqueue_lifecycle(action, generation)?
+            self.groups[group].enqueue_lifecycle(action, generation)?
         };
         Ok(reply.await?)
     }
@@ -309,31 +306,6 @@ impl HardwareDaemon {
         token: crate::domain::LeaseToken,
     ) -> Result<u64, LeaseError> {
         self.leases.verify(group, token)
-    }
-
-    pub(crate) async fn start_control(&self, batch: CommandBatch) -> Result<Transition> {
-        let submitted_at = Instant::now();
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(anyhow!("hardware daemon is shutting down"));
-        }
-        let reply = {
-            let _gate = self.lease_gate.lock();
-            let generation = self
-                .leases
-                .verify(&batch.group, batch.lease_token)
-                .map_err(anyhow::Error::from)?;
-            self.groups
-                .get(&batch.group)
-                .ok_or_else(|| anyhow!("unknown group {}", batch.group))?
-                .enqueue_lifecycle(
-                    LifecycleAction::Start {
-                        batch,
-                        submitted_at,
-                    },
-                    generation,
-                )?
-        };
-        Ok(reply.await?)
     }
 
     /// Verifies ownership and places a command in the group mailbox under the
@@ -361,18 +333,13 @@ impl HardwareDaemon {
     pub(crate) async fn release_lease(
         &self,
         token: crate::domain::LeaseToken,
-    ) -> Result<(Lease, Transition)> {
-        let (lease, reply) = {
+    ) -> Result<Transition> {
+        let reply = {
             let _gate = self.lease_gate.lock();
             let lease = self.leases.release(token).map_err(anyhow::Error::from)?;
-            let reply = self
-                .groups
-                .get(&lease.group)
-                .ok_or_else(|| anyhow!("unknown group {}", lease.group))?
-                .invalidate_lease();
-            (lease, reply)
+            self.groups[&lease.group].invalidate_lease()
         };
-        Ok((lease, reply.await?))
+        Ok(reply.await?)
     }
 
     fn expire_and_notify(&self) {
