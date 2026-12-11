@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::sync::{broadcast, watch};
 
 use super::{ResponseStream, conversion};
 use crate::app::HardwareDaemon;
-use crate::domain::{ComponentHealth, DeviceStatus, TelemetryPayload};
+use crate::domain::{ComponentHealth, DeviceStatus, TelemetryEvent, TelemetryPayload};
 use bello_hardware_api::{WatchTelemetryRequest, WatchTelemetryResponse};
 
 pub fn watch(
@@ -13,7 +14,7 @@ pub fn watch(
     mut shutdown: watch::Receiver<bool>,
 ) -> ResponseStream<WatchTelemetryResponse> {
     let mut source = daemon.telemetry.subscribe();
-    let encode = move |event: crate::domain::TelemetryEvent, daemon: &HardwareDaemon| {
+    let encode = move |event: TelemetryEvent, daemon: &HardwareDaemon| {
         let topology = &daemon.topology;
         let id = match &event.payload {
             TelemetryPayload::Motor(value) => topology.motor(&value.motor)?.motor_id,
@@ -28,88 +29,61 @@ pub fn watch(
         ))
     };
     Box::pin(async_stream::stream! {
-        'events: loop {
-            let (event, force_delivery) = tokio::select! {
-                biased;
-                changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() {
-                        loop {
-                            let (event, force_delivery) = match source.try_recv() {
-                                Ok(event) => (event, false),
-                                Err(broadcast::error::TryRecvError::Lagged(dropped)) => {
-                                    (subscriber_lagged(&daemon, dropped), true)
-                                }
-                                Err(
-                                    broadcast::error::TryRecvError::Empty
-                                    | broadcast::error::TryRecvError::Closed,
-                                ) => break,
-                            };
-                            if force_delivery || selected(&filter, &event.payload) {
-                                yield encode(event, &daemon).map_err(|err| tonic::Status::internal(err.to_string()));
-                            }
-                        }
-                        break 'events;
-                    }
-                    continue 'events;
-                }
-                event = source.recv() => match event {
-                    Ok(event) => (event, false),
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(dropped)) => {
-                        (subscriber_lagged(&daemon, dropped), true)
-                    }
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
-                }
+        let mut draining = false;
+        loop {
+            let event = match next_event(&mut source, &mut shutdown, &mut draining).await {
+                Ok(event) if selected(&filter, &event.payload) => event,
+                Ok(_) => continue,
+                Err(TryRecvError::Lagged(dropped)) => subscriber_lagged(&daemon, dropped),
+                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
             };
-            if force_delivery || selected(&filter, &event.payload) {
-                yield encode(event, &daemon).map_err(|err| tonic::Status::internal(err.to_string()));
-            }
+            yield encode(event, &daemon).map_err(|err| tonic::Status::internal(err.to_string()));
         }
     })
+}
+
+async fn next_event(
+    source: &mut broadcast::Receiver<TelemetryEvent>,
+    shutdown: &mut watch::Receiver<bool>,
+    draining: &mut bool,
+) -> Result<TelemetryEvent, TryRecvError> {
+    while !*draining {
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => *draining = changed.is_err() || *shutdown.borrow(),
+            event = source.recv() => return event.map_err(|error| match error {
+                RecvError::Closed => TryRecvError::Closed,
+                RecvError::Lagged(dropped) => TryRecvError::Lagged(dropped),
+            }),
+        }
+    }
+    source.try_recv()
 }
 
 fn selected(filter: &WatchTelemetryRequest, payload: &TelemetryPayload) -> bool {
     match payload {
         TelemetryPayload::Motor(value) => {
-            filter.include_motors
-                && (filter.groups.is_empty()
-                    || filter
-                        .groups
-                        .iter()
-                        .any(|group| group == value.group.as_str()))
+            filter.include_motors && selects(&filter.groups, value.group.as_str())
         }
         TelemetryPayload::Imu(value) => {
-            filter.include_imu
-                && (filter.imus.is_empty()
-                    || filter.imus.iter().any(|imu| imu == value.imu.as_str()))
+            filter.include_imu && selects(&filter.imus, value.imu.as_str())
         }
-        TelemetryPayload::Group(value) => {
-            filter.groups.is_empty()
-                || filter
-                    .groups
-                    .iter()
-                    .any(|group| group == value.group.as_str())
-        }
+        TelemetryPayload::Group(value) => selects(&filter.groups, value.group.as_str()),
         TelemetryPayload::CommandPolicy(value) => {
-            filter.include_command_policy_events
-                && (filter.groups.is_empty()
-                    || filter
-                        .groups
-                        .iter()
-                        .any(|group| group == value.group.as_str()))
+            filter.include_command_policy_events && selects(&filter.groups, value.group.as_str())
         }
         TelemetryPayload::Health(_) => filter.include_health,
         TelemetryPayload::PowerBoard(value) => {
-            filter.include_power_boards
-                && (filter.power_boards.is_empty()
-                    || filter
-                        .power_boards
-                        .iter()
-                        .any(|name| name == value.name.as_str()))
+            filter.include_power_boards && selects(&filter.power_boards, value.name.as_str())
         }
     }
 }
 
-fn subscriber_lagged(daemon: &HardwareDaemon, dropped: u64) -> crate::domain::TelemetryEvent {
+fn selects(selectors: &[String], name: &str) -> bool {
+    selectors.is_empty() || selectors.iter().any(|selector| selector == name)
+}
+
+fn subscriber_lagged(daemon: &HardwareDaemon, dropped: u64) -> TelemetryEvent {
     daemon
         .telemetry
         .event(TelemetryPayload::Health(ComponentHealth {
