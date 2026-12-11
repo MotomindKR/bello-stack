@@ -16,3 +16,13 @@ def test_inventory_rejects_ambiguous_command_coordinate(
 def test_inventory_exposes_new_motor_model(inventory_response: proto.ListHardwareResponse) -> None:
     inventory_response.motors[0].model = "future-model"
     assert Inventory(inventory_response).motors[0].model == "future-model"
+
+
+@pytest.mark.parametrize("field", ["buses", "serial_devices"])
+def test_inventory_rejects_duplicate_device_names(
+    inventory_response: proto.ListHardwareResponse, field: str
+) -> None:
+    devices = getattr(inventory_response, field)
+    devices.add().CopyFrom(devices[0])
+    with pytest.raises(InventoryError, match="duplicate"):
+        Inventory(inventory_response)

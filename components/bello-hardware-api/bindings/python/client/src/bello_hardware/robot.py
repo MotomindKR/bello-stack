@@ -221,8 +221,6 @@ class Robot:
 
     def _finish_child(self, cleanup: Callable[[], None] | None) -> None:
         with self._lifecycle:
-            if self._pending_children == 0:
-                raise RuntimeError("child admission was not reserved")
             if cleanup is not None:
                 self._child_cleanups.add(cleanup)
             self._pending_children -= 1

@@ -97,7 +97,7 @@ class CommandRejectedError(ControlError):
 class CleanupError(ControlError):
     """One or more best-effort control cleanup operations failed."""
 
-    def __init__(self, errors: Sequence[BaseException | str]) -> None:
+    def __init__(self, errors: Sequence[BaseException]) -> None:
         self.errors = tuple(errors)
         super().__init__("control cleanup failed: " + "; ".join(map(str, self.errors)))
 
@@ -105,18 +105,18 @@ class CleanupError(ControlError):
 class RobotCleanupError(BelloError):
     """One or more robot-owned resources failed to close."""
 
-    def __init__(self, errors: Sequence[BaseException | str]) -> None:
+    def __init__(self, errors: Sequence[BaseException]) -> None:
         self.errors = tuple(errors)
         super().__init__("robot cleanup failed: " + "; ".join(map(str, self.errors)))
 
 
-def rpc_error(operation: str, error: grpc.RpcError) -> RequestError:
-    code = error.code().name
-    detail = error.details() or str(error)
-    return RequestError(operation, code, detail)
+def rpc_error(
+    operation: str, error: grpc.RpcError, kind: type[RequestError] = RequestError
+) -> RequestError:
+    return kind(operation, error.code().name, error.details() or str(error))
 
 
-def control_rpc_error(operation: str, error: grpc.RpcError) -> ControlError:
+def control_rpc_error(operation: str, error: grpc.RpcError) -> BelloError:
     if error.code() == grpc.StatusCode.PERMISSION_DENIED:
         return LeaseLostError(f"{operation} lost its motor-group lease: {error.details()}")
-    return ControlRequestError(operation, error.code().name, error.details() or str(error))
+    return rpc_error(operation, error, ControlRequestError)

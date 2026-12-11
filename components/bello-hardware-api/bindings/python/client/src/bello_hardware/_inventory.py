@@ -24,14 +24,11 @@ if TYPE_CHECKING:
     from .robot import Robot
 
 
-def _status(message: proto.DeviceStatus) -> DeviceStatus:
-    return DeviceStatus(message.state, message.detail, message.transition_count)
-
-
-def _optional_status(message: object, field: str) -> DeviceStatus | None:
-    if not message.HasField(field):  # type: ignore[attr-defined]
+def _status(message: Any) -> DeviceStatus | None:
+    if not message.HasField("status"):
         return None
-    return _status(getattr(message, field))
+    status = message.status
+    return DeviceStatus(status.state, status.detail, status.transition_count)
 
 
 def _index_unique_names(messages: Iterable[Any], kind: str) -> dict[str, Any]:
@@ -68,7 +65,7 @@ class Inventory:
                 b.profile,
                 b.stale_timeout_ms,
                 b.sync_period_ms,
-                _optional_status(b, "status"),
+                _status(b),
             )
             for b in _index_unique_names(response.power_boards, "power board").values()
         )
@@ -86,17 +83,17 @@ class Inventory:
             for item in _index_unique_names(response.hands, "hand").values()
         )
         self.buses = tuple(
-            Bus(item.name, item.transport, item.host_id, _optional_status(item, "status"))
-            for item in response.buses
+            Bus(item.name, item.transport, item.host_id, _status(item))
+            for item in _index_unique_names(response.buses, "bus").values()
         )
         self.serial_devices = tuple(
             SerialDevice(
                 item.name,
                 item.port,
                 item.baud_rate,
-                _optional_status(item, "status"),
+                _status(item),
             )
-            for item in response.serial_devices
+            for item in _index_unique_names(response.serial_devices, "serial device").values()
         )
         self.imus = tuple(
             Imu(
@@ -104,7 +101,7 @@ class Inventory:
                 item.serial_device,
                 item.source_frame,
                 item.output_frame,
-                _optional_status(item, "status"),
+                _status(item),
             )
             for item in _index_unique_names(response.imus, "IMU").values()
         )
@@ -115,9 +112,7 @@ class Inventory:
         self._group_ids: dict[int, _GroupDefinition] = {}
         motors: dict[str, Motor] = {}
         self._coordinates: dict[str, Motor] = {}
-        for item in response.motors:
-            if not item.name.strip() or item.name in motors:
-                raise InventoryError(f"invalid or duplicate motor {item.name!r}")
+        for item in _index_unique_names(response.motors, "motor").values():
             if not item.coordinate.strip() or item.coordinate in self._coordinates:
                 raise InventoryError(f"invalid or duplicate coordinate {item.coordinate!r}")
             if item.group not in group_messages:
@@ -147,7 +142,7 @@ class Inventory:
                 item.model,
                 item.direction,
                 limits,
-                _optional_status(item, "status"),
+                _status(item),
                 item.firmware_version if item.HasField("firmware_version") else None,
             )
             motors[motor.name] = motor

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import grpc  # type: ignore[import-untyped]
 from bello_hardware_api import hardware_pb2 as proto
 
-from ._inventory import _optional_status
+from ._inventory import _status
 from .errors import ProtocolError, rpc_error
 from .types import DeviceStatus
 
@@ -231,7 +231,7 @@ class PowerBoardReader:
                 results[b.board_name] = PowerBoardSnapshot(
                     b.board_name,
                     b.connection_generation,
-                    _optional_status(b, "status"),
+                    _status(b),
                     samples,
                     b.invalid_frames,
                     b.unknown_frames,

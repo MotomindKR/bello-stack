@@ -53,33 +53,29 @@ def _read_state_frame(
         group_ids=list(selected), imus=imus or (), exclude_imus=imus is not None and not imus
     )
 
-    timeout_seconds = robot._rpc_timeout if timeout is None else timeout
-    deadline = time.monotonic() + timeout_seconds
+    deadline = time.monotonic() + (robot._rpc_timeout if timeout is None else timeout)
     request_started_ns = time.monotonic_ns()
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0.0:
-            raise TimeoutError("timed out waiting for complete hardware state")
+    cause: grpc.RpcError | None = None
+    while (remaining := deadline - time.monotonic()) > 0.0:
         try:
             response = robot._stub.GetStateFrame(request, timeout=remaining)
-            break
         except grpc.RpcError as error:
+            cause = error
             if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
-                raise TimeoutError("timed out waiting for complete hardware state") from error
+                break
             if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
                 raise rpc_error("get state frame", error) from error
-            remaining = deadline - time.monotonic()
-            if remaining <= 0.0:
-                raise TimeoutError("timed out waiting for complete hardware state") from error
-            time.sleep(min(_STATE_FRAME_RETRY_SECONDS, remaining))
-    received_ns = time.monotonic_ns()
-    return _decode_frame(
-        response,
-        layouts=layouts,
-        expected_imus=expected_imus,
-        received_monotonic_ns=received_ns,
-        round_trip_ns=max(0, received_ns - request_started_ns),
-    )
+            time.sleep(min(_STATE_FRAME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
+        else:
+            received_ns = time.monotonic_ns()
+            return _decode_frame(
+                response,
+                layouts=layouts,
+                expected_imus=expected_imus,
+                received_monotonic_ns=received_ns,
+                round_trip_ns=max(0, received_ns - request_started_ns),
+            )
+    raise TimeoutError("timed out waiting for complete hardware state") from cause
 
 
 def _decode_frame(
