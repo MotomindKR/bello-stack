@@ -197,8 +197,6 @@ pub fn telemetry_event(
                 check: command_check(value.check),
                 behavior: command_behavior(value.behavior),
                 detail: value.detail,
-                command_modified: false,
-                command_rejected: true,
                 fault_response: fault_response(value.response),
             })
         }

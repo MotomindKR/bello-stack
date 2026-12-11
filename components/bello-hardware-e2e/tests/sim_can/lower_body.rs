@@ -302,7 +302,6 @@ async fn wait_for_command_policy_detail(
             .context("waiting for coupled-limit telemetry")??
             .context("telemetry stream closed")?;
         if let Some(Payload::CommandPolicy(policy)) = event.payload
-            && policy.command_rejected
             && policy.detail.contains(expected)
         {
             return Ok(());

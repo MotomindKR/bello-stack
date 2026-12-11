@@ -55,10 +55,8 @@ class CommandPolicyCheck(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
 class CommandBehavior(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
     COMMAND_BEHAVIOR_UNSPECIFIED: _ClassVar[CommandBehavior]
-    COMMAND_BEHAVIOR_CLAMP: _ClassVar[CommandBehavior]
     COMMAND_BEHAVIOR_REJECT: _ClassVar[CommandBehavior]
     COMMAND_BEHAVIOR_FAULT: _ClassVar[CommandBehavior]
-    COMMAND_BEHAVIOR_WARN: _ClassVar[CommandBehavior]
 
 class FaultResponse(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
     __slots__ = ()
@@ -145,10 +143,8 @@ COMMAND_POLICY_CHECK_UNSPECIFIED: CommandPolicyCheck
 COMMAND_POLICY_CHECK_LIMIT: CommandPolicyCheck
 COMMAND_POLICY_CHECK_POSITION_STEP: CommandPolicyCheck
 COMMAND_BEHAVIOR_UNSPECIFIED: CommandBehavior
-COMMAND_BEHAVIOR_CLAMP: CommandBehavior
 COMMAND_BEHAVIOR_REJECT: CommandBehavior
 COMMAND_BEHAVIOR_FAULT: CommandBehavior
-COMMAND_BEHAVIOR_WARN: CommandBehavior
 FAULT_RESPONSE_UNSPECIFIED: FaultResponse
 FAULT_RESPONSE_DAMPING: FaultResponse
 FAULT_RESPONSE_DISABLE: FaultResponse
@@ -955,22 +951,18 @@ class GroupTelemetry(_message.Message):
     def __init__(self, group_id: _Optional[int] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ...) -> None: ...
 
 class CommandPolicyTelemetry(_message.Message):
-    __slots__ = ("motor_id", "check", "behavior", "detail", "command_modified", "command_rejected", "fault_response")
+    __slots__ = ("motor_id", "check", "behavior", "detail", "fault_response")
     MOTOR_ID_FIELD_NUMBER: _ClassVar[int]
     CHECK_FIELD_NUMBER: _ClassVar[int]
     BEHAVIOR_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
-    COMMAND_MODIFIED_FIELD_NUMBER: _ClassVar[int]
-    COMMAND_REJECTED_FIELD_NUMBER: _ClassVar[int]
     FAULT_RESPONSE_FIELD_NUMBER: _ClassVar[int]
     motor_id: int
     check: CommandPolicyCheck
     behavior: CommandBehavior
     detail: str
-    command_modified: bool
-    command_rejected: bool
     fault_response: FaultResponse
-    def __init__(self, motor_id: _Optional[int] = ..., check: _Optional[_Union[CommandPolicyCheck, str]] = ..., behavior: _Optional[_Union[CommandBehavior, str]] = ..., detail: _Optional[str] = ..., command_modified: _Optional[bool] = ..., command_rejected: _Optional[bool] = ..., fault_response: _Optional[_Union[FaultResponse, str]] = ...) -> None: ...
+    def __init__(self, motor_id: _Optional[int] = ..., check: _Optional[_Union[CommandPolicyCheck, str]] = ..., behavior: _Optional[_Union[CommandBehavior, str]] = ..., detail: _Optional[str] = ..., fault_response: _Optional[_Union[FaultResponse, str]] = ...) -> None: ...
 
 class HealthTelemetry(_message.Message):
     __slots__ = ("component", "device_status", "dropped_events")

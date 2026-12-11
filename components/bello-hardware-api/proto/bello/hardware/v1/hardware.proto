@@ -116,10 +116,12 @@ enum CommandPolicyCheck {
 
 enum CommandBehavior {
   COMMAND_BEHAVIOR_UNSPECIFIED = 0;
-  COMMAND_BEHAVIOR_CLAMP = 1;
+  reserved 1;
+  reserved "COMMAND_BEHAVIOR_CLAMP";
   COMMAND_BEHAVIOR_REJECT = 2;
   COMMAND_BEHAVIOR_FAULT = 3;
-  COMMAND_BEHAVIOR_WARN = 4;
+  reserved 4;
+  reserved "COMMAND_BEHAVIOR_WARN";
 }
 
 enum FaultResponse {
@@ -604,8 +606,8 @@ message CommandPolicyTelemetry {
   CommandPolicyCheck check = 2;
   CommandBehavior behavior = 3;
   string detail = 4;
-  bool command_modified = 5;
-  bool command_rejected = 6;
+  reserved 5, 6;
+  reserved "command_modified", "command_rejected";
   FaultResponse fault_response = 7;
 }
 

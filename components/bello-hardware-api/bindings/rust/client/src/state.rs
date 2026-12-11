@@ -89,8 +89,6 @@ pub struct CommandPolicySnapshot {
     pub check: EnumValue<CommandPolicyCheck>,
     pub behavior: EnumValue<CommandBehavior>,
     pub detail: String,
-    pub command_modified: bool,
-    pub command_rejected: bool,
     pub fault_response: EnumValue<FaultResponse>,
 }
 
@@ -368,8 +366,6 @@ impl TelemetryEvent {
                     check,
                     behavior: EnumValue::from_raw(policy.behavior),
                     detail: policy.detail,
-                    command_modified: policy.command_modified,
-                    command_rejected: policy.command_rejected,
                     fault_response: EnumValue::from_raw(policy.fault_response),
                 })
             }

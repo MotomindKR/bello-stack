@@ -197,23 +197,20 @@ def test_command_policy_subscription_resolves_motor_and_group_names(
         proto.CommandPolicyTelemetry(
             motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
-            behavior=proto.COMMAND_BEHAVIOR_CLAMP,
-            detail="clamped position",
-            command_modified=True,
+            behavior=proto.COMMAND_BEHAVIOR_REJECT,
+            detail="position outside limit",
         ),
         proto.CommandPolicyTelemetry(
             motor_id=12,
             check=proto.COMMAND_POLICY_CHECK_POSITION_STEP,
             behavior=proto.COMMAND_BEHAVIOR_REJECT,
             detail="position step exceeds limit",
-            command_rejected=True,
         ),
         proto.CommandPolicyTelemetry(
             motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
             behavior=proto.COMMAND_BEHAVIOR_FAULT,
             detail="torque exceeds limit",
-            command_rejected=True,
             fault_response=proto.FAULT_RESPONSE_DISABLE,
         ),
     ]

@@ -429,10 +429,8 @@ impl HardwareService for FakeHardware {
                 payload: Some(Payload::CommandPolicy(CommandPolicyTelemetry {
                     motor_id: 1 + u32::from(remapped),
                     check: CommandPolicyCheck::Limit as i32,
-                    behavior: CommandBehavior::Clamp as i32,
-                    detail: "position clamped".into(),
-                    command_modified: true,
-                    command_rejected: false,
+                    behavior: CommandBehavior::Reject as i32,
+                    detail: "position rejected".into(),
                     fault_response: FaultResponse::Unspecified as i32,
                 })),
             }));
@@ -1227,10 +1225,8 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
     );
     assert_eq!(
         policies[0].behavior,
-        EnumValue::Known(bello_hardware_client::CommandBehavior::Clamp)
+        EnumValue::Known(bello_hardware_client::CommandBehavior::Reject)
     );
-    assert!(policies[0].command_modified);
-    assert!(!policies[0].command_rejected);
     assert!(matches!(
         state.last_change(),
         Some(bello_hardware_client::TelemetryEvent::CommandPolicy(changed))
