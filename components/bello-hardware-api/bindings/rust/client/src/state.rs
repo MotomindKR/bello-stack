@@ -24,7 +24,7 @@ pub struct MotorSnapshot {
     pub temperature: f64,
     pub fault_bits: u32,
     pub mode_status: u32,
-    pub feedback_age: Duration,
+    pub sample_age: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -36,6 +36,29 @@ pub struct ImuSnapshot {
     pub linear_acceleration: Vector3,
     pub device_timestamp: Duration,
     pub sample_age: Duration,
+}
+
+impl ImuSnapshot {
+    pub(crate) fn decode(
+        monotonic_ns: u64,
+        imu: String,
+        vectors: (Option<Quaternion>, Option<Vector3>, Option<Vector3>),
+        device_timestamp_ms: u64,
+        sample_age: Duration,
+    ) -> Result<Self, Error> {
+        let (Some(orientation), Some(angular_velocity), Some(linear_acceleration)) = vectors else {
+            return Err(Error::Protocol(format!("IMU {imu:?} sample is incomplete")));
+        };
+        Ok(Self {
+            monotonic_ns,
+            imu,
+            orientation,
+            angular_velocity,
+            linear_acceleration,
+            device_timestamp: Duration::from_millis(device_timestamp_ms),
+            sample_age,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,7 +317,7 @@ impl TelemetryEvent {
                     temperature: motor.temperature,
                     fault_bits: motor.fault_bits,
                     mode_status: motor.mode_status,
-                    feedback_age: Duration::from_millis(motor.feedback_age_ms),
+                    sample_age: Duration::from_millis(motor.feedback_age_ms),
                 })
             }
             Payload::Imu(imu) => {
@@ -304,24 +327,17 @@ impl TelemetryEvent {
                         imu.imu_name
                     )));
                 }
-                let orientation = imu.orientation.ok_or_else(|| {
-                    Error::Protocol(format!("IMU {:?} has no orientation", imu.imu_name))
-                })?;
-                let angular_velocity = imu.angular_velocity.ok_or_else(|| {
-                    Error::Protocol(format!("IMU {:?} has no angular velocity", imu.imu_name))
-                })?;
-                let linear_acceleration = imu.linear_acceleration.ok_or_else(|| {
-                    Error::Protocol(format!("IMU {:?} has no linear acceleration", imu.imu_name))
-                })?;
-                Self::Imu(ImuSnapshot {
-                    monotonic_ns: event.monotonic_ns,
-                    imu: imu.imu_name,
-                    orientation,
-                    angular_velocity,
-                    linear_acceleration,
-                    device_timestamp: Duration::from_millis(imu.device_timestamp_ms),
-                    sample_age: Duration::from_millis(imu.sample_age_ms),
-                })
+                Self::Imu(ImuSnapshot::decode(
+                    event.monotonic_ns,
+                    imu.imu_name,
+                    (
+                        imu.orientation,
+                        imu.angular_velocity,
+                        imu.linear_acceleration,
+                    ),
+                    imu.device_timestamp_ms,
+                    Duration::from_millis(imu.sample_age_ms),
+                )?)
             }
             Payload::Group(group) => {
                 let configured = robot.inventory.group_by_id(group.group_id)?;

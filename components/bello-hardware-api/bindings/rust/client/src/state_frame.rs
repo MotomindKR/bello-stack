@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use bello_hardware_api::{GetStateFrameRequest, GetStateFrameResponse};
 use tonic::Code;
 
-use crate::{EnumValue, Error, GroupCause, GroupState, MotorGroup, Quaternion, Robot, Vector3};
+use crate::{EnumValue, Error, GroupSnapshot, ImuSnapshot, MotorGroup, MotorSnapshot, Robot};
 
 #[derive(Clone, Debug)]
 pub struct StateFrameOptions {
@@ -28,53 +28,21 @@ impl Default for StateFrameOptions {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct StateFrameMotor {
-    pub sample_monotonic_ns: u64,
-    pub sample_age_ns: u64,
-    pub motor: String,
-    pub coordinate: String,
-    pub position: f64,
-    pub velocity: f64,
-    pub torque: f64,
-    pub temperature: f64,
-    pub fault_bits: u32,
-    pub mode_status: u32,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct StateFrameImu {
-    pub sample_monotonic_ns: u64,
-    pub sample_age_ns: u64,
-    pub imu: String,
-    pub orientation: Quaternion,
-    pub angular_velocity: Vector3,
-    pub linear_acceleration: Vector3,
-    pub device_timestamp_ms: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct StateFrameGroup {
-    pub sample_monotonic_ns: u64,
-    pub sample_age_ns: u64,
-    pub group: String,
-    pub state: EnumValue<GroupState>,
-    pub cause: EnumValue<GroupCause>,
-    pub detail: String,
-    pub command_count: u64,
-    pub control_tick: u64,
-    pub jitter_us: i64,
+    pub status: GroupSnapshot,
+    pub sample_age: Duration,
     /// Motor samples in the same slot order as `MotorGroup::motors()`.
-    pub motors: Vec<StateFrameMotor>,
+    pub motors: Vec<MotorSnapshot>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct HardwareStateFrame {
-    pub imus: Vec<StateFrameImu>,
+    pub imus: Vec<ImuSnapshot>,
     pub groups: Vec<StateFrameGroup>,
     /// Daemon monotonic clock when hardwared collected the samples.
     pub captured_monotonic_ns: u64,
-    pub sample_span_ns: u64,
-    pub oldest_sample_age_ns: u64,
+    pub sample_span: Duration,
+    pub oldest_sample_age: Duration,
     /// Local monotonic clock when the complete reply arrived.
     pub received_at: Instant,
     /// Full duration of the read, including any wait for the first complete frame.
@@ -167,6 +135,7 @@ impl Robot {
             &imus,
             response.imus.iter().map(|imu| imu.imu_name.as_str()),
         )?;
+        let captured = response.captured_monotonic_ns;
         let mut group_states = Vec::with_capacity(response.groups.len());
         for group in response.groups {
             let configured = self.inventory.group_by_id(group.group_id)?;
@@ -182,9 +151,9 @@ impl Robot {
                 .motors
                 .into_iter()
                 .zip(configured.motors.iter())
-                .map(|(motor, slot)| StateFrameMotor {
-                    sample_monotonic_ns: motor.sample_monotonic_ns,
-                    sample_age_ns: motor.sample_age_ns,
+                .map(|(motor, slot)| MotorSnapshot {
+                    monotonic_ns: captured,
+                    group: slot.group().into(),
                     motor: slot.name().into(),
                     coordinate: slot.coordinate().into(),
                     position: motor.position,
@@ -193,18 +162,21 @@ impl Robot {
                     temperature: motor.temperature,
                     fault_bits: motor.fault_bits,
                     mode_status: motor.mode_status,
+                    sample_age: Duration::from_nanos(motor.sample_age_ns),
                 })
                 .collect();
             group_states.push(StateFrameGroup {
-                sample_monotonic_ns: group.sample_monotonic_ns,
-                sample_age_ns: group.sample_age_ns,
-                group: configured.name.clone(),
-                state: EnumValue::from_raw(group.state),
-                cause: EnumValue::from_raw(group.cause),
-                detail: group.detail,
-                command_count: group.command_count,
-                control_tick: group.control_tick,
-                jitter_us: group.jitter_us,
+                status: GroupSnapshot {
+                    monotonic_ns: captured,
+                    group: configured.name.clone(),
+                    state: EnumValue::from_raw(group.state),
+                    detail: group.detail,
+                    cause: EnumValue::from_raw(group.cause),
+                    command_count: group.command_count,
+                    control_tick: group.control_tick,
+                    jitter_us: group.jitter_us,
+                },
+                sample_age: Duration::from_nanos(group.sample_age_ns),
                 motors,
             });
         }
@@ -212,33 +184,25 @@ impl Robot {
             .imus
             .into_iter()
             .map(|imu| {
-                let (Some(orientation), Some(angular_velocity), Some(linear_acceleration)) = (
-                    imu.orientation,
-                    imu.angular_velocity,
-                    imu.linear_acceleration,
-                ) else {
-                    return Err(Error::Protocol(format!(
-                        "state frame IMU {:?} is incomplete",
-                        imu.imu_name
-                    )));
-                };
-                Ok(StateFrameImu {
-                    sample_monotonic_ns: imu.sample_monotonic_ns,
-                    sample_age_ns: imu.sample_age_ns,
-                    imu: imu.imu_name,
-                    orientation,
-                    angular_velocity,
-                    linear_acceleration,
-                    device_timestamp_ms: imu.device_timestamp_ms,
-                })
+                ImuSnapshot::decode(
+                    captured,
+                    imu.imu_name,
+                    (
+                        imu.orientation,
+                        imu.angular_velocity,
+                        imu.linear_acceleration,
+                    ),
+                    imu.device_timestamp_ms,
+                    Duration::from_nanos(imu.sample_age_ns),
+                )
             })
             .collect::<Result<_, Error>>()?;
         Ok(HardwareStateFrame {
             imus,
             groups: group_states,
-            captured_monotonic_ns: response.captured_monotonic_ns,
-            oldest_sample_age_ns: response.oldest_sample_age_ns,
-            sample_span_ns: response.sample_span_ns,
+            captured_monotonic_ns: captured,
+            oldest_sample_age: Duration::from_nanos(response.oldest_sample_age_ns),
+            sample_span: Duration::from_nanos(response.sample_span_ns),
             received_at,
             round_trip,
         })

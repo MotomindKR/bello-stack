@@ -1956,12 +1956,19 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
         .await
         .unwrap();
     assert_eq!(frame.groups[0].motors[0].coordinate, "coordinate_a");
-    assert_eq!(frame.groups[0].motors[0].sample_age_ns, 6);
+    assert_eq!(
+        frame.groups[0].motors[0].sample_age,
+        Duration::from_nanos(6)
+    );
+    assert_eq!(frame.groups[0].motors[0].monotonic_ns, 100);
     assert_eq!(frame.groups[0].motors[0].position, 0.25);
-    assert_eq!(frame.groups[0].group, GROUP);
+    assert_eq!(frame.groups[0].status.group, GROUP);
     assert_eq!(frame.imus[0].orientation.w, 1.0);
     assert_eq!(frame.captured_monotonic_ns, 100);
-    assert_eq!((frame.oldest_sample_age_ns, frame.sample_span_ns), (9, 5));
+    assert_eq!(
+        (frame.oldest_sample_age, frame.sample_span),
+        (Duration::from_nanos(9), Duration::from_nanos(5))
+    );
     assert!(frame.round_trip >= Duration::from_millis(10));
     {
         let recorded = server.state.lock().unwrap();
@@ -1995,7 +2002,7 @@ async fn state_frame_defaults_to_all_devices_and_can_omit_imus() {
         .state_frame(StateFrameOptions::default())
         .await
         .unwrap();
-    assert_eq!(all.groups[0].group, GROUP);
+    assert_eq!(all.groups[0].status.group, GROUP);
     assert_eq!(all.imus[0].imu, "test_imu");
     let groups_only = robot
         .state_frame(StateFrameOptions {
@@ -2053,7 +2060,7 @@ async fn state_frame_validates_group_connection_and_layout_after_refresh() {
         .state_frame(options(original_group.clone()))
         .await
         .unwrap();
-    assert_eq!(frame.groups[0].group, GROUP);
+    assert_eq!(frame.groups[0].status.group, GROUP);
 
     server.settings.group_layout.store(6, Ordering::Relaxed);
     robot.refresh_inventory().await.unwrap();

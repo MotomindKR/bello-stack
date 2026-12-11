@@ -348,7 +348,7 @@ async fn consume_hardware(
                     coordinate_history.observe(
                         &motor.coordinate,
                         motor.monotonic_ns,
-                        motor.feedback_age,
+                        motor.sample_age,
                         motor.position,
                         motor.velocity,
                     );

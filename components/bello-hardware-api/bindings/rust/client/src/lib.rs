@@ -44,7 +44,5 @@ pub use maintenance::{
     Maintenance, MotorConfigurationKind, MotorConfigurationPhase, MotorConfigurationStatus,
 };
 pub use state::TelemetryEvent;
-pub use state_frame::{
-    HardwareStateFrame, StateFrameGroup, StateFrameImu, StateFrameMotor, StateFrameOptions,
-};
+pub use state_frame::{HardwareStateFrame, StateFrameGroup, StateFrameOptions};
 pub use telemetry::{TelemetryKind, TelemetryOptions, TelemetryStream};

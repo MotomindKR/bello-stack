@@ -105,7 +105,7 @@ imus:
         })
         .await?;
     assert_eq!(frame.groups[0].motors.len(), 2);
-    assert_eq!(frame.groups[0].group, "e2e_group");
+    assert_eq!(frame.groups[0].status.group, "e2e_group");
     assert!(frame.imus.is_empty());
 
     for imus in [vec![], vec!["body".into()]] {
