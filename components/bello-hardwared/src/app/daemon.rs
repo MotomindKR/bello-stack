@@ -176,18 +176,7 @@ impl HardwareDaemon {
     }
 
     pub(crate) fn hand_state(&self, name: &str) -> Option<HandState> {
-        if let Some(hand) = self.hands.handles.get(name) {
-            return Some(hand.state());
-        }
-        self.topology
-            .hands
-            .iter()
-            .find(|hand| hand.name == name)
-            .map(|_| HandState {
-                captured: Instant::now(),
-                positions: None,
-                faults: None,
-            })
+        self.hands.handles.get(name).map(|hand| hand.state())
     }
 
     pub(crate) async fn set_hand_positions(
