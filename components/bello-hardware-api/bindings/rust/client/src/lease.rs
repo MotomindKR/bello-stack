@@ -17,11 +17,9 @@ use crate::{EnumValue, Error};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaseStatus {
     Active,
-    Releasing,
     Released,
     Expired,
     Lost,
-    Dropped,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -174,14 +172,6 @@ impl GroupLease {
 
     pub(crate) async fn release(&self) -> Result<EnumValue<GroupState>, Error> {
         ensure_owned(&self.health)?;
-        self.health.send_if_modified(|health| {
-            if matches!(health.status, LeaseStatus::Active | LeaseStatus::Expired) {
-                health.status = LeaseStatus::Releasing;
-                true
-            } else {
-                false
-            }
-        });
         let response = match self
             .rpc
             .call(
@@ -285,12 +275,6 @@ impl fmt::Debug for GroupLease {
     }
 }
 
-impl Drop for GroupLease {
-    fn drop(&mut self) {
-        set_terminal(&self.health, LeaseStatus::Dropped);
-    }
-}
-
 fn current_health(sender: &watch::Sender<LeaseHealth>) -> LeaseHealth {
     let health = *sender.borrow();
     if health.status == LeaseStatus::Active && Instant::now() >= health.expires_at {
@@ -326,22 +310,15 @@ pub(crate) fn ensure_owned(sender: &watch::Sender<LeaseHealth>) -> Result<(), Er
     }
 }
 
-fn set_terminal(sender: &watch::Sender<LeaseHealth>, status: LeaseStatus) {
+pub(crate) fn mark_lease_lost(sender: &watch::Sender<LeaseHealth>) {
     sender.send_if_modified(|health| {
-        if matches!(
-            health.status,
-            LeaseStatus::Active | LeaseStatus::Expired | LeaseStatus::Releasing
-        ) {
-            health.status = status;
+        if matches!(health.status, LeaseStatus::Active | LeaseStatus::Expired) {
+            health.status = LeaseStatus::Lost;
             true
         } else {
             false
         }
     });
-}
-
-pub(crate) fn mark_lease_lost(sender: &watch::Sender<LeaseHealth>) {
-    set_terminal(sender, LeaseStatus::Lost);
 }
 
 fn conservative_deadline(request_started: Instant, expires_in_ms: u64) -> Result<Instant, Error> {
