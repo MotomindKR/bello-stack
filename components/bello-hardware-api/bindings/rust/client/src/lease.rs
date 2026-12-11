@@ -33,10 +33,11 @@ pub(crate) enum Transition {
     Recover,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct LeaseHealth {
     pub(crate) status: LeaseStatus,
     pub(crate) expires_at: Instant,
+    pub(crate) renewal_failure: Option<String>,
 }
 
 pub(crate) struct GroupLease {
@@ -82,6 +83,7 @@ impl GroupLease {
         let (health, _) = watch::channel(LeaseHealth {
             status: LeaseStatus::Active,
             expires_at,
+            renewal_failure: None,
         });
         Ok(Self {
             rpc,
@@ -249,7 +251,7 @@ impl fmt::Debug for GroupLease {
 }
 
 fn current_health(sender: &watch::Sender<LeaseHealth>) -> LeaseHealth {
-    let health = *sender.borrow();
+    let health = sender.borrow().clone();
     if health.status == LeaseStatus::Active && Instant::now() >= health.expires_at {
         sender.send_if_modified(|current| {
             if current.status == LeaseStatus::Active && Instant::now() >= current.expires_at {
@@ -259,9 +261,19 @@ fn current_health(sender: &watch::Sender<LeaseHealth>) -> LeaseHealth {
                 false
             }
         });
-        *sender.borrow()
+        sender.borrow().clone()
     } else {
         health
+    }
+}
+
+pub(crate) fn check_renewal(sender: &watch::Sender<LeaseHealth>, group: &str) -> Result<(), Error> {
+    match &sender.borrow().renewal_failure {
+        Some(detail) => Err(Error::RenewalFailed {
+            group: group.into(),
+            detail: detail.clone(),
+        }),
+        None => Ok(()),
     }
 }
 

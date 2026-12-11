@@ -1463,7 +1463,7 @@ async fn ergonomic_control_surfaces_automatic_renewal_failure() {
 
     assert!(matches!(
         control.start(frame).await,
-        Err(Error::RenewalFailed { .. })
+        Err(Error::RenewalFailed { detail, .. }) if detail.contains("renewal unavailable")
     ));
     assert!(server.state.lock().unwrap().starts.is_empty());
     let _ = control.release().await;
@@ -1543,6 +1543,32 @@ async fn running_control(
     control.enable().await.unwrap();
     control.start(frame.clone()).await.unwrap();
     (control, frame)
+}
+
+#[tokio::test]
+async fn failed_renewal_fails_the_pending_command() {
+    let server = FakeServer::start().await;
+    server
+        .settings
+        .acquire_expires_ms
+        .store(600, Ordering::Relaxed);
+    let (mut control, frame) = running_control(
+        &server,
+        ControlOptions::new("renewal").acknowledgement_timeout(Duration::from_secs(5)),
+    )
+    .await;
+    server.settings.fail_renew.store(true, Ordering::Relaxed);
+    let (received, unpause) = pause_next_ack(&server);
+    let receipt = control.submit(frame).unwrap();
+    received.await.unwrap();
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(3), receipt).await,
+        Ok(Err(Error::RenewalFailed { detail, .. })) if detail.contains("renewal unavailable")
+    ));
+    assert_eq!(control.session_state(), ControlState::Uncertain);
+    drop(unpause);
+    let _ = control.release().await;
+    server.stop().await;
 }
 
 #[tokio::test]
