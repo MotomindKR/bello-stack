@@ -6,7 +6,8 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bello_hardware_api::{
-    CommandResult, GroupState, StreamCommandsRequest, StreamCommandsResponse,
+    CommandResult, CommandStreamBinding, GroupState, OrderedCommandFrame, StreamCommandsRequest,
+    StreamCommandsResponse, stream_commands_request::Payload,
 };
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -59,6 +60,15 @@ impl CommandStream {
     ) -> Result<Self, Error> {
         active_health(&lease.health)?;
         let (requests, rx) = mpsc::channel(capacity);
+        requests
+            .try_send(StreamCommandsRequest {
+                payload: Some(Payload::Bind(CommandStreamBinding {
+                    group: lease.group.clone(),
+                    lease_token: lease.token.clone(),
+                    layout_fingerprint: lease.fingerprint.to_vec(),
+                })),
+            })
+            .map_err(|_| Error::CommandStreamClosed)?;
         let responses = lease
             .client
             .clone()
@@ -114,7 +124,7 @@ impl CommandStream {
     pub(crate) fn submit(
         &self,
         slot: OwnedSemaphorePermit,
-        request: StreamCommandsRequest,
+        request: OrderedCommandFrame,
         timeout: Duration,
     ) -> Result<CommandReceipt, Error> {
         let mut pending = self.pending.lock().unwrap();
@@ -137,7 +147,9 @@ impl CommandStream {
                 slot,
             },
         );
-        permit.send(request);
+        permit.send(StreamCommandsRequest {
+            payload: Some(Payload::Frame(request)),
+        });
         self.changed.notify_one();
         Ok(CommandReceipt(reply))
     }
@@ -227,12 +239,6 @@ impl PendingCommands {
         group: &str,
         health: &tokio::sync::watch::Sender<LeaseHealth>,
     ) -> Result<(), Error> {
-        if ack.group != group {
-            return Err(Error::Protocol(format!(
-                "command acknowledgement for unexpected group {:?}",
-                ack.group
-            )));
-        }
         let command = self.entries.get(&ack.sequence).ok_or_else(|| {
             Error::Protocol(format!(
                 "unsolicited command acknowledgement {}",
@@ -249,7 +255,7 @@ impl PendingCommands {
                 mark_lease_lost(health);
             }
             return Err(Error::RejectedCommand {
-                group: ack.group,
+                group: group.into(),
                 sequence: ack.sequence,
                 result: EnumValue::from_raw(ack.result),
                 detail: ack.detail,

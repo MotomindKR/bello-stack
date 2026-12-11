@@ -31,11 +31,11 @@ from bello_hardware import (
 from .conftest import RunningServer
 
 
-def frame(position: float = 0.0) -> dict[str, CoordinateTarget]:
-    return {
-        "hip": CoordinateTarget.position(position, kp=20.0, kd=1.0),
-        "knee": CoordinateTarget.position(-position, kp=20.0, kd=1.0),
-    }
+def frame(position: float = 0.0) -> list[CoordinateTarget]:
+    return [
+        CoordinateTarget.position(position, kp=20.0, kd=1.0),
+        CoordinateTarget.position(-position, kp=20.0, kd=1.0),
+    ]
 
 
 def assert_control_state(actual: ControlState, expected: ControlState) -> None:
@@ -417,7 +417,7 @@ def test_incomplete_frames_fail_before_transmission(hardware_server: RunningServ
         robot.group("leg").control("pytest") as control,
         pytest.raises(InvalidTargetError),
     ):
-        control.start({"hip": CoordinateTarget.damping(1.0)})
+        control.start([CoordinateTarget.damping(1.0)])
     assert hardware_server.service.command_count == 0
 
 

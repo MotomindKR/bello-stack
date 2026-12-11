@@ -4,7 +4,7 @@ mod support;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorCommand};
+use bello_hardware_api::{GetStateFrameRequest, GroupState, MotorTarget};
 use support::pair::spawn_pair;
 use support::scenario::{
     acquire, enable, inventory, poll_until, recover, start_control, wait_for_frame,
@@ -24,10 +24,9 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
     let group = "e2e_group";
     let lease = acquire(&client, group, "sim-can-test", 30000).await?;
     enable(&client, &lease).await?;
-    let commands = [("e2e_motor_1", 0.1), ("e2e_motor_2", -0.1)]
+    let commands = [0.1, -0.1]
         .into_iter()
-        .map(|(motor, position)| MotorCommand {
-            motor_name: motor.into(),
+        .map(|position| MotorTarget {
             position,
             kp: 20.0,
             kd: 1.0,

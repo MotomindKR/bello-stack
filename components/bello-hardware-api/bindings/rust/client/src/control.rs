@@ -1,7 +1,7 @@
 use crate::command::{CommandReceipt, CommandStream};
 use crate::duration::requested_milliseconds;
 use crate::lease::active_health;
-use bello_hardware_api::{MotorCommand, SetHandPositionsRequest, StreamCommandsRequest};
+use bello_hardware_api::{MotorTarget, OrderedCommandFrame, SetHandPositionsRequest};
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
@@ -158,6 +158,7 @@ impl MotorGroup {
             GroupLease::acquire(
                 self.robot.hardware.clone(),
                 self.name(),
+                self.layout_fingerprint(),
                 &options.owner,
                 requested_duration_ms,
             )
@@ -203,7 +204,7 @@ impl ControlSession {
     /// Enables damping, then atomically starts control with the initial frame.
     pub async fn start(&mut self, initial: CommandFrame) -> Result<(), Error> {
         self.require_state(ControlState::Ready, "start")?;
-        let initial = initial.into_commands(self.group.name())?;
+        let initial = initial.into_commands(&self.group)?;
         self.check_renewal()?;
         self.state = ControlState::Uncertain;
         self.lease.enable().await?;
@@ -214,7 +215,7 @@ impl ControlSession {
     /// Atomically resumes a damped group with a fresh initial frame.
     pub async fn resume(&mut self, initial: CommandFrame) -> Result<(), Error> {
         self.require_state(ControlState::Damped, "resume")?;
-        let initial = initial.into_commands(self.group.name())?;
+        let initial = initial.into_commands(&self.group)?;
         self.check_renewal()?;
         self.start_control("resume", initial).await
     }
@@ -222,7 +223,7 @@ impl ControlSession {
     async fn start_control(
         &mut self,
         operation: &'static str,
-        initial: Vec<MotorCommand>,
+        initial: Vec<MotorTarget>,
     ) -> Result<(), Error> {
         self.state = ControlState::Uncertain;
         self.command_stream.take();
@@ -245,7 +246,7 @@ impl ControlSession {
     async fn open_running_stream(
         &self,
         operation: &'static str,
-        initial: Vec<MotorCommand>,
+        initial: Vec<MotorTarget>,
     ) -> Result<CommandStream, Error> {
         let stream = CommandStream::open(
             &self.lease,
@@ -317,13 +318,11 @@ impl ControlSession {
         self.check_renewal()?;
         active_health(&self.lease.health)?;
         let sequence = self.next_sequence.ok_or(Error::SequenceExhausted)?;
-        let commands = frame.into_commands(self.group.name())?;
-        let request = StreamCommandsRequest {
-            group: self.group.name().into(),
-            lease_token: self.lease.token.clone(),
+        let commands = frame.into_commands(&self.group)?;
+        let request = OrderedCommandFrame {
             sequence,
             valid_for_ms: self.valid_for_ms,
-            commands,
+            targets: commands,
         };
         let receipt = self
             .command_stream

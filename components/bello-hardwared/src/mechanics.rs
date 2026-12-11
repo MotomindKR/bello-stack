@@ -243,7 +243,7 @@ impl MechanicalEnvelope {
 
     pub(crate) fn validate_targets(
         &self,
-        commands: &HashMap<MotorName, ImpedanceCommand>,
+        command_at: impl Fn(&MotorName) -> ImpedanceCommand,
     ) -> Result<(), MechanicalViolation> {
         for parallel in &self.parallel {
             let states: Vec<_> = parallel
@@ -251,7 +251,7 @@ impl MechanicalEnvelope {
                 .iter()
                 .zip(&parallel.motors)
                 .map(|(mapping, motor)| {
-                    let command = commands[motor];
+                    let command = command_at(motor);
                     mapping.resolve(CoordinateState {
                         position: command.position,
                         velocity: command.velocity,
@@ -277,8 +277,8 @@ impl MechanicalEnvelope {
         }
         for differential in &self.differentials {
             let pair = differential.motors.each_ref().map(|motor| CoordinateState {
-                position: commands[motor].position,
-                velocity: commands[motor].velocity,
+                position: command_at(motor).position,
+                velocity: command_at(motor).velocity,
             });
             let joints = differential.transmission.resolve_pair(pair);
             for (state, joint) in joints.iter().zip(&differential.joints) {

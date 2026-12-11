@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{
-    AcquireLeaseRequest, DisableGroupRequest, EnableGroupRequest, GroupState, MotorCommand,
+    AcquireLeaseRequest, DisableGroupRequest, EnableGroupRequest, GroupState, MotorTarget,
     RecoverGroupRequest, ReleaseLeaseRequest, RenewLeaseRequest, StartControlRequest,
     StopControlRequest,
 };
@@ -33,6 +33,7 @@ pub(crate) struct GroupLease {
     pub(crate) client: HardwareServiceClient<Channel>,
     pub(crate) group: String,
     pub(crate) token: String,
+    pub(crate) fingerprint: [u8; 32],
     pub(crate) health: watch::Sender<LeaseHealth>,
     requested_duration_ms: u64,
 }
@@ -41,6 +42,7 @@ impl GroupLease {
     pub(crate) async fn acquire(
         mut client: HardwareServiceClient<Channel>,
         group: &str,
+        fingerprint: [u8; 32],
         owner: &str,
         requested_duration_ms: u64,
     ) -> Result<Self, Error> {
@@ -73,6 +75,7 @@ impl GroupLease {
             client,
             group: response.group,
             token: response.token,
+            fingerprint,
             health,
             requested_duration_ms,
         })
@@ -83,6 +86,7 @@ impl GroupLease {
         let mut client = self.client.clone();
         let response = client
             .enable_group(EnableGroupRequest {
+                layout_fingerprint: self.fingerprint.to_vec(),
                 group: self.group.clone(),
                 lease_token: self.token.clone(),
             })
@@ -96,16 +100,17 @@ impl GroupLease {
         &self,
         operation: &'static str,
         valid_for_ms: u64,
-        commands: Vec<MotorCommand>,
+        commands: Vec<MotorTarget>,
     ) -> Result<(), Error> {
         active_health(&self.health)?;
         let mut client = self.client.clone();
         let response = client
             .start_control(StartControlRequest {
+                layout_fingerprint: self.fingerprint.to_vec(),
                 group: self.group.clone(),
                 lease_token: self.token.clone(),
                 valid_for_ms,
-                commands,
+                targets: commands,
             })
             .await
             .map_err(|status| self.rpc_error(status))?

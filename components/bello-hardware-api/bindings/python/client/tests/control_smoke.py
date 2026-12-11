@@ -8,10 +8,10 @@ from bello_hardware import CoordinateTarget, Robot
 
 
 def main(endpoint: str) -> None:
-    frame = {
-        "e2e_joint_1": CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
-        "e2e_joint_2": CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
-    }
+    frame = [
+        CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
+        CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
+    ]
     with Robot.connect(endpoint) as robot:
         state = robot.state_frame_reader(groups=("e2e_group",)).read(timeout=1.0)
         if {motor.coordinate for motor in state.motors} != {

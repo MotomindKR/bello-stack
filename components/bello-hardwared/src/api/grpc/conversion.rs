@@ -5,8 +5,8 @@ use tonic::Status;
 use crate::config::{CommandBehavior, FaultResponse};
 use crate::control::{CommandPolicyCheck, GroupCause, GroupState};
 use crate::domain::{
-    CommandBatch, CommandError, DeviceState, DeviceStatus, ImpedanceCommand, LeaseToken,
-    MotorCommand, MotorName, TelemetryEvent, TelemetryPayload,
+    CommandBatch, CommandError, DeviceState, DeviceStatus, GroupName, ImpedanceCommand, LeaseToken,
+    TelemetryEvent, TelemetryPayload,
 };
 use bello_hardware_api as proto;
 
@@ -16,52 +16,29 @@ pub fn lease_token(value: &str) -> Result<LeaseToken, Status> {
         .map_err(|error| Status::invalid_argument(error.to_string()))
 }
 
-pub fn command_batch(value: proto::StreamCommandsRequest) -> Result<CommandBatch, Status> {
-    command_batch_fields(
-        value.group,
-        value.lease_token,
-        value.sequence,
-        value.valid_for_ms,
-        value.commands,
-    )
-}
-
-pub fn start_command_batch(value: proto::StartControlRequest) -> Result<CommandBatch, Status> {
-    command_batch_fields(
-        value.group,
-        value.lease_token,
-        0,
-        value.valid_for_ms,
-        value.commands,
-    )
-}
-
-fn command_batch_fields(
-    group: String,
-    lease_token_value: String,
+pub(super) fn command_batch(
+    group: GroupName,
+    lease_token: LeaseToken,
     sequence: u64,
     valid_for_ms: u64,
-    commands: Vec<proto::MotorCommand>,
-) -> Result<CommandBatch, Status> {
-    Ok(CommandBatch {
-        group: group.into(),
-        lease_token: lease_token(&lease_token_value)?,
+    targets: Vec<proto::MotorTarget>,
+) -> CommandBatch {
+    CommandBatch {
+        group,
+        lease_token,
         sequence,
         valid_for: (valid_for_ms != 0).then(|| Duration::from_millis(valid_for_ms)),
-        commands: commands
+        commands: targets
             .into_iter()
-            .map(|command| MotorCommand {
-                motor: MotorName::from(command.motor_name),
-                impedance: ImpedanceCommand {
-                    position: command.position,
-                    velocity: command.velocity,
-                    torque: command.torque_feedforward,
-                    kp: command.kp,
-                    kd: command.kd,
-                },
+            .map(|target| ImpedanceCommand {
+                position: target.position,
+                velocity: target.velocity,
+                torque: target.torque_feedforward,
+                kp: target.kp,
+                kd: target.kd,
             })
             .collect(),
-    })
+    }
 }
 
 pub fn device_status(value: &DeviceStatus) -> proto::DeviceStatus {
@@ -246,7 +223,7 @@ pub fn telemetry_event(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{GroupName, ImuName, ImuTelemetry, MotorTelemetry};
+    use crate::domain::{GroupName, ImuName, ImuTelemetry, MotorName, MotorTelemetry};
 
     #[test]
     fn telemetry_age_includes_time_waiting_for_the_subscriber() {

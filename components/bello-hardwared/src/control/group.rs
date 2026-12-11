@@ -11,7 +11,7 @@ use parking_lot::{Mutex, RwLock};
 use crate::config::{CommandBehavior, CommandTransmission, FaultCause, FaultResponse};
 use crate::domain::{
     CommandBatch, CommandError, CommandPolicyTelemetry, GroupTelemetry, ImpedanceCommand,
-    TelemetryPayload,
+    MotorName, TelemetryPayload,
 };
 use crate::hardware::can::PeriodicControl;
 use crate::hardware::robstride::{MotorController, MotorFaultCause};
@@ -101,6 +101,7 @@ pub(super) struct GroupController {
     pub(super) hand_epoch: Arc<AtomicU64>,
     pub(super) stop_revision: Arc<AtomicU64>,
     motors: Vec<GroupMotor>,
+    motor_slots: HashMap<MotorName, usize>,
     dual_crank_feedback: DualCrankFeedbackState,
     periodic_buses: Vec<(PeriodicControl, Vec<usize>)>,
     lifecycle_rx: Receiver<LifecycleRequest>,
@@ -150,7 +151,15 @@ impl GroupController {
                 entry.1.push(index);
             }
         }
+        let motor_slots = spec
+            .motors
+            .iter()
+            .cloned()
+            .enumerate()
+            .map(|(slot, name)| (name, slot))
+            .collect();
         Self {
+            motor_slots,
             spec,
             hands: Vec::new(),
             hand_epoch: Arc::default(),
@@ -701,23 +710,11 @@ impl GroupController {
                 previous,
             });
         }
-        let mut supplied = HashMap::with_capacity(batch.commands.len());
-        for command in batch.commands {
-            if supplied.insert(command.motor, command.impedance).is_some() {
-                return Err(CommandError::IncompleteGroup);
-            }
-        }
-        if supplied.len() != self.motors.len()
-            || !self
-                .motors
-                .iter()
-                .all(|m| supplied.contains_key(&m.controller.spec.name))
-        {
+        if batch.commands.len() != self.motors.len() {
             return Err(CommandError::IncompleteGroup);
         }
-        for motor in &self.motors {
+        for (motor, &command) in self.motors.iter().zip(&batch.commands) {
             let spec = &motor.controller.spec;
-            let command = supplied[&spec.name];
             let position_reference = select_position_reference(
                 same_generation,
                 motor.command.map(|previous| previous.position),
@@ -745,15 +742,18 @@ impl GroupController {
                 });
             }
         }
-        let mechanical_check = self.spec.mechanical.validate_targets(&supplied);
+        let mechanical_check = self
+            .spec
+            .mechanical
+            .validate_targets(|name| batch.commands[self.motor_slots[name]]);
         if command_deadline <= Instant::now() {
             return Err(CommandError::Expired);
         }
         if let Err(violation) = mechanical_check {
             self.handle_mechanical_command(violation)?;
         }
-        for motor in &mut self.motors {
-            motor.command = supplied.remove(&motor.controller.spec.name);
+        for (motor, command) in self.motors.iter_mut().zip(batch.commands) {
+            motor.command = Some(command);
         }
         self.command_deadline = Some(command_deadline);
         self.command_count += 1;

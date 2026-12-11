@@ -29,12 +29,6 @@ pub enum Error {
     InvalidInventory(String),
     #[error("unknown motor group {0:?}")]
     UnknownGroup(String),
-    #[error("unknown coordinate {coordinate:?} in motor group {group:?}")]
-    UnknownCoordinate { group: String, coordinate: String },
-    #[error("coordinate {coordinate:?} was assigned more than once in motor group {group:?}")]
-    DuplicateCoordinate { group: String, coordinate: String },
-    #[error("command frame for {group:?} is incomplete; missing coordinates: {missing:?}")]
-    IncompleteFrame { group: String, missing: Vec<String> },
     #[error("command frame belongs to {actual:?}, not control group {expected:?}")]
     FrameGroupMismatch { expected: String, actual: String },
     #[error("invalid command target for coordinate {coordinate:?}: {detail}")]

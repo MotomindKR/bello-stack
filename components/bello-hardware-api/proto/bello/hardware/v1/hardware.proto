@@ -463,6 +463,7 @@ message ReleaseLeaseResponse {
 message EnableGroupRequest {
   string group = 1;
   string lease_token = 2;
+  bytes layout_fingerprint = 3;
 }
 
 message EnableGroupResponse {
@@ -474,7 +475,8 @@ message StartControlRequest {
   string lease_token = 2;
   // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
   uint64 valid_for_ms = 3;
-  repeated MotorCommand commands = 4;
+  repeated MotorTarget targets = 4;
+  bytes layout_fingerprint = 5;
 }
 
 message StartControlResponse {
@@ -508,30 +510,38 @@ message RecoverGroupResponse {
   GroupState state = 1;
 }
 
-message MotorCommand {
-  string motor_name = 1;
-  double position = 2;
-  double velocity = 3;
-  double torque_feedforward = 4;
-  double kp = 5;
-  double kd = 6;
+message MotorTarget {
+  double position = 1;
+  double velocity = 2;
+  double torque_feedforward = 3;
+  double kp = 4;
+  double kd = 5;
+}
+
+message CommandStreamBinding {
+  string group = 1;
+  string lease_token = 2;
+  bytes layout_fingerprint = 3;
+}
+
+message OrderedCommandFrame {
+  uint64 sequence = 1;
+  uint64 valid_for_ms = 2;
+  repeated MotorTarget targets = 3;
 }
 
 message StreamCommandsRequest {
-  string group = 1;
-  string lease_token = 2;
-  uint64 sequence = 3;
-  // Freshness from server receipt; zero uses, and nonzero is capped by, the group timeout.
-  uint64 valid_for_ms = 4;
-  repeated MotorCommand commands = 5;
+  oneof payload {
+    CommandStreamBinding bind = 1;
+    OrderedCommandFrame frame = 2;
+  }
 }
 
 message StreamCommandsResponse {
-  string group = 1;
-  uint64 sequence = 2;
-  CommandResult result = 3;
-  string detail = 4;
-  GroupState state = 5;
+  uint64 sequence = 1;
+  CommandResult result = 2;
+  string detail = 3;
+  GroupState state = 4;
 }
 
 message WatchTelemetryRequest {

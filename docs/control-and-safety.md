@@ -193,7 +193,7 @@ Command admission on the group thread verifies, in order:
 3. the command deadline is still in the future;
 4. the sequence is newer than the previous retained sequence for the current
    command state;
-5. the batch names every group motor exactly once and no other motor;
+5. the target count matches the group’s discovered slot count;
 6. every motor command passes numeric, effective-limit, and position-step
    policy;
 7. linear differential targets satisfy the coupled joint limits and motors

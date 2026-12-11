@@ -59,7 +59,7 @@ Use `FrameMode::Ordered` for recording. A slow recording subscriber gets an erro
 
 ## Control a motor group
 
-Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Use `group.motors()` to inspect configured slot order and `ControlOptions::expected_layout` to require a saved layout fingerprint before acquiring control.
+Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Each command frame follows `group.motors()` order.
 
 ```rust
 use bello_hardware_client::{CoordinateTarget, Robot};
@@ -68,9 +68,7 @@ use bello_hardware_client::{CoordinateTarget, Robot};
 async fn main() -> Result<(), bello_hardware_client::Error> {
     let robot = Robot::connect("http://127.0.0.1:50051").await?;
     let group = robot.single_group()?;
-    let frame = group.frame(group.coordinate_names().map(|name| {
-        (name, CoordinateTarget::damping(1.0))
-    }))?;
+    let frame = group.frame(group.motors().iter().map(|_| CoordinateTarget::damping(1.0)))?;
 
     let mut control = group.control("example").await?;
     control.start(frame.clone()).await?;
@@ -87,6 +85,8 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `stop().await?` / `resume(frame).await?` | Hold damping or resume with fresh targets. Repeated stops keep the group damped. |
 | `disable().await?` | Disable the motors directly and keep the lease. |
 | `shutdown().await?` / `release().await?` | Shut down to disable and release. Use release alone to leave a running group damped. |
+
+To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
 

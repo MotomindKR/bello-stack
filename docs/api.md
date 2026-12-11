@@ -1,6 +1,6 @@
 # Hardware client guide
 
-Connect with the Rust or Python SDK to read hardware, control a group, or maintain a motor. When upgrading from a version that served cameras or hands separately, upgrade the SDK and daemon together. [Rust setup and examples](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python setup and examples](../components/bello-hardware-api/bindings/python/client/README.md)
+Connect with the Rust or Python SDK to read hardware, control a group, or maintain a motor. [Rust setup and examples](../components/bello-hardware-api/bindings/rust/client/README.md) · [Python setup and examples](../components/bello-hardware-api/bindings/python/client/README.md)
 
 ## Managed clients
 
@@ -37,7 +37,7 @@ Use latest mode for a preview and ordered mode for recording. Frames contain JPE
 ## Normal control workflow
 
 1. Open a control session with `group.control`. The SDK acquires and renews the group lease.
-2. Call `start` with one target per coordinate. Use `send` for subsequent targets. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
+2. Call `start` with one target per coordinate in the discovered order. The SDK binds the command stream to the group, lease and layout once. Subsequent `send` calls carry ordered targets, sequence and validity. Acknowledgement confirms the daemon accepted the command. Use feedback to observe motion.
 3. Call `stop` to enter damping and `resume` with fresh targets to run again.
 4. Call `shutdown().await` in Rust or exit the Python control context to disable the group and release the lease.
 

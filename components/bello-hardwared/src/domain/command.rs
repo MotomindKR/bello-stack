@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use super::{GroupName, LeaseToken, MotorName};
+use super::{GroupName, LeaseToken};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ImpedanceCommand {
@@ -12,16 +12,10 @@ pub struct ImpedanceCommand {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct MotorCommand {
-    pub motor: MotorName,
-    pub impedance: ImpedanceCommand,
-}
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct CommandBatch {
     pub group: GroupName,
     pub lease_token: LeaseToken,
     pub sequence: u64,
     pub valid_for: Option<Duration>,
-    pub commands: Vec<MotorCommand>,
+    pub commands: Vec<ImpedanceCommand>,
 }
