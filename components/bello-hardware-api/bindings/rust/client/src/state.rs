@@ -361,34 +361,6 @@ impl TelemetryEvent {
     }
 }
 
-/// Read-only stream behavior. Motion sessions never use this reconnect policy.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct StateStreamOptions {
-    reconnect_on_unavailable: bool,
-    reconnect_delay: Duration,
-}
-
-impl Default for StateStreamOptions {
-    fn default() -> Self {
-        Self {
-            reconnect_on_unavailable: true,
-            reconnect_delay: Duration::from_millis(200),
-        }
-    }
-}
-
-impl StateStreamOptions {
-    pub fn reconnect_on_unavailable(mut self, enabled: bool) -> Self {
-        self.reconnect_on_unavailable = enabled;
-        self
-    }
-
-    pub fn reconnect_delay(mut self, delay: Duration) -> Self {
-        self.reconnect_delay = delay;
-        self
-    }
-}
-
 /// Aggregates every telemetry event into a latest-value [`RobotState`].
 pub struct RobotStates {
     telemetry: TelemetryStream,
@@ -396,12 +368,11 @@ pub struct RobotStates {
 }
 
 impl RobotStates {
-    pub(crate) async fn open(robot: Robot, options: StateStreamOptions) -> Result<Self, Error> {
+    pub(crate) async fn open(robot: Robot, reconnect: Option<Duration>) -> Result<Self, Error> {
         let telemetry = TelemetryStream::open(
             &robot,
             TelemetryOptions {
-                reconnect_on_unavailable: options.reconnect_on_unavailable,
-                reconnect_delay: options.reconnect_delay,
+                reconnect,
                 ..Default::default()
             },
         )

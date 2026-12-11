@@ -42,7 +42,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_latest_state(Default::default())` and `changed()` for the latest known values. The view can be partial, and its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. `TelemetryOptions::reconnect` sets the delay before another attempt after a temporary outage, during the first subscription or an active stream. It defaults to 200 ms. Set it to `None` to return the outage as an error instead. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_latest_state(Some(Duration::from_millis(200)))` and `changed()` for the latest known values. It takes the same reconnect delay. The view can be partial, and its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;

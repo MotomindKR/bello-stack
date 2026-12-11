@@ -1148,7 +1148,7 @@ async fn ergonomic_state_stream_aggregates_events_without_protobuf_matching() {
         .await
         .expect("connect robot");
     let mut states = robot
-        .watch_latest_state(Default::default())
+        .watch_latest_state(None)
         .await
         .expect("open robot state stream");
     let state = states
@@ -2124,7 +2124,7 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         .watch_telemetry(TelemetryOptions {
             kinds: vec![TelemetryKind::Motor],
             groups: vec![GROUP.into()],
-            reconnect_delay: Duration::from_millis(1),
+            reconnect: Some(Duration::from_millis(1)),
             ..Default::default()
         })
         .await
@@ -2291,7 +2291,7 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         Status::deadline_exceeded("still starting"),
     ]);
     let disabled = TelemetryOptions {
-        reconnect_on_unavailable: false,
+        reconnect: None,
         ..Default::default()
     };
     let error = robot
@@ -2301,7 +2301,7 @@ async fn initial_telemetry_failure_respects_retry_policy() {
         .expect("must fail on first rejection");
     assert_eq!(error.rpc_code(), Some(RpcCode::Unavailable));
     let retry = TelemetryOptions {
-        reconnect_delay: Duration::from_millis(1),
+        reconnect: Some(Duration::from_millis(1)),
         ..Default::default()
     };
     let error = robot

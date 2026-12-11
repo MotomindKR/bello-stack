@@ -5,9 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
-use bello_hardware_client::{
-    ConnectOptions, Error as HardwareError, Robot, StateStreamOptions, TelemetryEvent,
-};
+use bello_hardware_client::{ConnectOptions, Error as HardwareError, Robot, TelemetryEvent};
 use bello_pose_api::pose_service_server::{PoseService, PoseServiceServer};
 use bello_pose_api::{
     AngularVelocity, LinearVelocity, Orientation, Translation, WatchPoseRequest, WatchPoseResponse,
@@ -304,13 +302,10 @@ async fn consume_hardware(
     filter: &mut ContactFilter,
     sequence: &mut u64,
 ) -> anyhow::Result<()> {
-    let mut states = tokio::time::timeout(
-        Duration::from_secs(3),
-        robot.watch_latest_state(StateStreamOptions::default().reconnect_on_unavailable(false)),
-    )
-    .await
-    .map_err(|_| HardwareError::Unavailable("open hardware stream timed out".into()))?
-    .context("open hardware state stream")?;
+    let mut states = tokio::time::timeout(Duration::from_secs(3), robot.watch_latest_state(None))
+        .await
+        .map_err(|_| HardwareError::Unavailable("open hardware stream timed out".into()))?
+        .context("open hardware state stream")?;
     validate_inventory(states.latest().robot(), config, model)?;
     info!("hardware telemetry connected; preserving pose and discarding outage time");
     let mut imu_low_pass = ImuLowPass::new(

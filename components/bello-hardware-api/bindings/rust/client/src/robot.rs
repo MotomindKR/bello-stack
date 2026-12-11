@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{GetHandStateRequest, ListHardwareRequest, ListHardwareResponse};
@@ -7,9 +8,7 @@ use tonic::transport::Channel;
 
 use crate::inventory::{GroupDefinition, Inventory, Motor};
 use crate::unary::UnaryClient;
-use crate::{
-    ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates, StateStreamOptions,
-};
+use crate::{ConnectOptions, EnumValue, Error, GroupState, Maintenance, RobotStates};
 
 /// Connected robot with a cached hardware inventory.
 #[derive(Clone)]
@@ -122,9 +121,9 @@ impl Robot {
     /// Opens a stream of the latest known state, which can be partial.
     pub async fn watch_latest_state(
         &self,
-        options: StateStreamOptions,
+        reconnect: Option<Duration>,
     ) -> Result<RobotStates, Error> {
-        RobotStates::open(self.clone(), options).await
+        RobotStates::open(self.clone(), reconnect).await
     }
 }
 
