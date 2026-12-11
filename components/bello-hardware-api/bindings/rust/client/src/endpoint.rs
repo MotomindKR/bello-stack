@@ -7,8 +7,8 @@ use tonic::transport::{Certificate, ClientTlsConfig, Endpoint, Identity};
 use crate::Error;
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
-const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
-const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(3);
+const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(10);
+const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Debug)]
 pub struct ConnectOptions {
@@ -16,7 +16,6 @@ pub struct ConnectOptions {
     pub(crate) connect_timeout: Duration,
     pub(crate) read_timeout: Duration,
     pub(crate) maintenance_timeout: Duration,
-    keepalive: Option<Keepalive>,
     tls: Option<TlsOptions>,
 }
 
@@ -59,13 +58,6 @@ impl TlsOptions {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
-struct Keepalive {
-    interval: Duration,
-    timeout: Duration,
-    while_idle: bool,
-}
-
 impl<T: Into<String>> From<T> for ConnectOptions {
     fn from(endpoint: T) -> Self {
         Self::new(endpoint)
@@ -79,11 +71,6 @@ impl ConnectOptions {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             read_timeout: Duration::from_secs(5),
             maintenance_timeout: Duration::from_secs(5),
-            keepalive: Some(Keepalive {
-                interval: DEFAULT_KEEPALIVE_INTERVAL,
-                timeout: DEFAULT_KEEPALIVE_TIMEOUT,
-                while_idle: true,
-            }),
             tls: None,
         }
     }
@@ -103,27 +90,6 @@ impl ConnectOptions {
     /// Sets the deadline for each maintenance request (five seconds by default).
     pub fn maintenance_timeout(mut self, timeout: Duration) -> Self {
         self.maintenance_timeout = timeout;
-        self
-    }
-
-    pub fn http2_keepalive(mut self, interval: Duration, timeout: Duration) -> Self {
-        self.keepalive = Some(Keepalive {
-            interval,
-            timeout,
-            while_idle: true,
-        });
-        self
-    }
-
-    pub fn keepalive_while_idle(mut self, enabled: bool) -> Self {
-        if let Some(keepalive) = &mut self.keepalive {
-            keepalive.while_idle = enabled;
-        }
-        self
-    }
-
-    pub fn disable_http2_keepalive(mut self) -> Self {
-        self.keepalive = None;
         self
     }
 
@@ -210,19 +176,11 @@ impl ConnectOptions {
             }
             endpoint = endpoint.tls_config(config)?;
         }
-        endpoint = endpoint.connect_timeout(self.connect_timeout);
-        if let Some(keepalive) = self.keepalive {
-            if keepalive.interval.is_zero() || keepalive.timeout.is_zero() {
-                return Err(Error::InvalidArgument(
-                    "HTTP/2 keepalive interval and timeout must be positive".into(),
-                ));
-            }
-            endpoint = endpoint
-                .http2_keep_alive_interval(keepalive.interval)
-                .keep_alive_timeout(keepalive.timeout)
-                .keep_alive_while_idle(keepalive.while_idle);
-        }
-        Ok(endpoint)
+        Ok(endpoint
+            .connect_timeout(self.connect_timeout)
+            .http2_keep_alive_interval(KEEPALIVE_INTERVAL)
+            .keep_alive_timeout(KEEPALIVE_TIMEOUT)
+            .keep_alive_while_idle(true))
     }
 }
 
@@ -292,12 +250,6 @@ mod tests {
         assert!(
             ConnectOptions::new("http://127.0.0.1:50051")
                 .connect_timeout(Duration::ZERO)
-                .into_endpoint()
-                .is_err()
-        );
-        assert!(
-            ConnectOptions::new("http://127.0.0.1:50051")
-                .http2_keepalive(Duration::ZERO, Duration::from_secs(1))
                 .into_endpoint()
                 .is_err()
         );
