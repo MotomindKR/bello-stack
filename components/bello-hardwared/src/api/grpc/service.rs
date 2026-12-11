@@ -7,7 +7,7 @@ use tonic::{Request, Response, Status};
 use super::{command_stream, conversion, hands, inventory, state_frame, telemetry_stream};
 use crate::app::{Cameras, HardwareDaemon};
 use crate::control::{GroupQueueError, LifecycleAction, Transition};
-use crate::domain::{GroupName, ImuName};
+use crate::domain::GroupName;
 use crate::lease::LeaseError;
 use bello_hardware_api::hardware_service_server::HardwareService;
 use bello_hardware_api::*;
@@ -265,56 +265,18 @@ impl HardwareGrpc {
                 "power board selectors require include_power_boards=true",
             ));
         }
-        for board in &request.power_boards {
-            if board.trim().is_empty()
-                || self
-                    .daemon
-                    .topology
-                    .power_boards()
-                    .all(|(name, _)| name.as_str() != board)
-            {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry power board {board:?}"
-                )));
-            }
-        }
-        for group in &request.groups {
-            if group.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "telemetry group selectors must be non-empty",
-                ));
-            }
-            let group = GroupName::from(group.as_str());
-            if self
-                .daemon
-                .topology
-                .groups()
-                .all(|(name, _)| name != &group)
-            {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry group {group}"
-                )));
-            }
-        }
+        let topology = &self.daemon.topology;
+        let power_boards = topology.power_boards().map(|(name, _)| name.as_str());
+        require_known(&request.power_boards, power_boards, "telemetry power board")?;
+        let groups = topology.groups().map(|(name, _)| name.as_str());
+        require_known(&request.groups, groups, "telemetry group")?;
         if !request.include_imu && !request.imus.is_empty() {
             return Err(Status::invalid_argument(
                 "imu selectors require include_imu=true",
             ));
         }
-        for imu in &request.imus {
-            if imu.trim().is_empty() {
-                return Err(Status::invalid_argument(
-                    "telemetry IMU selectors must be non-empty",
-                ));
-            }
-            let imu = ImuName::from(imu.as_str());
-            if self.daemon.topology.imus().all(|(name, _)| name != &imu) {
-                return Err(Status::invalid_argument(format!(
-                    "unknown telemetry IMU {imu}"
-                )));
-            }
-        }
-        Ok(())
+        let imus = topology.imus().map(|(name, _)| name.as_str());
+        require_known(&request.imus, imus, "telemetry IMU")
     }
 
     fn validate_state_frame_selectors(&self, request: &GetStateFrameRequest) -> Result<(), Status> {
@@ -333,19 +295,11 @@ impl HardwareGrpc {
                 "state frame IMU selectors must be unique",
             ));
         }
-        if request.group_ids.iter().any(|id| {
-            self.daemon
-                .topology
-                .groups()
-                .all(|(_, group)| group.group_id != *id)
-        }) {
-            return Err(Status::invalid_argument("unknown state frame group ID"));
-        }
-        self.validate_telemetry_selectors(&WatchTelemetryRequest {
-            include_imu: true,
-            imus: request.imus.clone(),
-            ..Default::default()
-        })
+        let topology = &self.daemon.topology;
+        let group_ids = topology.groups().map(|(_, group)| &group.group_id);
+        require_known(&request.group_ids, group_ids, "state frame group ID")?;
+        let imus = topology.imus().map(|(name, _)| name.as_str());
+        require_known(&request.imus, imus, "state frame IMU")
     }
 }
 
@@ -357,6 +311,22 @@ fn transition_reply<T: From<Transition>>(
         return Err(Status::failed_precondition(transition.message));
     }
     Ok(Response::new(T::from(transition)))
+}
+
+fn require_known<'a, T: PartialEq<K> + std::fmt::Debug, K: ?Sized + 'a>(
+    values: &[T],
+    known: impl Iterator<Item = &'a K>,
+    kind: &str,
+) -> Result<(), Status> {
+    let known: Vec<_> = known.collect();
+    for value in values {
+        if !known.iter().any(|name| value == *name) {
+            return Err(Status::invalid_argument(format!(
+                "unknown {kind} {value:?}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn has_duplicates<T: Eq + std::hash::Hash>(values: &[T]) -> bool {
