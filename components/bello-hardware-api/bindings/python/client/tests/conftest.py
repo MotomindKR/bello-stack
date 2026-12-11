@@ -15,8 +15,8 @@ from bello_hardware_api import hardware_pb2_grpc
 
 
 def valid_inventory_response() -> proto.ListHardwareResponse:
-
     return proto.ListHardwareResponse(
+        inventory_fingerprint=b"i" * 32,
         buses=[proto.BusInfo(name="main", transport="socketcan:vcan0", host_id=0xFD)],
         motors=[
             proto.MotorInfo(
@@ -108,6 +108,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self.state = proto.GROUP_STATE_IDLE
         self.token = "test-token"
         self.start_valid_for_ms = 0
+        self.start_targets: tuple[float, ...] = ()
+        self.last_targets: tuple[float, ...] = ()
         self.command_count = 0
         self.renew_count = 0
         self.release_failure: grpc.StatusCode | None = None
@@ -124,6 +126,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self.start_failure: grpc.StatusCode | None = None
         self.disable_failure: grpc.StatusCode | None = None
         self.state_frame_calls = 0
+        self.state_frame_request = proto.GetStateFrameRequest()
         self.state_frame_incomplete_count = 0
         self.state_frame_failure: grpc.StatusCode | None = None
 
@@ -184,7 +187,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         return proto.ReleaseLeaseResponse(state=state)
 
     def EnableGroup(self, request: Any, context: Any) -> proto.EnableGroupResponse:
-        del request
+        assert request.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
         if self.enable_failure is not None:
             context.abort(self.enable_failure, "test enable failure")
         with self.lock:
@@ -194,6 +197,8 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         return proto.EnableGroupResponse(state=proto.GROUP_STATE_DAMPED)
 
     def StartControl(self, request: Any, context: Any) -> proto.StartControlResponse:
+        assert request.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
+        self.start_targets = tuple(t.position for t in request.targets)
         self.start_valid_for_ms = request.valid_for_ms
         with self.lock:
             self.command_count += 1
@@ -238,6 +243,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         binding = next(requests)
         assert binding.WhichOneof("payload") == "bind"
         assert binding.bind.group == "leg"
+        assert binding.bind.lease_token == self.token
         assert binding.bind.layout_fingerprint == self.inventory.groups[0].layout_fingerprint
         for request in requests:
             assert request.WhichOneof("payload") == "frame"
@@ -277,6 +283,7 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
         self, request: proto.GetStateFrameRequest, context: Any
     ) -> proto.GetStateFrameResponse:
         with self.lock:
+            self.state_frame_request = request
             self.state_frame_calls += 1
             incomplete = self.state_frame_incomplete_count > 0
             self.state_frame_incomplete_count -= int(incomplete)
@@ -292,6 +299,11 @@ class FakeHardware(hardware_pb2_grpc.HardwareServiceServicer):
                 "complete hardware state is not yet available",
             )
         frame = state_frame(captured=captured, state=state, command_count=command_count)
+        assert not request.group_ids or list(request.group_ids) == [
+            self.inventory.groups[0].group_id
+        ]
+        frame.groups[0].group_id = self.inventory.groups[0].group_id
+        frame.groups[0].layout_fingerprint = self.inventory.groups[0].layout_fingerprint
         if request.exclude_imus:
             frame.ClearField("imus")
         return frame
@@ -307,28 +319,6 @@ def state_frame(
     group_sample = captured - 500
     return proto.GetStateFrameResponse(
         captured_monotonic_ns=captured,
-        motors=[
-            proto.StateMotor(
-                group="leg",
-                motor_name="hip_motor",
-                position=0.25,
-                velocity=0.5,
-                torque=1.0,
-                temperature=32.0,
-                sample_monotonic_ns=motor_sample,
-                sample_age_ns=1_000,
-            ),
-            proto.StateMotor(
-                group="leg",
-                motor_name="knee_motor",
-                position=-0.5,
-                velocity=-0.25,
-                torque=-1.0,
-                temperature=33.0,
-                sample_monotonic_ns=motor_sample,
-                sample_age_ns=1_000,
-            ),
-        ],
         imus=[
             proto.StateImu(
                 imu_name="body",
@@ -342,7 +332,26 @@ def state_frame(
         ],
         groups=[
             proto.StateGroup(
-                group="leg",
+                group_id=7,
+                layout_fingerprint=bytes(range(32)),
+                motors=[
+                    proto.StateMotor(
+                        position=0.25,
+                        velocity=0.5,
+                        torque=1.0,
+                        temperature=32.0,
+                        sample_monotonic_ns=motor_sample,
+                        sample_age_ns=1_000,
+                    ),
+                    proto.StateMotor(
+                        position=-0.5,
+                        velocity=-0.25,
+                        torque=-1.0,
+                        temperature=33.0,
+                        sample_monotonic_ns=motor_sample,
+                        sample_age_ns=1_000,
+                    ),
+                ],
                 state=state,
                 command_count=command_count,
                 sample_monotonic_ns=group_sample,

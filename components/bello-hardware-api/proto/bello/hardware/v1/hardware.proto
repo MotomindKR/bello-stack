@@ -545,6 +545,7 @@ message StreamCommandsResponse {
 }
 
 message WatchTelemetryRequest {
+  bytes inventory_fingerprint = 9;
   repeated string groups = 1;
   bool include_motors = 2;
   bool include_imu = 3;
@@ -556,15 +557,14 @@ message WatchTelemetryRequest {
 }
 
 message MotorTelemetry {
-  string group = 1;
-  string motor_name = 2;
-  double position = 3;
-  double velocity = 4;
-  double torque = 5;
-  double temperature = 6;
-  uint32 fault_bits = 7;
-  uint32 mode_status = 8;
-  uint64 feedback_age_ms = 9;
+  uint32 motor_id = 1;
+  double position = 2;
+  double velocity = 3;
+  double torque = 4;
+  double temperature = 5;
+  uint32 fault_bits = 6;
+  uint32 mode_status = 7;
+  uint64 feedback_age_ms = 8;
 }
 
 message ImuTelemetry {
@@ -590,26 +590,23 @@ message Vector3 {
 }
 
 message GroupTelemetry {
-  string group = 1;
+  uint32 group_id = 1;
   GroupState state = 2;
-  reserved 3, 7;
-  reserved "fault_detail", "fault_cause";
-  uint64 command_count = 4;
-  uint64 control_tick = 5;
-  int64 jitter_us = 6;
-  string detail = 8;
-  GroupCause cause = 9;
+  uint64 command_count = 3;
+  uint64 control_tick = 4;
+  int64 jitter_us = 5;
+  string detail = 6;
+  GroupCause cause = 7;
 }
 
 message CommandPolicyTelemetry {
-  string group = 1;
-  string motor_name = 2;
-  CommandPolicyCheck check = 3;
-  CommandBehavior behavior = 4;
-  string detail = 5;
-  bool command_modified = 6;
-  bool command_rejected = 7;
-  FaultResponse fault_response = 8;
+  uint32 motor_id = 1;
+  CommandPolicyCheck check = 2;
+  CommandBehavior behavior = 3;
+  string detail = 4;
+  bool command_modified = 5;
+  bool command_rejected = 6;
+  FaultResponse fault_response = 7;
 }
 
 message HealthTelemetry {
@@ -633,7 +630,7 @@ message WatchTelemetryResponse {
 }
 
 message GetStateFrameRequest {
-  repeated string groups = 1;
+  repeated uint32 group_ids = 1;
   // Empty selects all configured IMUs unless exclude_imus is true.
   repeated string imus = 2;
   // Omit IMU samples from the frame. Requires an empty imus list.
@@ -641,16 +638,14 @@ message GetStateFrameRequest {
 }
 
 message StateMotor {
-  string group = 1;
-  string motor_name = 2;
-  double position = 3;
-  double velocity = 4;
-  double torque = 5;
-  double temperature = 6;
-  uint32 fault_bits = 7;
-  uint32 mode_status = 8;
-  uint64 sample_monotonic_ns = 9;
-  uint64 sample_age_ns = 10;
+  double position = 1;
+  double velocity = 2;
+  double torque = 3;
+  double temperature = 4;
+  uint32 fault_bits = 5;
+  uint32 mode_status = 6;
+  uint64 sample_monotonic_ns = 7;
+  uint64 sample_age_ns = 8;
 }
 
 message StateImu {
@@ -664,22 +659,23 @@ message StateImu {
 }
 
 message StateGroup {
-  string group = 1;
-  GroupState state = 2;
-  uint64 command_count = 3;
-  uint64 control_tick = 4;
-  int64 jitter_us = 5;
-  string detail = 6;
-  GroupCause cause = 7;
-  uint64 sample_monotonic_ns = 8;
-  uint64 sample_age_ns = 9;
+  uint32 group_id = 1;
+  bytes layout_fingerprint = 2;
+  repeated StateMotor motors = 3;
+  GroupState state = 4;
+  uint64 command_count = 5;
+  uint64 control_tick = 6;
+  int64 jitter_us = 7;
+  string detail = 8;
+  GroupCause cause = 9;
+  uint64 sample_monotonic_ns = 10;
+  uint64 sample_age_ns = 11;
 }
 
 message GetStateFrameResponse {
   uint64 captured_monotonic_ns = 1;
-  repeated StateMotor motors = 2;
-  repeated StateImu imus = 3;
-  repeated StateGroup groups = 4;
-  uint64 oldest_sample_age_ns = 5;
-  uint64 sample_span_ns = 6;
+  repeated StateImu imus = 2;
+  repeated StateGroup groups = 3;
+  uint64 oldest_sample_age_ns = 4;
+  uint64 sample_span_ns = 5;
 }

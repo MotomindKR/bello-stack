@@ -46,6 +46,7 @@ struct FakeSettings {
     fail_renew: AtomicBool,
     stall_reads: AtomicBool,
     interrupt_telemetry: AtomicBool,
+    remap_telemetry: AtomicBool,
     fail_start: AtomicBool,
     close_stream_during_start: AtomicBool,
     reject_commands: AtomicBool,
@@ -69,6 +70,7 @@ impl Default for FakeHardware {
                 fail_renew: AtomicBool::new(false),
                 stall_reads: AtomicBool::new(false),
                 interrupt_telemetry: AtomicBool::new(false),
+                remap_telemetry: AtomicBool::new(false),
                 fail_start: AtomicBool::new(false),
                 close_stream_during_start: AtomicBool::new(false),
                 reject_commands: AtomicBool::new(false),
@@ -146,8 +148,9 @@ impl HardwareService for FakeHardware {
         request: Request<ListHardwareRequest>,
     ) -> Result<Response<ListHardwareResponse>, Status> {
         self.stall_read(&request).await?;
+        let remapped = self.settings.remap_telemetry.load(Ordering::Relaxed);
         Ok(Response::new(ListHardwareResponse {
-            inventory_fingerprint: vec![4; 32],
+            inventory_fingerprint: vec![4 + u8::from(remapped); 32],
             hands: vec![HandInfo {
                 name: "test_hand".into(),
                 group: GROUP.into(),
@@ -182,7 +185,7 @@ impl HardwareService for FakeHardware {
                 }],
             }],
             motors: vec![MotorInfo {
-                motor_id: 1,
+                motor_id: 1 + u32::from(remapped),
                 name: "motor_a".into(),
                 coordinate: "coordinate_a".into(),
                 group: GROUP.into(),
@@ -240,6 +243,11 @@ impl HardwareService for FakeHardware {
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
         let filter = request.into_inner();
+        let remapped = self.settings.remap_telemetry.load(Ordering::Relaxed);
+        assert_eq!(
+            filter.inventory_fingerprint,
+            vec![4 + u8::from(remapped); 32]
+        );
         {
             let mut recorded = self.state.lock().unwrap();
             recorded.telemetry.push(filter.clone());
@@ -250,7 +258,7 @@ impl HardwareService for FakeHardware {
         let group = WatchTelemetryResponse {
             monotonic_ns: 42,
             payload: Some(Payload::Group(GroupTelemetry {
-                group: GROUP.into(),
+                group_id: 1,
                 state: GroupState::Idle as i32,
                 ..Default::default()
             })),
@@ -258,8 +266,7 @@ impl HardwareService for FakeHardware {
         let motor = WatchTelemetryResponse {
             monotonic_ns: 43,
             payload: Some(Payload::Motor(MotorTelemetry {
-                group: GROUP.into(),
-                motor_name: "motor_a".into(),
+                motor_id: 1 + u32::from(remapped),
                 position: 0.25,
                 velocity: 0.5,
                 temperature: 32.0,
@@ -310,8 +317,7 @@ impl HardwareService for FakeHardware {
             events.push(Ok(WatchTelemetryResponse {
                 monotonic_ns: 46,
                 payload: Some(Payload::CommandPolicy(CommandPolicyTelemetry {
-                    group: GROUP.into(),
-                    motor_name: "motor_a".into(),
+                    motor_id: 1 + u32::from(remapped),
                     check: CommandPolicyCheck::Limit as i32,
                     behavior: CommandBehavior::Clamp as i32,
                     detail: "position clamped".into(),
@@ -1490,16 +1496,15 @@ fn complete_state_frame() -> GetStateFrameResponse {
         captured_monotonic_ns: 100,
         oldest_sample_age_ns: 9,
         sample_span_ns: 5,
-        motors: vec![StateMotor {
-            motor_name: "motor_a".into(),
-            group: GROUP.into(),
-            sample_monotonic_ns: 94,
-            sample_age_ns: 6,
-            position: 0.25,
-            ..Default::default()
-        }],
         groups: vec![StateGroup {
-            group: GROUP.into(),
+            group_id: 1,
+            layout_fingerprint: vec![3; 32],
+            motors: vec![StateMotor {
+                sample_monotonic_ns: 94,
+                sample_age_ns: 6,
+                position: 0.25,
+                ..Default::default()
+            }],
             sample_monotonic_ns: 96,
             sample_age_ns: 4,
             state: GroupState::Idle.into(),
@@ -1551,7 +1556,7 @@ async fn state_frame_waits_for_a_complete_selected_snapshot() {
             recorded
                 .state_frame_requests
                 .iter()
-                .all(|req| req.groups == [GROUP] && req.imus == ["test_imu"])
+                .all(|req| req.group_ids == [1] && req.imus == ["test_imu"])
         );
         assert!(recorded.telemetry.is_empty());
     }
@@ -1564,18 +1569,21 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
     let server = FakeServer::start().await;
     let robot = Robot::connect(server.endpoint.as_str()).await.unwrap();
     let mut incomplete = complete_state_frame();
-    incomplete.motors.clear();
+    incomplete.groups[0].motors.clear();
+    let mut stale = complete_state_frame();
+    stale.groups[0].layout_fingerprint[0] ^= 1;
     let mut duplicate = complete_state_frame();
     duplicate.groups.push(duplicate.groups[0].clone());
     let mut missing_vector = complete_state_frame();
     missing_vector.imus[0].angular_velocity = None;
     server.state.lock().unwrap().state_frame_replies.extend([
         Ok(incomplete),
+        Ok(stale),
         Ok(duplicate),
         Ok(missing_vector),
         Err(Status::unavailable("offline")),
     ]);
-    for _ in 0..3 {
+    for _ in 0..4 {
         assert!(matches!(
             robot.state_frame(Default::default()).await,
             Err(Error::Protocol(_))
@@ -1585,7 +1593,7 @@ async fn state_frame_bounds_wait_and_rejects_invalid_replies() {
         robot.state_frame(Default::default()).await,
         Err(Error::Unavailable(_))
     ));
-    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 4);
+    assert_eq!(server.state.lock().unwrap().state_frame_requests.len(), 5);
     let options = StateFrameOptions {
         timeout: Duration::from_millis(40),
         ..Default::default()
@@ -1621,6 +1629,10 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
     assert!(
         matches!(stream.next().await.unwrap(), Some(TelemetryEvent::Health(health)) if health.dropped_events == 3)
     );
+    server
+        .settings
+        .remap_telemetry
+        .store(true, Ordering::Relaxed);
     assert!(matches!(
         stream.next().await.unwrap(),
         Some(TelemetryEvent::Reconnected)
@@ -1633,7 +1645,8 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
     {
         let recorded = server.state.lock().unwrap();
         assert_eq!(recorded.telemetry.len(), 2);
-        assert_eq!(recorded.telemetry[0], recorded.telemetry[1]);
+        assert_eq!(recorded.telemetry[0].inventory_fingerprint, vec![4; 32]);
+        assert_eq!(recorded.telemetry[1].inventory_fingerprint, vec![5; 32]);
         assert!(!recorded.telemetry[0].include_imu);
         assert_eq!(recorded.telemetry[0].groups, [GROUP]);
     }

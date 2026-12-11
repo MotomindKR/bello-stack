@@ -857,7 +857,8 @@ class StreamCommandsResponse(_message.Message):
     def __init__(self, sequence: _Optional[int] = ..., result: _Optional[_Union[CommandResult, str]] = ..., detail: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class WatchTelemetryRequest(_message.Message):
-    __slots__ = ("groups", "include_motors", "include_imu", "include_health", "imus", "include_command_policy_events", "include_power_boards", "power_boards")
+    __slots__ = ("inventory_fingerprint", "groups", "include_motors", "include_imu", "include_health", "imus", "include_command_policy_events", "include_power_boards", "power_boards")
+    INVENTORY_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     INCLUDE_MOTORS_FIELD_NUMBER: _ClassVar[int]
     INCLUDE_IMU_FIELD_NUMBER: _ClassVar[int]
@@ -866,6 +867,7 @@ class WatchTelemetryRequest(_message.Message):
     INCLUDE_COMMAND_POLICY_EVENTS_FIELD_NUMBER: _ClassVar[int]
     INCLUDE_POWER_BOARDS_FIELD_NUMBER: _ClassVar[int]
     POWER_BOARDS_FIELD_NUMBER: _ClassVar[int]
+    inventory_fingerprint: bytes
     groups: _containers.RepeatedScalarFieldContainer[str]
     include_motors: bool
     include_imu: bool
@@ -874,12 +876,11 @@ class WatchTelemetryRequest(_message.Message):
     include_command_policy_events: bool
     include_power_boards: bool
     power_boards: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, groups: _Optional[_Iterable[str]] = ..., include_motors: _Optional[bool] = ..., include_imu: _Optional[bool] = ..., include_health: _Optional[bool] = ..., imus: _Optional[_Iterable[str]] = ..., include_command_policy_events: _Optional[bool] = ..., include_power_boards: _Optional[bool] = ..., power_boards: _Optional[_Iterable[str]] = ...) -> None: ...
+    def __init__(self, inventory_fingerprint: _Optional[bytes] = ..., groups: _Optional[_Iterable[str]] = ..., include_motors: _Optional[bool] = ..., include_imu: _Optional[bool] = ..., include_health: _Optional[bool] = ..., imus: _Optional[_Iterable[str]] = ..., include_command_policy_events: _Optional[bool] = ..., include_power_boards: _Optional[bool] = ..., power_boards: _Optional[_Iterable[str]] = ...) -> None: ...
 
 class MotorTelemetry(_message.Message):
-    __slots__ = ("group", "motor_name", "position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "feedback_age_ms")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
-    MOTOR_NAME_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("motor_id", "position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "feedback_age_ms")
+    MOTOR_ID_FIELD_NUMBER: _ClassVar[int]
     POSITION_FIELD_NUMBER: _ClassVar[int]
     VELOCITY_FIELD_NUMBER: _ClassVar[int]
     TORQUE_FIELD_NUMBER: _ClassVar[int]
@@ -887,8 +888,7 @@ class MotorTelemetry(_message.Message):
     FAULT_BITS_FIELD_NUMBER: _ClassVar[int]
     MODE_STATUS_FIELD_NUMBER: _ClassVar[int]
     FEEDBACK_AGE_MS_FIELD_NUMBER: _ClassVar[int]
-    group: str
-    motor_name: str
+    motor_id: int
     position: float
     velocity: float
     torque: float
@@ -896,7 +896,7 @@ class MotorTelemetry(_message.Message):
     fault_bits: int
     mode_status: int
     feedback_age_ms: int
-    def __init__(self, group: _Optional[str] = ..., motor_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque: _Optional[float] = ..., temperature: _Optional[float] = ..., fault_bits: _Optional[int] = ..., mode_status: _Optional[int] = ..., feedback_age_ms: _Optional[int] = ...) -> None: ...
+    def __init__(self, motor_id: _Optional[int] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque: _Optional[float] = ..., temperature: _Optional[float] = ..., fault_bits: _Optional[int] = ..., mode_status: _Optional[int] = ..., feedback_age_ms: _Optional[int] = ...) -> None: ...
 
 class ImuTelemetry(_message.Message):
     __slots__ = ("imu_name", "orientation", "angular_velocity", "linear_acceleration", "device_timestamp_ms", "sample_age_ms")
@@ -937,42 +937,40 @@ class Vector3(_message.Message):
     def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., z: _Optional[float] = ...) -> None: ...
 
 class GroupTelemetry(_message.Message):
-    __slots__ = ("group", "state", "command_count", "control_tick", "jitter_us", "detail", "cause")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("group_id", "state", "command_count", "control_tick", "jitter_us", "detail", "cause")
+    GROUP_ID_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     COMMAND_COUNT_FIELD_NUMBER: _ClassVar[int]
     CONTROL_TICK_FIELD_NUMBER: _ClassVar[int]
     JITTER_US_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
     CAUSE_FIELD_NUMBER: _ClassVar[int]
-    group: str
+    group_id: int
     state: GroupState
     command_count: int
     control_tick: int
     jitter_us: int
     detail: str
     cause: GroupCause
-    def __init__(self, group: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ...) -> None: ...
+    def __init__(self, group_id: _Optional[int] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ...) -> None: ...
 
 class CommandPolicyTelemetry(_message.Message):
-    __slots__ = ("group", "motor_name", "check", "behavior", "detail", "command_modified", "command_rejected", "fault_response")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
-    MOTOR_NAME_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("motor_id", "check", "behavior", "detail", "command_modified", "command_rejected", "fault_response")
+    MOTOR_ID_FIELD_NUMBER: _ClassVar[int]
     CHECK_FIELD_NUMBER: _ClassVar[int]
     BEHAVIOR_FIELD_NUMBER: _ClassVar[int]
     DETAIL_FIELD_NUMBER: _ClassVar[int]
     COMMAND_MODIFIED_FIELD_NUMBER: _ClassVar[int]
     COMMAND_REJECTED_FIELD_NUMBER: _ClassVar[int]
     FAULT_RESPONSE_FIELD_NUMBER: _ClassVar[int]
-    group: str
-    motor_name: str
+    motor_id: int
     check: CommandPolicyCheck
     behavior: CommandBehavior
     detail: str
     command_modified: bool
     command_rejected: bool
     fault_response: FaultResponse
-    def __init__(self, group: _Optional[str] = ..., motor_name: _Optional[str] = ..., check: _Optional[_Union[CommandPolicyCheck, str]] = ..., behavior: _Optional[_Union[CommandBehavior, str]] = ..., detail: _Optional[str] = ..., command_modified: _Optional[bool] = ..., command_rejected: _Optional[bool] = ..., fault_response: _Optional[_Union[FaultResponse, str]] = ...) -> None: ...
+    def __init__(self, motor_id: _Optional[int] = ..., check: _Optional[_Union[CommandPolicyCheck, str]] = ..., behavior: _Optional[_Union[CommandBehavior, str]] = ..., detail: _Optional[str] = ..., command_modified: _Optional[bool] = ..., command_rejected: _Optional[bool] = ..., fault_response: _Optional[_Union[FaultResponse, str]] = ...) -> None: ...
 
 class HealthTelemetry(_message.Message):
     __slots__ = ("component", "device_status", "dropped_events")
@@ -1003,19 +1001,17 @@ class WatchTelemetryResponse(_message.Message):
     def __init__(self, monotonic_ns: _Optional[int] = ..., motor: _Optional[_Union[MotorTelemetry, _Mapping]] = ..., imu: _Optional[_Union[ImuTelemetry, _Mapping]] = ..., group: _Optional[_Union[GroupTelemetry, _Mapping]] = ..., health: _Optional[_Union[HealthTelemetry, _Mapping]] = ..., command_policy: _Optional[_Union[CommandPolicyTelemetry, _Mapping]] = ..., power_board: _Optional[_Union[PowerBoardTelemetry, _Mapping]] = ...) -> None: ...
 
 class GetStateFrameRequest(_message.Message):
-    __slots__ = ("groups", "imus", "exclude_imus")
-    GROUPS_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("group_ids", "imus", "exclude_imus")
+    GROUP_IDS_FIELD_NUMBER: _ClassVar[int]
     IMUS_FIELD_NUMBER: _ClassVar[int]
     EXCLUDE_IMUS_FIELD_NUMBER: _ClassVar[int]
-    groups: _containers.RepeatedScalarFieldContainer[str]
+    group_ids: _containers.RepeatedScalarFieldContainer[int]
     imus: _containers.RepeatedScalarFieldContainer[str]
     exclude_imus: bool
-    def __init__(self, groups: _Optional[_Iterable[str]] = ..., imus: _Optional[_Iterable[str]] = ..., exclude_imus: _Optional[bool] = ...) -> None: ...
+    def __init__(self, group_ids: _Optional[_Iterable[int]] = ..., imus: _Optional[_Iterable[str]] = ..., exclude_imus: _Optional[bool] = ...) -> None: ...
 
 class StateMotor(_message.Message):
-    __slots__ = ("group", "motor_name", "position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "sample_monotonic_ns", "sample_age_ns")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
-    MOTOR_NAME_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "sample_monotonic_ns", "sample_age_ns")
     POSITION_FIELD_NUMBER: _ClassVar[int]
     VELOCITY_FIELD_NUMBER: _ClassVar[int]
     TORQUE_FIELD_NUMBER: _ClassVar[int]
@@ -1024,8 +1020,6 @@ class StateMotor(_message.Message):
     MODE_STATUS_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_AGE_NS_FIELD_NUMBER: _ClassVar[int]
-    group: str
-    motor_name: str
     position: float
     velocity: float
     torque: float
@@ -1034,7 +1028,7 @@ class StateMotor(_message.Message):
     mode_status: int
     sample_monotonic_ns: int
     sample_age_ns: int
-    def __init__(self, group: _Optional[str] = ..., motor_name: _Optional[str] = ..., position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque: _Optional[float] = ..., temperature: _Optional[float] = ..., fault_bits: _Optional[int] = ..., mode_status: _Optional[int] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
+    def __init__(self, position: _Optional[float] = ..., velocity: _Optional[float] = ..., torque: _Optional[float] = ..., temperature: _Optional[float] = ..., fault_bits: _Optional[int] = ..., mode_status: _Optional[int] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
 
 class StateImu(_message.Message):
     __slots__ = ("imu_name", "orientation", "angular_velocity", "linear_acceleration", "device_timestamp_ms", "sample_monotonic_ns", "sample_age_ns")
@@ -1055,8 +1049,10 @@ class StateImu(_message.Message):
     def __init__(self, imu_name: _Optional[str] = ..., orientation: _Optional[_Union[Quaternion, _Mapping]] = ..., angular_velocity: _Optional[_Union[Vector3, _Mapping]] = ..., linear_acceleration: _Optional[_Union[Vector3, _Mapping]] = ..., device_timestamp_ms: _Optional[int] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
 
 class StateGroup(_message.Message):
-    __slots__ = ("group", "state", "command_count", "control_tick", "jitter_us", "detail", "cause", "sample_monotonic_ns", "sample_age_ns")
-    GROUP_FIELD_NUMBER: _ClassVar[int]
+    __slots__ = ("group_id", "layout_fingerprint", "motors", "state", "command_count", "control_tick", "jitter_us", "detail", "cause", "sample_monotonic_ns", "sample_age_ns")
+    GROUP_ID_FIELD_NUMBER: _ClassVar[int]
+    LAYOUT_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
+    MOTORS_FIELD_NUMBER: _ClassVar[int]
     STATE_FIELD_NUMBER: _ClassVar[int]
     COMMAND_COUNT_FIELD_NUMBER: _ClassVar[int]
     CONTROL_TICK_FIELD_NUMBER: _ClassVar[int]
@@ -1065,7 +1061,9 @@ class StateGroup(_message.Message):
     CAUSE_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_AGE_NS_FIELD_NUMBER: _ClassVar[int]
-    group: str
+    group_id: int
+    layout_fingerprint: bytes
+    motors: _containers.RepeatedCompositeFieldContainer[StateMotor]
     state: GroupState
     command_count: int
     control_tick: int
@@ -1074,20 +1072,18 @@ class StateGroup(_message.Message):
     cause: GroupCause
     sample_monotonic_ns: int
     sample_age_ns: int
-    def __init__(self, group: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
+    def __init__(self, group_id: _Optional[int] = ..., layout_fingerprint: _Optional[bytes] = ..., motors: _Optional[_Iterable[_Union[StateMotor, _Mapping]]] = ..., state: _Optional[_Union[GroupState, str]] = ..., command_count: _Optional[int] = ..., control_tick: _Optional[int] = ..., jitter_us: _Optional[int] = ..., detail: _Optional[str] = ..., cause: _Optional[_Union[GroupCause, str]] = ..., sample_monotonic_ns: _Optional[int] = ..., sample_age_ns: _Optional[int] = ...) -> None: ...
 
 class GetStateFrameResponse(_message.Message):
-    __slots__ = ("captured_monotonic_ns", "motors", "imus", "groups", "oldest_sample_age_ns", "sample_span_ns")
+    __slots__ = ("captured_monotonic_ns", "imus", "groups", "oldest_sample_age_ns", "sample_span_ns")
     CAPTURED_MONOTONIC_NS_FIELD_NUMBER: _ClassVar[int]
-    MOTORS_FIELD_NUMBER: _ClassVar[int]
     IMUS_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     OLDEST_SAMPLE_AGE_NS_FIELD_NUMBER: _ClassVar[int]
     SAMPLE_SPAN_NS_FIELD_NUMBER: _ClassVar[int]
     captured_monotonic_ns: int
-    motors: _containers.RepeatedCompositeFieldContainer[StateMotor]
     imus: _containers.RepeatedCompositeFieldContainer[StateImu]
     groups: _containers.RepeatedCompositeFieldContainer[StateGroup]
     oldest_sample_age_ns: int
     sample_span_ns: int
-    def __init__(self, captured_monotonic_ns: _Optional[int] = ..., motors: _Optional[_Iterable[_Union[StateMotor, _Mapping]]] = ..., imus: _Optional[_Iterable[_Union[StateImu, _Mapping]]] = ..., groups: _Optional[_Iterable[_Union[StateGroup, _Mapping]]] = ..., oldest_sample_age_ns: _Optional[int] = ..., sample_span_ns: _Optional[int] = ...) -> None: ...
+    def __init__(self, captured_monotonic_ns: _Optional[int] = ..., imus: _Optional[_Iterable[_Union[StateImu, _Mapping]]] = ..., groups: _Optional[_Iterable[_Union[StateGroup, _Mapping]]] = ..., oldest_sample_age_ns: _Optional[int] = ..., sample_span_ns: _Optional[int] = ...) -> None: ...

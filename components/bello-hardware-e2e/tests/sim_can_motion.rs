@@ -35,14 +35,7 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
         .collect();
     start_control(&client, &lease, 200, commands).await?;
     wait_for_frame(&client, |frame| {
-        frame
-            .motors
-            .iter()
-            .any(|m| m.motor_name == "e2e_motor_1" && m.position > 0.01)
-            && frame
-                .motors
-                .iter()
-                .any(|m| m.motor_name == "e2e_motor_2" && m.position < -0.01)
+        matches!(frame.groups[0].motors.as_slice(), [first, second] if first.position > 0.01 && second.position < -0.01)
     })
     .await
     .context("waiting for commanded motor motion")?;
@@ -64,8 +57,8 @@ async fn simulated_can_delivers_motion_and_faults_when_emulator_stops() -> Resul
         .captured_monotonic_ns;
     emulator.restart()?;
     wait_for_frame(&client, |frame| {
-        frame.motors.len() == 2
-            && frame
+        frame.groups[0].motors.len() == 2
+            && frame.groups[0]
                 .motors
                 .iter()
                 .all(|m| m.sample_monotonic_ns > before_restart)

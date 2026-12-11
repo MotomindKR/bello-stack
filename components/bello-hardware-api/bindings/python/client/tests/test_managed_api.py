@@ -45,10 +45,10 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
                 context.abort(grpc.StatusCode.UNAVAILABLE, "subscription rejected")
             context.send_initial_metadata(())
             self.release_idle_stream.wait(timeout=5)
-        yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group="leg"))
+        yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7))
         yield proto.WatchTelemetryResponse(
             monotonic_ns=10,
-            motor=proto.MotorTelemetry(group="leg", motor_name="hip_motor", position=0.25),
+            motor=proto.MotorTelemetry(motor_id=self.inventory.motors[0].motor_id, position=0.25),
         )
         if len(self.telemetry_requests) == 1:
             context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected")
@@ -154,43 +154,54 @@ def test_filtered_stream_reports_gaps_and_resubscriptions(
         motor = next(events)
         assert isinstance(motor, TelemetryEvent) and isinstance(motor.payload, proto.MotorTelemetry)
         assert (motor.monotonic_ns, motor.payload.position) == (10, 0.25)
+        assert (motor.group, motor.motor_name) == ("leg", "hip_motor")
+        service.inventory.motors[0].motor_id = 99
+        service.inventory.motors[0].name = "replacement"
+        service.inventory.inventory_fingerprint = b"j" * 32
         assert isinstance(next(events), TelemetryReconnected)
-        assert next(events) == motor
+        remapped = next(events)
+        assert isinstance(remapped, TelemetryEvent) and isinstance(
+            remapped.payload, proto.MotorTelemetry
+        )
+        assert (remapped.payload.motor_id, remapped.group, remapped.motor_name) == (
+            99,
+            "leg",
+            "replacement",
+        )
         loss = next(events)
         assert isinstance(loss, TelemetryEvent) and isinstance(loss.payload, proto.HealthTelemetry)
         assert loss.payload.dropped_events == 5
         with pytest.raises(StopIteration):
             next(events)
-        assert (
-            service.telemetry_requests
-            == [proto.WatchTelemetryRequest(groups=["leg"], include_motors=True)] * 2
-        )
+        assert service.telemetry_requests == [
+            proto.WatchTelemetryRequest(
+                inventory_fingerprint=value, groups=["leg"], include_motors=True
+            )
+            for value in (b"i" * 32, b"j" * 32)
+        ]
 
 
-def test_command_policy_subscription_delivers_clamp_reject_and_fault(
+def test_command_policy_subscription_resolves_motor_and_group_names(
     managed_server: tuple[str, ManagedHardware],
 ) -> None:
     endpoint, service = managed_server
     policies = [
         proto.CommandPolicyTelemetry(
-            group="leg",
-            motor_name="hip_motor",
+            motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
             behavior=proto.COMMAND_BEHAVIOR_CLAMP,
             detail="clamped position",
             command_modified=True,
         ),
         proto.CommandPolicyTelemetry(
-            group="leg",
-            motor_name="knee_motor",
+            motor_id=12,
             check=proto.COMMAND_POLICY_CHECK_POSITION_STEP,
             behavior=proto.COMMAND_BEHAVIOR_REJECT,
             detail="position step exceeds limit",
             command_rejected=True,
         ),
         proto.CommandPolicyTelemetry(
-            group="leg",
-            motor_name="hip_motor",
+            motor_id=11,
             check=proto.COMMAND_POLICY_CHECK_LIMIT,
             behavior=proto.COMMAND_BEHAVIOR_FAULT,
             detail="torque exceeds limit",
@@ -199,7 +210,7 @@ def test_command_policy_subscription_delivers_clamp_reject_and_fault(
         ),
     ]
     service.telemetry_replies = [
-        proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group="leg")),
+        proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7)),
         *(
             proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
             for i, policy in enumerate(policies, start=10)
@@ -210,10 +221,13 @@ def test_command_policy_subscription_delivers_clamp_reject_and_fault(
         robot.watch_telemetry(kinds=("command_policy",), groups=("leg",)) as events,
     ):
         assert list(events) == [
-            TelemetryEvent(i, policy) for i, policy in enumerate(policies, start=10)
+            TelemetryEvent(i, policy, "leg", "hip_motor" if policy.motor_id == 11 else "knee_motor")
+            for i, policy in enumerate(policies, start=10)
         ]
     assert service.telemetry_requests == [
-        proto.WatchTelemetryRequest(groups=["leg"], include_command_policy_events=True)
+        proto.WatchTelemetryRequest(
+            inventory_fingerprint=b"i" * 32, groups=["leg"], include_command_policy_events=True
+        )
     ]
 
 

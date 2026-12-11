@@ -94,11 +94,10 @@ power_boards:
         } = self;
         board.write_all(&iwc(1 << 4)?)?;
         scenario::wait_for_frame(client, |frame| {
-            frame.groups.iter().any(|g| {
-                g.group == "e2e_group"
-                    && g.state == GroupState::Damped as i32
-                    && g.cause == GroupCause::Stop as i32
-            })
+            frame
+                .groups
+                .iter()
+                .any(|g| g.state == GroupState::Damped as i32 && g.cause == GroupCause::Stop as i32)
         })
         .await?;
         let takeover = AcquireLeaseRequest {

@@ -1,16 +1,8 @@
 from bello_hardware import CoordinateTarget, Robot
 
 with Robot.connect("http://127.0.0.1:50051") as robot:
-    group = robot.group("emulated_group")
-    initial = [
-        CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
-        CoordinateTarget.position(0.0, kp=20.0, kd=1.0),
-    ]
+    group = robot.group()
+    damping = [CoordinateTarget.damping(kd=1.0) for _ in group.motors]
     with group.control("python-example") as control:
-        control.start(initial)
-        control.send(
-            [
-                CoordinateTarget.position(0.1, kp=20.0, kd=1.0),
-                CoordinateTarget.position(-0.1, kp=20.0, kd=1.0),
-            ]
-        )
+        control.start(damping)
+        control.send(damping)

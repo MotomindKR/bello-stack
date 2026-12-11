@@ -39,7 +39,7 @@ while let Some(event) = events.next().await? {
 }
 ```
 
-A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_state(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
+A health event with `dropped_events` reports subscriber lag even with a motor-only filter. With reconnect enabled, a temporary outage during the first subscription or an active stream triggers another attempt. The SDK refreshes inventory before every subscription and uses its fingerprint to bind incoming motor and group IDs to their names. The next successful subscription yields `TelemetryEvent::Reconnected` before its first payload. Use `robot.watch_state(Default::default())` and `changed()` for the accumulated latest values. Its generation changes when a reconnect clears the cache.
 
 ```rust
 use bello_hardware_client::FrameMode;
@@ -59,7 +59,7 @@ Use `FrameMode::Ordered` for recording. A slow recording subscriber gets an erro
 
 ## Control a motor group
 
-Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Each command frame follows `group.motors()` order.
+Use `single_group()` when inventory has exactly one group, or choose a group by name at setup. Each command and group state frame follows `group.motors()` order.
 
 ```rust
 use bello_hardware_client::{CoordinateTarget, Robot};
@@ -86,7 +86,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `disable().await?` | Disable the motors directly and keep the lease. |
 | `shutdown().await?` / `release().await?` | Shut down to disable and release. Use release alone to leave a running group damped. |
 
-To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
+Use `group.state_frame(timeout).await?.motors` for observations in target order. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
 A rejection closes the command stream. Resume after confirmed damping. Check group state before recovery after an ambiguous result. [Control and safety](../../../../../docs/control-and-safety.md) · [Hardware client guide](../../../../../docs/api.md)
 

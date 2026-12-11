@@ -81,6 +81,20 @@ pub struct HardwareStateFrame {
     pub round_trip: Duration,
 }
 
+impl crate::MotorGroup {
+    /// Read this group's motors in the same slot order used for command targets.
+    pub async fn state_frame(&self, timeout: Duration) -> Result<HardwareStateFrame, Error> {
+        self.robot
+            .state_frame(StateFrameOptions {
+                groups: vec![self.name().into()],
+                exclude_imus: true,
+                timeout,
+                ..Default::default()
+            })
+            .await
+    }
+}
+
 impl Robot {
     /// Read a complete snapshot of selected groups, their motors, and selected IMUs.
     pub async fn state_frame(
@@ -97,7 +111,17 @@ impl Robot {
             .checked_add(options.timeout)
             .ok_or_else(|| Error::InvalidArgument("state frame timeout is too large".into()))?;
         let selection = GetStateFrameRequest {
-            groups: options.groups,
+            group_ids: options
+                .groups
+                .iter()
+                .map(|name| {
+                    self.inventory
+                        .groups
+                        .get(name)
+                        .map(|g| g.id)
+                        .ok_or_else(|| Error::UnknownGroup(name.clone()))
+                })
+                .collect::<Result<_, _>>()?,
             imus: options.imus,
             exclude_imus: options.exclude_imus,
         };
@@ -129,70 +153,61 @@ impl Robot {
         received_at: Instant,
         round_trip: Duration,
     ) -> Result<HardwareStateFrame, Error> {
-        let groups: BTreeSet<_> = if selection.groups.is_empty() {
-            self.group_names().collect()
+        let groups = if selection.group_ids.is_empty() {
+            self.inventory.groups.values().map(|g| g.id).collect()
         } else {
-            selection.groups.iter().map(String::as_str).collect()
+            selection.group_ids.iter().copied().collect()
         };
+        require_complete("group", &groups, response.groups.iter().map(|g| g.group_id))?;
         let imus = if selection.imus.is_empty() && !selection.exclude_imus {
             self.imus().map(|imu| imu.name.as_str()).collect()
         } else {
             selection.imus.iter().map(String::as_str).collect()
         };
-        let motors = self
-            .motors()
-            .filter(|motor| groups.contains(motor.group()))
-            .map(|motor| motor.name())
-            .collect();
-        require_complete(
-            "group",
-            &groups,
-            response.groups.iter().map(|group| group.group.as_str()),
-        )?;
         require_complete(
             "IMU",
             &imus,
             response.imus.iter().map(|imu| imu.imu_name.as_str()),
         )?;
-        require_complete(
-            "motor",
-            &motors,
-            response
-                .motors
-                .iter()
-                .map(|motor| motor.motor_name.as_str()),
-        )?;
-
-        let motors = response
-            .motors
-            .into_iter()
-            .map(|motor| {
-                let configured = self
-                    .inventory
-                    .motors
-                    .get(&motor.motor_name)
-                    .filter(|configured| configured.group() == motor.group)
-                    .ok_or_else(|| {
-                        Error::Protocol(format!(
-                            "state frame references invalid motor {:?}",
-                            motor.motor_name
-                        ))
-                    })?;
-                Ok(StateFrameMotor {
+        let mut motors = Vec::new();
+        let mut group_states = Vec::with_capacity(response.groups.len());
+        for group in response.groups {
+            let configured = self.inventory.group_by_id(group.group_id)?;
+            if group.layout_fingerprint != configured.fingerprint
+                || group.motors.len() != configured.motors.len()
+            {
+                return Err(Error::Protocol(format!(
+                    "state frame layout does not match group {:?}",
+                    configured.name
+                )));
+            }
+            for (motor, slot) in group.motors.into_iter().zip(configured.motors.iter()) {
+                motors.push(StateFrameMotor {
                     sample_monotonic_ns: motor.sample_monotonic_ns,
                     sample_age_ns: motor.sample_age_ns,
-                    group: motor.group,
-                    motor: motor.motor_name,
-                    coordinate: configured.coordinate().into(),
+                    group: configured.name.clone(),
+                    motor: slot.name().into(),
+                    coordinate: slot.coordinate().into(),
                     position: motor.position,
                     velocity: motor.velocity,
                     torque: motor.torque,
                     temperature: motor.temperature,
                     fault_bits: motor.fault_bits,
                     mode_status: motor.mode_status,
-                })
-            })
-            .collect::<Result<_, Error>>()?;
+                });
+            }
+            group_states.push(StateFrameGroup {
+                sample_monotonic_ns: group.sample_monotonic_ns,
+                sample_age_ns: group.sample_age_ns,
+                group: configured.name.clone(),
+                state: EnumValue::from_raw(group.state),
+                cause: EnumValue::from_raw(group.cause),
+                detail: group.detail,
+                command_count: group.command_count,
+                control_tick: group.control_tick,
+                jitter_us: group.jitter_us,
+            });
+        }
         let imus = response
             .imus
             .into_iter()
@@ -218,25 +233,10 @@ impl Robot {
                 })
             })
             .collect::<Result<_, Error>>()?;
-        let groups = response
-            .groups
-            .into_iter()
-            .map(|group| StateFrameGroup {
-                sample_monotonic_ns: group.sample_monotonic_ns,
-                sample_age_ns: group.sample_age_ns,
-                group: group.group,
-                state: EnumValue::from_raw(group.state),
-                cause: EnumValue::from_raw(group.cause),
-                detail: group.detail,
-                command_count: group.command_count,
-                control_tick: group.control_tick,
-                jitter_us: group.jitter_us,
-            })
-            .collect();
         Ok(HardwareStateFrame {
             motors,
             imus,
-            groups,
+            groups: group_states,
             captured_monotonic_ns: response.captured_monotonic_ns,
             oldest_sample_age_ns: response.oldest_sample_age_ns,
             sample_span_ns: response.sample_span_ns,
@@ -246,10 +246,10 @@ impl Robot {
     }
 }
 
-fn require_complete<'a>(
+fn require_complete<T: Ord + std::fmt::Debug>(
     kind: &str,
-    expected: &BTreeSet<&str>,
-    names: impl ExactSizeIterator<Item = &'a str>,
+    expected: &BTreeSet<T>,
+    names: impl ExactSizeIterator<Item = T>,
 ) -> Result<(), Error> {
     let count = names.len();
     let actual: BTreeSet<_> = names.collect();

@@ -4,18 +4,12 @@ use std::time::Instant;
 use super::conversion;
 use crate::app::HardwareDaemon;
 use crate::control::GroupSnapshot;
-use crate::domain::{GroupName, ImuName, MotorName};
+use crate::domain::ImuName;
 use crate::hardware::imu::ImuSample;
 use crate::hardware::robstride::TimedFeedback;
 use bello_hardware_api::{
     GetStateFrameRequest, GetStateFrameResponse, StateGroup, StateImu, StateMotor,
 };
-
-struct CollectedMotor {
-    group: GroupName,
-    motor: MotorName,
-    feedback: TimedFeedback,
-}
 
 struct CollectedImu {
     name: ImuName,
@@ -23,7 +17,9 @@ struct CollectedImu {
 }
 
 struct CollectedGroup {
-    name: GroupName,
+    group_id: u32,
+    layout_fingerprint: [u8; 32],
+    motors: Vec<TimedFeedback>,
     snapshot: GroupSnapshot,
 }
 
@@ -31,30 +27,19 @@ pub fn get(
     daemon: &Arc<HardwareDaemon>,
     request: &GetStateFrameRequest,
 ) -> Option<GetStateFrameResponse> {
-    let groups = selected_groups(daemon, &request.groups);
+    let mut groups: Vec<_> = daemon
+        .topology
+        .groups()
+        .map(|(_, group)| group)
+        .filter(|group| request.group_ids.is_empty() || request.group_ids.contains(&group.group_id))
+        .collect();
+    groups.sort_by_key(|group| group.group_id);
     let imus = if request.exclude_imus {
         Vec::new()
     } else {
         selected_imus(daemon, &request.imus)
     };
     collect(daemon, &groups, &imus)
-}
-
-fn selected_groups(daemon: &HardwareDaemon, requested: &[String]) -> Vec<GroupName> {
-    if requested.is_empty() {
-        let mut groups = daemon
-            .topology
-            .groups()
-            .map(|(name, _)| name.clone())
-            .collect::<Vec<_>>();
-        groups.sort();
-        groups
-    } else {
-        requested
-            .iter()
-            .map(|name| GroupName::from(name.as_str()))
-            .collect()
-    }
 }
 
 fn selected_imus(daemon: &HardwareDaemon, requested: &[String]) -> Vec<ImuName> {
@@ -76,23 +61,20 @@ fn selected_imus(daemon: &HardwareDaemon, requested: &[String]) -> Vec<ImuName> 
 
 fn collect(
     daemon: &HardwareDaemon,
-    groups: &[GroupName],
+    groups: &[&crate::control::GroupSpec],
     imus: &[ImuName],
 ) -> Option<GetStateFrameResponse> {
-    let mut motors = Vec::new();
     let mut group_states = Vec::with_capacity(groups.len());
-    for group_name in groups {
-        let group = daemon.topology.group(group_name).ok()?;
-        for motor in &group.motors {
-            motors.push(CollectedMotor {
-                group: group_name.clone(),
-                motor: motor.clone(),
-                feedback: daemon.motor_feedback(motor)?,
-            });
-        }
+    for group in groups {
         group_states.push(CollectedGroup {
-            name: group_name.clone(),
-            snapshot: daemon.group(group_name).ok()?.snapshot.read().clone(),
+            group_id: group.group_id,
+            layout_fingerprint: group.layout_fingerprint,
+            motors: group
+                .motors
+                .iter()
+                .map(|name| daemon.motor_feedback(name))
+                .collect::<Option<_>>()?,
+            snapshot: daemon.group(&group.name).ok()?.snapshot.read().clone(),
         });
     }
     let imu_states = imus
@@ -113,27 +95,7 @@ fn collect(
 
     let captured = Instant::now();
     let captured_monotonic_ns = daemon.telemetry.monotonic_ns_at(captured);
-    let mut sample_times = Vec::with_capacity(motors.len() + imu_states.len() + groups.len());
-    let motors = motors
-        .into_iter()
-        .map(|motor| {
-            let (sample_monotonic_ns, sample_age_ns) =
-                sample_time(captured, captured_monotonic_ns, motor.feedback.received);
-            sample_times.push(sample_monotonic_ns);
-            StateMotor {
-                group: motor.group.to_string(),
-                motor_name: motor.motor.to_string(),
-                position: motor.feedback.value.position,
-                velocity: motor.feedback.published_velocity,
-                torque: motor.feedback.value.torque,
-                temperature: motor.feedback.value.temperature,
-                fault_bits: u32::from(motor.feedback.value.fault_bits),
-                mode_status: u32::from(motor.feedback.value.mode_status),
-                sample_monotonic_ns,
-                sample_age_ns,
-            }
-        })
-        .collect();
+    let mut sample_times = Vec::new();
     let imus = imu_states
         .into_iter()
         .map(|imu| {
@@ -162,7 +124,27 @@ fn collect(
                 sample_time(captured, captured_monotonic_ns, updated);
             sample_times.push(sample_monotonic_ns);
             StateGroup {
-                group: group.name.to_string(),
+                group_id: group.group_id,
+                layout_fingerprint: group.layout_fingerprint.to_vec(),
+                motors: group
+                    .motors
+                    .into_iter()
+                    .map(|feedback| {
+                        let (sample_monotonic_ns, sample_age_ns) =
+                            sample_time(captured, captured_monotonic_ns, feedback.received);
+                        sample_times.push(sample_monotonic_ns);
+                        StateMotor {
+                            position: feedback.value.position,
+                            velocity: feedback.published_velocity,
+                            torque: feedback.value.torque,
+                            temperature: feedback.value.temperature,
+                            fault_bits: u32::from(feedback.value.fault_bits),
+                            mode_status: u32::from(feedback.value.mode_status),
+                            sample_monotonic_ns,
+                            sample_age_ns,
+                        }
+                    })
+                    .collect(),
                 state: conversion::group_state(group.snapshot.state),
                 command_count: group.snapshot.command_count,
                 control_tick: group.snapshot.control_tick,
@@ -186,7 +168,6 @@ fn collect(
         .unwrap_or(captured_monotonic_ns);
     Some(GetStateFrameResponse {
         captured_monotonic_ns,
-        motors,
         imus,
         groups,
         oldest_sample_age_ns: captured_monotonic_ns.saturating_sub(oldest),

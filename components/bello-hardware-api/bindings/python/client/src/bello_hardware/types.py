@@ -218,6 +218,7 @@ class StateFrameImu:
 
 @dataclass(frozen=True, slots=True)
 class StateFrameGroup:
+    motors: tuple[StateFrameMotor, ...]
     sample_monotonic_ns: int
     sample_age_ns: int
     group: str

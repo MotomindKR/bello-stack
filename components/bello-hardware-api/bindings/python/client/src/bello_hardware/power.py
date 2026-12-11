@@ -186,7 +186,9 @@ class PowerBoardReader:
 
     def __init__(self, robot: Robot, boards: tuple[str, ...]) -> None:
         self._robot = robot
-        known = {b.name: b for b in robot.inventory.power_boards}
+        inventory = robot.inventory
+        self._fingerprint = inventory.fingerprint
+        known = {b.name: b for b in inventory.power_boards}
         try:
             self._boards = {name: known[name] for name in boards} if boards else known
         except KeyError as error:
@@ -205,6 +207,7 @@ class PowerBoardReader:
         try:
             stream = self._robot._stub.WatchTelemetry(
                 proto.WatchTelemetryRequest(
+                    inventory_fingerprint=self._fingerprint,
                     include_power_boards=True,
                     power_boards=tuple(self._boards),
                 ),

@@ -20,9 +20,11 @@ Reading hardware requires no lease. On connection, the SDK caches inventory. Use
 
 For a control loop, read a state frame. Each selected motor, group and IMU must have reported at least once. By default the snapshot includes all groups and IMUs. Select named devices to narrow it. For motor and group data only, pass `exclude_imus=True` in Python or set `StateFrameOptions { exclude_imus: true, ..Default::default() }` in Rust. Check the sample ages and span to judge freshness.
 
+Each group in a raw snapshot carries its layout fingerprint and motor samples in command order. Managed clients verify that layout before exposing samples. A Python controller can read the same slots it commands with `group.state_frame_reader().read().motors`. In Rust, use `group.state_frame(timeout).await?.motors`.
+
 For repeated snapshots in Python, create a `robot.state_frame_reader(...)` and call `read()` for each frame. In Rust, `robot.watch_state(options)` accumulates the latest values as telemetry arrives. Its first update can contain only one device.
 
-For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. A reconnect marker identifies a gap between subscriptions.
+For a logger, subscribe to individual telemetry events. A health event with `dropped_events` reports subscriber loss, including when filtering for motor events. Motor and group events carry inventory-local IDs. The SDK binds the subscription to its discovered inventory, resolves each ID locally and refreshes the inventory on reconnect. A reconnect marker identifies a gap between subscriptions.
 
 ## Hands
 

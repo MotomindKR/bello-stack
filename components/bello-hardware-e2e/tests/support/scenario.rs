@@ -135,12 +135,12 @@ pub async fn queued_feedback_keeps_its_age(
                 .get_state_frame(GetStateFrameRequest::default())
                 .await?
                 .into_inner();
-            if frame.motors.len() == 2 && frame.motors.iter().all(|m| m.position.abs() > 0.2) {
-                for motor in &frame.motors {
+            let group = &frame.groups[0];
+            if group.motors.len() == 2 && group.motors.iter().all(|m| m.position.abs() > 0.2) {
+                for (slot, motor) in group.motors.iter().enumerate() {
                     assert!(
                         Duration::from_nanos(motor.sample_age_ns) >= feedback_timeout,
-                        "queued feedback appeared fresh: {} age {:?}, timeout {feedback_timeout:?}",
-                        motor.motor_name,
+                        "queued feedback appeared fresh: slot {slot} age {:?}, timeout {feedback_timeout:?}",
                         Duration::from_nanos(motor.sample_age_ns),
                     );
                     assert!(
@@ -150,7 +150,7 @@ pub async fn queued_feedback_keeps_its_age(
                 }
                 if frame.groups[0].state == GroupState::Fault as i32 {
                     assert_eq!(frame.groups[0].cause, GroupCause::StaleFeedback as i32);
-                    let ages: Vec<_> = frame
+                    let ages: Vec<_> = group
                         .motors
                         .iter()
                         .map(|motor| Duration::from_nanos(motor.sample_age_ns))
@@ -174,8 +174,10 @@ pub async fn run(
     hardwared: &mut ManagedProcess,
     emulator: &mut ManagedProcess,
 ) -> Result<()> {
+    let hardware = inventory(&client).await?;
     let mut telemetry = client
         .watch_telemetry(WatchTelemetryRequest {
+            inventory_fingerprint: hardware.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
             include_health: true,
@@ -542,9 +544,7 @@ async fn wait_for_fault(
             Ok(result) => {
                 let event =
                     result?.ok_or_else(|| anyhow!("telemetry stream closed before group state"))?;
-                if let Some(Payload::Group(group)) = event.payload
-                    && group.group == GROUP
-                {
+                if let Some(Payload::Group(group)) = event.payload {
                     if group.state == expected_state as i32 {
                         if group.cause == expected as i32 {
                             return Ok(group.detail);
@@ -591,7 +591,6 @@ async fn wait_for_graceful_shutdown(
         match timeout(remaining, telemetry.message()).await?? {
             Some(event) => {
                 if let Some(Payload::Group(group)) = event.payload
-                    && group.group == GROUP
                     && group.state == GroupState::Shutdown as i32
                 {
                     saw_group_shutdown = true;

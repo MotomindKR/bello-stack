@@ -83,15 +83,15 @@ class Robot:
         return Inventory(response)
 
     def group(self, name: str | None = None) -> MotorGroup:
+        inventory = self.inventory
         if name is None:
-            names = self.inventory.group_names
+            names = inventory.group_names
             if len(names) != 1:
                 raise ValueError(f"select one of the configured groups: {names}")
             name = names[0]
-        definition = self.inventory._definitions.get(name)
-        if definition is None:
+        if name not in inventory._definitions:
             raise KeyError(f"unknown motor group {name!r}")
-        return MotorGroup(self, definition)
+        return MotorGroup(self, inventory, name)
 
     def state_frame_reader(
         self,

@@ -50,13 +50,17 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         group = robot.group("leg")
         reader = robot.state_frame_reader()
         hardware_server.service.inventory.motors[0].coordinate = "updated_hip"
+        hardware_server.service.inventory.groups[0].layout_fingerprint = b"x" * 32
 
         updated = robot.refresh_inventory()
 
         assert updated is robot.inventory
         assert "hip" in group.coordinates
         assert "updated_hip" in robot.group("leg").coordinates
-        assert "hip" in {motor.coordinate for motor in reader.read().motors}
+        with pytest.raises(ProtocolError, match="layout"):
+            reader.read()
+        with pytest.raises(ProtocolError, match="layout"):
+            group.state_frame_reader().read()
         assert "updated_hip" in {
             motor.coordinate for motor in robot.state_frame_reader().read().motors
         }
@@ -73,6 +77,27 @@ def test_refresh_replaces_inventory_and_retains_existing_handles(
         with pytest.raises(InventoryError):
             robot.refresh_inventory()
         assert robot.inventory is updated
+
+
+def test_observations_and_commands_follow_advertised_slots(hardware_server: RunningServer) -> None:
+    service = hardware_server.service
+    service.inventory.groups[0].motors.reverse()
+    with Robot.connect(hardware_server.endpoint) as robot:
+        group = robot.group()
+        assert group.coordinates == ("knee", "hip")
+        snapshot = group.state_frame_reader().read()
+        assert tuple(service.state_frame_request.group_ids) == (7,)
+        assert snapshot.groups[0].motors == snapshot.motors
+        assert tuple(motor.coordinate for motor in snapshot.motors) == group.coordinates
+        assert snapshot.imus == ()
+        with pytest.raises(InvalidTargetError, match="layout"):
+            group.control("policy", expected_layout=b"x" * 32)
+        assert service.state == proto.GROUP_STATE_IDLE
+        with group.control("policy", expected_layout=group.layout_fingerprint) as control:
+            control.start(frame(0.25))
+            control.send(frame(-0.5))
+        assert service.start_targets == (0.25, -0.25)
+        assert service.last_targets == (-0.5, 0.5)
 
 
 def test_hand_samples_and_one_shot_command(hardware_server: RunningServer) -> None:

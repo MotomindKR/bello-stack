@@ -95,6 +95,7 @@ impl Motor {
 
 #[derive(Clone, Debug)]
 pub(crate) struct GroupDefinition {
+    pub(crate) id: u32,
     pub(crate) name: String,
     pub(crate) control_rate_hz: f64,
     pub(crate) initial_state: EnumValue<GroupState>,
@@ -104,10 +105,13 @@ pub(crate) struct GroupDefinition {
 
 #[derive(Debug)]
 pub(crate) struct Inventory {
+    pub(crate) fingerprint: [u8; 32],
     pub(crate) buses: BTreeMap<String, BusInfo>,
     pub(crate) groups: BTreeMap<String, Arc<GroupDefinition>>,
     pub(crate) motors: BTreeMap<String, Motor>,
     pub(crate) coordinates: BTreeMap<String, String>,
+    motor_ids: BTreeMap<u32, String>,
+    group_ids: BTreeMap<u32, String>,
     pub(crate) serial_devices: BTreeMap<String, SerialDeviceInfo>,
     pub(crate) hands: BTreeMap<String, proto::HandInfo>,
     pub(crate) imus: BTreeMap<String, ImuInfo>,
@@ -136,12 +140,26 @@ fn insert_named<T>(
 }
 
 impl Inventory {
+    pub(crate) fn motor_by_id(&self, id: u32) -> Result<&Motor, Error> {
+        self.motor_ids
+            .get(&id)
+            .and_then(|name| self.motors.get(name))
+            .ok_or_else(|| Error::Protocol(format!("unknown motor ID {id}")))
+    }
+
+    pub(crate) fn group_by_id(&self, id: u32) -> Result<&GroupDefinition, Error> {
+        self.group_ids
+            .get(&id)
+            .and_then(|name| self.groups.get(name))
+            .map(AsRef::as_ref)
+            .ok_or_else(|| Error::Protocol(format!("unknown group ID {id}")))
+    }
+
     pub(crate) fn from_proto(response: proto::ListHardwareResponse) -> Result<Self, Error> {
-        if response.inventory_fingerprint.len() != 32 {
-            return Err(Error::InvalidInventory(
-                "invalid inventory fingerprint".into(),
-            ));
-        }
+        let fingerprint = response
+            .inventory_fingerprint
+            .try_into()
+            .map_err(|_| Error::InvalidInventory("invalid inventory fingerprint".into()))?;
         let mut buses = BTreeMap::new();
         for bus in response.buses {
             insert_named(&mut buses, "bus", bus.name.clone(), bus)?;
@@ -249,6 +267,7 @@ impl Inventory {
                 "group",
                 group.name.clone(),
                 Arc::new(GroupDefinition {
+                    id: group.group_id,
                     name: group.name,
                     control_rate_hz: group.control_rate_hz,
                     initial_state: EnumValue::from_raw(group.state),
@@ -288,10 +307,13 @@ impl Inventory {
             )?;
         }
         Ok(Self {
+            fingerprint,
             buses,
             groups,
             motors,
             coordinates,
+            motor_ids,
+            group_ids,
             serial_devices,
             hands,
             imus,

@@ -13,6 +13,20 @@ pub fn watch(
     mut shutdown: watch::Receiver<bool>,
 ) -> ResponseStream<WatchTelemetryResponse> {
     let mut source = daemon.telemetry.subscribe();
+    let encode = move |event: crate::domain::TelemetryEvent, daemon: &HardwareDaemon| {
+        let topology = &daemon.topology;
+        let id = match &event.payload {
+            TelemetryPayload::Motor(value) => topology.motor(&value.motor)?.motor_id,
+            TelemetryPayload::CommandPolicy(value) => topology.motor(&value.motor)?.motor_id,
+            TelemetryPayload::Group(value) => topology.group(&value.group)?.group_id,
+            _ => 0,
+        };
+        anyhow::Ok(conversion::telemetry_event(
+            id,
+            event,
+            daemon.telemetry.monotonic_ns(),
+        ))
+    };
     Box::pin(async_stream::stream! {
         'events: loop {
             let (event, force_delivery) = tokio::select! {
@@ -31,10 +45,7 @@ pub fn watch(
                                 ) => break,
                             };
                             if force_delivery || selected(&filter, &event.payload) {
-                                yield Ok(conversion::telemetry_event(
-                                    event,
-                                    daemon.telemetry.monotonic_ns(),
-                                ));
+                                yield encode(event, &daemon).map_err(|err| tonic::Status::internal(err.to_string()));
                             }
                         }
                         break 'events;
@@ -50,7 +61,7 @@ pub fn watch(
                 }
             };
             if force_delivery || selected(&filter, &event.payload) {
-                yield Ok(conversion::telemetry_event(event, daemon.telemetry.monotonic_ns()));
+                yield encode(event, &daemon).map_err(|err| tonic::Status::internal(err.to_string()));
             }
         }
     })
