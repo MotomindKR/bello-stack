@@ -14,6 +14,9 @@ fn observe_requests(interface: &str) -> Result<CanSocket> {
     use socketcan::id::{CAN_EFF_FLAG, CAN_RTR_FLAG, CAN_SFF_MASK};
     let mask = CAN_EFF_FLAG | CAN_RTR_FLAG | CAN_SFF_MASK;
     socket.set_filters(&[(0x27, mask), (0x28, mask)])?;
+    socket.set_nonblocking(true)?;
+    while socket.read_frame().is_ok() {}
+    socket.set_nonblocking(false)?;
     socket.set_read_timeout(Duration::from_secs(2))?;
     Ok(socket)
 }
