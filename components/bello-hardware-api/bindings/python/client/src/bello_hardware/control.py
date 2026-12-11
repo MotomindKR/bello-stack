@@ -9,6 +9,7 @@ import warnings
 from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from itertools import count
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -42,6 +43,15 @@ def _milliseconds(seconds: float | None, field: str) -> int:
         raise ValueError(f"{field} is too large")
     whole_ms = int(milliseconds)
     return whole_ms + 1 if whole_ms / 1_000 < seconds else whole_ms
+
+
+@dataclass(frozen=True, slots=True)
+class _ControlOptions:
+    lease_duration_ms: int
+    command_validity_ms: int
+    max_pending: int
+    acknowledgement_timeout: float
+    rpc_timeout: float
 
 
 class CommandReceipt:
@@ -117,7 +127,7 @@ class _CommandStream:
         with self._changed:
             if self._closed is not None:
                 raise self._closed
-            if len(self._pending) >= session._max_pending:
+            if len(self._pending) >= session._options.max_pending:
                 raise CommandQueueFullError("maximum pending command count reached")
             try:
                 session._check_renewal()
@@ -127,7 +137,9 @@ class _CommandStream:
             sequence = next(session._sequences)
             request = proto.StreamCommandsRequest(
                 frame=proto.OrderedCommandFrame(
-                    sequence=sequence, valid_for_ms=session._command_validity_ms, targets=commands
+                    sequence=sequence,
+                    valid_for_ms=session._options.command_validity_ms,
+                    targets=commands,
                 ),
             )
             receipt = CommandReceipt()
@@ -145,7 +157,9 @@ class _CommandStream:
                     continue
                 sequence, receipt = first
                 remaining = (
-                    receipt._submitted + self._session._acknowledgement_timeout - time.monotonic()
+                    receipt._submitted
+                    + self._session._options.acknowledgement_timeout
+                    - time.monotonic()
                 )
                 if remaining <= 0:
                     self._fail(self._timeout(sequence))
@@ -168,7 +182,7 @@ class _CommandStream:
                         raise AcknowledgementError(
                             f"unexpected acknowledgement for sequence {response.sequence}"
                         )
-                    if now > receipt._submitted + self._session._acknowledgement_timeout:
+                    if now > receipt._submitted + self._session._options.acknowledgement_timeout:
                         raise self._timeout(response.sequence)
                     self._session._check_renewal()
                     try:
@@ -209,37 +223,23 @@ class _CommandStream:
             if self._closed is None:
                 self._finish(AcknowledgementError("command stream closed"))
         self._call.cancel()
-        self._receiver.join(timeout=self._session._rpc_timeout)
-        self._watchdog.join(timeout=self._session._rpc_timeout)
+        self._receiver.join(timeout=self._session._options.rpc_timeout)
+        self._watchdog.join(timeout=self._session._options.rpc_timeout)
 
 
 class ControlSession:
     """Exclusive control authority for one motor group."""
 
     def __init__(
-        self,
-        group: MotorGroup,
-        *,
-        token: str,
-        lease_duration_ms: int,
-        expires_in_ms: int,
-        command_validity_ms: int,
-        max_pending: int,
-        acknowledgement_timeout: float,
-        rpc_timeout: float,
-        request_started: float,
+        self, group: MotorGroup, token: str, deadline: float, options: _ControlOptions
     ) -> None:
         self._group = group
         self._token = token
-        self._lease_duration_ms = lease_duration_ms
-        self._command_validity_ms = command_validity_ms
-        self._max_pending = max_pending
-        self._acknowledgement_timeout = acknowledgement_timeout
-        self._rpc_timeout = rpc_timeout
+        self._options = options
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
         self._state = ControlState.READY
-        self._deadline = request_started + expires_in_ms / 1_000.0
+        self._deadline = deadline
         self._renewal_error: BaseException | None = None
         self._renewal_stop = threading.Event()
         self._stream: _CommandStream | None = None
@@ -269,8 +269,13 @@ class ControlSession:
             raise ValueError("maximum pending commands must be positive")
         if not (0 < acknowledgement_timeout < math.inf and 0 < rpc_timeout < math.inf):
             raise ValueError("acknowledgement and RPC timeouts must be positive")
-        lease_duration_ms = _milliseconds(lease_duration, "lease duration")
-        command_validity_ms = _milliseconds(command_validity, "command validity")
+        options = _ControlOptions(
+            _milliseconds(lease_duration, "lease duration"),
+            _milliseconds(command_validity, "command validity"),
+            max_pending,
+            acknowledgement_timeout,
+            rpc_timeout,
+        )
         robot = group._robot
         robot._begin_child()
         admitted = False
@@ -281,23 +286,14 @@ class ControlSession:
                 proto.AcquireLeaseRequest(
                     group=group.name,
                     client_name=owner,
-                    requested_duration_ms=lease_duration_ms,
+                    requested_duration_ms=options.lease_duration_ms,
                 ),
                 timeout=rpc_timeout,
             )
             if response.group != group.name or not response.token or response.expires_in_ms == 0:
                 raise ProtocolError("invalid acquire-lease response")
-            session = cls(
-                group,
-                token=response.token,
-                lease_duration_ms=lease_duration_ms,
-                expires_in_ms=response.expires_in_ms,
-                command_validity_ms=command_validity_ms,
-                max_pending=max_pending,
-                acknowledgement_timeout=acknowledgement_timeout,
-                rpc_timeout=rpc_timeout,
-                request_started=started,
-            )
+            deadline = started + response.expires_in_ms / 1_000.0
+            session = cls(group, response.token, deadline, options)
             robot._finish_child(session.release)
             admitted = True
             return session
@@ -357,7 +353,7 @@ class ControlSession:
                     proto.StartControlRequest(
                         group=self._group.name,
                         lease_token=self._token,
-                        valid_for_ms=self._command_validity_ms,
+                        valid_for_ms=self._options.command_validity_ms,
                         targets=commands,
                         layout_fingerprint=self._group.layout_fingerprint,
                     ),
@@ -488,9 +484,9 @@ class ControlSession:
                 response = self._group._robot._stub.RenewLease(
                     proto.RenewLeaseRequest(
                         token=self._token,
-                        requested_duration_ms=self._lease_duration_ms,
+                        requested_duration_ms=self._options.lease_duration_ms,
                     ),
-                    timeout=self._rpc_timeout,
+                    timeout=self._options.rpc_timeout,
                 )
                 if (
                     response.group != self._group.name
@@ -527,7 +523,7 @@ class ControlSession:
 
     def _unary(self, operation: str, method: Any, request: Any) -> Any:
         return self._group._robot._unary(
-            operation, method, request, timeout=self._rpc_timeout, error=control_rpc_error
+            operation, method, request, timeout=self._options.rpc_timeout, error=control_rpc_error
         )
 
     def _expect_any(
