@@ -26,11 +26,27 @@ with Robot.connect() as robot:
 | `robot.state_frame(groups=..., imus=..., timeout=...)` | Wait for a complete frame. Omit `groups` or pass an empty sequence to read all groups. Pass `imus=None` for all IMUs or `imus=()` to skip IMUs. |
 | `robot.power().read(timeout=...)` | A snapshot per board. Use `board.is_stale(sample)` for freshness. Optional readings such as battery charge use `None`. |
 
-The default endpoint is `http://127.0.0.1:50051`. Pass an HTTPS URL or Unix socket path such as `unix:///run/bello/hardwared.sock` to `Robot.connect()`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
+The default endpoint is `http://127.0.0.1:50051`. An endpoint must start with `http://`, `https://`, or `unix:///absolute/path`, such as `unix:///run/bello/hardwared.sock`. `Robot.connect()` raises `ValueError` for a bare `host:port`. For mTLS, pass `tls=TlsCredentials.from_files(...)`. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
 ## Subscribe to events and camera frames
 
 Use `robot.watch_telemetry(kinds=("motor",), groups=("leg",))` to follow individual events. For motor and command-policy events, read the resolved names from `event.group` and `event.motor_name`. Reconnection fetches fresh inventory before resolving IDs again. A health event with `dropped_events` reports a gap even with a motor-only filter. A `TelemetryReconnected` item marks a new subscription after an interruption. [Live motor example](examples/watch_states.py)
+
+Use `robot.watch_latest_state()` for the latest value of each device. It takes the same `reconnect` and `reconnect_delay` options as `watch_telemetry`. Replace `hip` with a configured coordinate.
+
+```python
+from bello_hardware import Robot, StateUnavailableError
+
+with Robot.connect() as robot, robot.watch_latest_state() as states:
+    while (state := states.changed(timeout=1.0)) is not None:
+        try:
+            hip = state.coordinate("hip")
+        except StateUnavailableError:
+            continue
+        print(state.generation, hip.monotonic_ns, hip.payload.position)
+```
+
+`states.changed()` applies the next event and returns the `RobotState`. It returns `None` when the stream ends. With `timeout`, it raises `TimeoutError` if no event arrives in time. The next call returns the pending event. `states.latest` returns the same `RobotState` without reading the stream. Look up a value with `motor`, `coordinate`, `group`, `imu`, or `health`. Each value is the latest `TelemetryEvent` for that device. The view can be partial. Until a device reports, its lookup raises `StateUnavailableError` and `health` returns `None`. A reconnect clears every value and increments `state.generation`.
 
 ```python
 with Robot.connect() as robot:
