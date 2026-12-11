@@ -16,6 +16,7 @@ from .errors import BelloError, RobotCleanupError, rpc_error
 from .frames import _read_state_frame
 from .maintenance import MotorMaintenance
 from .power import PowerBoardReader
+from .state import RobotStates
 from .streams import ALL_TELEMETRY, FrameMode, FrameStream, TelemetryKind, TelemetryStream
 from .tls import TlsCredentials
 from .types import HandSample, HandState, HardwareStateFrame
@@ -116,6 +117,12 @@ class Robot:
     ) -> TelemetryStream:
         """Subscribe to individual events. A resumed stream yields TelemetryReconnected."""
         return TelemetryStream(self, kinds, groups, imus, power_boards, reconnect, reconnect_delay)
+
+    def watch_latest_state(
+        self, *, reconnect: bool = True, reconnect_delay: float = 0.2
+    ) -> RobotStates:
+        """Follow the latest value per device. A reconnect clears the state."""
+        return RobotStates(self, reconnect, reconnect_delay)
 
     def cameras(self) -> proto.GetCamerasResponse:
         """Discover the current cameras and any host-local JPEG sockets."""

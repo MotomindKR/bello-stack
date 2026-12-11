@@ -3,14 +3,20 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, cast
 
 import grpc  # type: ignore[import-untyped]
 import pytest
 from bello_hardware_api import hardware_pb2 as proto
 from bello_hardware_api import hardware_pb2_grpc as rpc
 
-from bello_hardware import RequestError, Robot, TelemetryEvent, TelemetryReconnected
+from bello_hardware import (
+    RequestError,
+    Robot,
+    StateUnavailableError,
+    TelemetryEvent,
+    TelemetryReconnected,
+)
 
 from .conftest import FakeHardware
 
@@ -22,6 +28,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
         self.telemetry_replies: list[proto.WatchTelemetryResponse] | None = None
         self.disconnect_before_event = False
         self.idle_reconnect = False
+        self.disconnect_code = grpc.StatusCode.UNAVAILABLE
         self.release_idle_stream = threading.Event()
         self.frame_requests: list[proto.WatchFramesRequest] = []
         self.read_started = threading.Event()
@@ -51,7 +58,7 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
             motor=proto.MotorTelemetry(motor_id=self.inventory.motors[0].motor_id, position=0.25),
         )
         if len(self.telemetry_requests) == 1:
-            context.abort(grpc.StatusCode.UNAVAILABLE, "fixture disconnected")
+            context.abort(self.disconnect_code, "fixture disconnected")
         yield proto.WatchTelemetryResponse(
             monotonic_ns=11,
             health=proto.HealthTelemetry(component="grpc_telemetry", dropped_events=5),
@@ -279,6 +286,181 @@ def test_stream_without_reconnect_surfaces_error(
             next(events)
         assert failure.value.code == "UNAVAILABLE"
         assert len(service.telemetry_requests) == 1
+
+
+def test_latest_state_starts_partial_and_keeps_the_newest_value_per_device(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.inventory.power_boards.add(name="aux", serial_device="body_serial")
+    group = TelemetryEvent(5, proto.GroupTelemetry(group_id=7), "leg")
+    first_hip = TelemetryEvent(
+        10, proto.MotorTelemetry(motor_id=11, position=0.25), "leg", "hip_motor"
+    )
+    imu = TelemetryEvent(11, proto.ImuTelemetry(imu_name="body", sample_age_ms=4))
+    health = TelemetryEvent(12, proto.HealthTelemetry(component="can/main"))
+    power = TelemetryEvent(13, proto.PowerBoardTelemetry(board_name="aux"))
+    limit = TelemetryEvent(
+        14,
+        proto.CommandPolicyTelemetry(motor_id=12, check=proto.COMMAND_POLICY_CHECK_LIMIT),
+        "leg",
+        "knee_motor",
+    )
+    future_checks = [
+        TelemetryEvent(
+            t,
+            proto.CommandPolicyTelemetry(motor_id=12, check=cast(proto.CommandPolicyCheck, check)),
+            "leg",
+            "knee_motor",
+        )
+        for t, check in ((15, 900), (16, 901))
+    ]
+    hip = TelemetryEvent(17, proto.MotorTelemetry(motor_id=11, position=0.5), "leg", "hip_motor")
+    sent = [
+        ("group", group),
+        ("motor", first_hip),
+        ("imu", imu),
+        ("health", health),
+        ("power_board", power),
+        ("command_policy", limit),
+        *(("command_policy", event) for event in future_checks),
+        ("motor", hip),
+    ]
+    service.telemetry_replies = []
+    for field, event in sent:
+        reply = proto.WatchTelemetryResponse(monotonic_ns=event.monotonic_ns)
+        getattr(reply, field).CopyFrom(event.payload)
+        service.telemetry_replies.append(reply)
+    with Robot.connect(endpoint) as robot, robot.watch_latest_state() as states:
+        assert (states.latest.generation, states.latest.monotonic_ns) == (0, 0)
+        assert states.latest.last_change is None
+
+        state = states.changed()
+        assert state is not None and state is states.latest
+        assert (state.group("leg"), state.last_change, state.monotonic_ns) == (group, group, 5)
+        assert state.health("can/main") is None
+        assert state.motors == ()
+        for lookup, name in (
+            (state.motor, "hip_motor"),
+            (state.coordinate, "hip"),
+            (state.imu, "body"),
+        ):
+            with pytest.raises(StateUnavailableError):
+                lookup(name)
+
+        state = states.changed()
+        assert state is not None
+        assert state.motor("hip_motor") == state.coordinate("hip") == first_hip
+        for _ in sent[2:]:
+            state = states.changed()
+        assert state is not None
+        assert state.motor("hip_motor") == state.coordinate("hip") == hip
+        assert (state.last_change, state.monotonic_ns, state.generation) == (hip, 17, 0)
+        assert state.motors == (hip,)
+        assert state.groups == (group,)
+        assert (state.imu("body"), state.health("can/main")) == (imu, health)
+        assert (state.imus, state.health_snapshots, state.power_boards) == (
+            (imu,),
+            (health,),
+            (power,),
+        )
+        assert state.command_policies == (future_checks[-1], limit)
+        with pytest.raises(StateUnavailableError):
+            state.motor("unknown")
+        assert states.changed() is None
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        grpc.StatusCode.UNAVAILABLE,
+        grpc.StatusCode.CANCELLED,
+        grpc.StatusCode.DEADLINE_EXCEEDED,
+        grpc.StatusCode.UNKNOWN,
+    ],
+)
+def test_latest_state_clears_and_advances_generation_on_reconnect(
+    managed_server: tuple[str, ManagedHardware], code: grpc.StatusCode
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_code = code
+    with (
+        Robot.connect(endpoint) as robot,
+        robot.watch_latest_state(reconnect_delay=0.001) as states,
+    ):
+        states.changed()
+        state = states.changed()
+        assert state is not None and state.coordinate("hip").payload.position == 0.25
+        service.inventory.motors[0].motor_id = 99
+        service.inventory.motors[0].name = "replacement"
+        service.inventory.inventory_fingerprint = b"j" * 32
+
+        state = states.changed()
+        assert state is not None
+        assert (state.generation, state.monotonic_ns) == (1, 0)
+        assert state.last_change == TelemetryEvent(0, proto.GroupTelemetry(group_id=7), "leg")
+        assert state.inventory.fingerprint == b"j" * 32
+        with pytest.raises(StateUnavailableError):
+            state.coordinate("hip")
+
+        state = states.changed()
+        assert state is not None
+        assert state.coordinate("hip") == TelemetryEvent(
+            10, proto.MotorTelemetry(motor_id=99, position=0.25), "leg", "replacement"
+        )
+        state = states.changed()
+        assert state is not None
+        assert state.health("grpc_telemetry") == TelemetryEvent(
+            11, proto.HealthTelemetry(component="grpc_telemetry", dropped_events=5)
+        )
+        assert states.changed() is None
+        assert states.latest.generation == 1
+
+
+def test_watch_telemetry_reconnects_only_when_unavailable(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.disconnect_code = grpc.StatusCode.UNKNOWN
+    with Robot.connect(endpoint) as robot, robot.watch_telemetry() as events:
+        next(events)
+        next(events)
+        with pytest.raises(RequestError) as failure:
+            next(events)
+        assert failure.value.code == "UNKNOWN"
+
+
+def test_latest_state_timeout_keeps_the_pending_read(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.idle_reconnect = True
+    try:
+        with Robot.connect(endpoint) as robot, robot.watch_latest_state() as states:
+            with pytest.raises(ValueError):
+                states.changed(timeout=0)
+            with pytest.raises(TimeoutError):
+                states.changed(timeout=0.05)
+            service.release_idle_stream.set()
+            state = states.changed(timeout=2)
+            assert state is not None
+            assert state.last_change == TelemetryEvent(0, proto.GroupTelemetry(group_id=7), "leg")
+    finally:
+        service.release_idle_stream.set()
+
+
+def test_closing_latest_state_interrupts_a_pending_read(
+    managed_server: tuple[str, ManagedHardware],
+) -> None:
+    endpoint, service = managed_server
+    service.idle_reconnect = True
+    try:
+        with Robot.connect(endpoint) as robot:
+            with robot.watch_latest_state() as states, pytest.raises(TimeoutError):
+                states.changed(timeout=0.05)
+            assert states.changed(timeout=1) is None
+    finally:
+        service.release_idle_stream.set()
 
 
 def test_ordered_camera_keeps_large_frames_and_reports_loss(

@@ -127,7 +127,9 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
         power_boards: tuple[str, ...],
         reconnect: bool,
         reconnect_delay: float,
+        retryable: frozenset[str] = frozenset({"UNAVAILABLE"}),
     ) -> None:
+        self._retryable = retryable
         self._kinds = frozenset(kinds)
         if unknown := self._kinds.difference(ALL_TELEMETRY):
             raise ValueError(f"unknown telemetry kinds: {sorted(unknown)}")
@@ -181,14 +183,14 @@ class TelemetryStream(Subscription[TelemetryEvent | TelemetryReconnected]):
                         )
                 return
             except grpc.RpcError as error:
-                if not self._reconnect or error.code() != grpc.StatusCode.UNAVAILABLE:
+                if not self._reconnect or error.code().name not in self._retryable:
                     raise
             while not self._closed.wait(self._delay):
                 try:
                     self._inventory = self._robot.refresh_inventory()
                     break
                 except RequestError as error:
-                    if error.code != "UNAVAILABLE":
+                    if error.code not in self._retryable:
                         raise
             else:
                 return

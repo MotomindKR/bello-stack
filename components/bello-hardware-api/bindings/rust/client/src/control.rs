@@ -2,13 +2,15 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::{OrderedCommandFrame, SetHandPositionsRequest};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use crate::command::{CommandReceipt, CommandStream};
-use crate::duration::requested_milliseconds;
-use crate::lease::active_health;
+use crate::duration::{check_rpc_deadline, requested_milliseconds};
+use crate::lease::{active_health, ensure_owned};
+use crate::unary::UnaryClient;
 use crate::{CommandFrame, EnumValue, Error, GroupLease, GroupState, MotorGroup};
 
 #[derive(Clone, Debug)]
@@ -20,6 +22,7 @@ pub struct ControlOptions {
     max_pending: usize,
     acknowledgement_timeout: Duration,
     task_shutdown_timeout: Duration,
+    rpc_timeout: Duration,
 }
 
 impl ControlOptions {
@@ -32,6 +35,7 @@ impl ControlOptions {
             max_pending: 1,
             acknowledgement_timeout: Duration::from_secs(1),
             task_shutdown_timeout: Duration::from_secs(1),
+            rpc_timeout: Duration::from_secs(5),
         }
     }
 
@@ -67,6 +71,13 @@ impl ControlOptions {
         self
     }
 
+    /// Sets the deadline for each lease, lifecycle, and hand-position RPC (five seconds by
+    /// default). The command stream has no deadline.
+    pub fn rpc_timeout(mut self, timeout: Duration) -> Self {
+        self.rpc_timeout = timeout;
+        self
+    }
+
     fn validate(&self) -> Result<(), Error> {
         if !(1..=tokio::sync::Semaphore::MAX_PERMITS).contains(&self.max_pending) {
             return Err(Error::InvalidArgument(
@@ -83,7 +94,7 @@ impl ControlOptions {
                 "task shutdown timeout must be positive".into(),
             ));
         }
-        Ok(())
+        check_rpc_deadline("RPC", self.rpc_timeout)
     }
 }
 
@@ -113,6 +124,9 @@ pub(crate) enum RenewalStatus {
 }
 
 /// Exclusive, automatically renewed control authority for one motor group.
+///
+/// Dropping an unreleased session inside a Tokio runtime releases its lease in the background.
+/// Outside a runtime, the lease stays held until it expires.
 pub struct ControlSession {
     group: MotorGroup,
     options: ControlOptions,
@@ -154,7 +168,7 @@ impl MotorGroup {
             requested_milliseconds(options.lease_duration, "lease duration")?;
         let lease = Arc::new(
             GroupLease::acquire(
-                self.robot.hardware.clone(),
+                UnaryClient::new(self.robot.hardware.clone(), options.rpc_timeout),
                 self.name(),
                 self.layout_fingerprint(),
                 &options.owner,
@@ -264,16 +278,17 @@ impl ControlSession {
         let milliseconds = requested_milliseconds(Some(valid_for), "hand command validity")?;
         let valid_for_ms = u32::try_from(milliseconds)
             .map_err(|_| Error::InvalidArgument("hand command validity is too large".into()))?;
-        self.group
-            .robot
-            .hardware
-            .clone()
-            .set_hand_positions(SetHandPositionsRequest {
-                name: name.into(),
-                lease_token: self.lease.token.clone(),
-                positions: positions.into(),
-                valid_for_ms,
-            })
+        self.lease
+            .rpc
+            .call(
+                SetHandPositionsRequest {
+                    name: name.into(),
+                    lease_token: self.lease.token.clone(),
+                    positions: positions.into(),
+                    valid_for_ms,
+                },
+                HardwareServiceClient::set_hand_positions,
+            )
             .await?;
         Ok(())
     }
@@ -332,8 +347,13 @@ impl ControlSession {
     /// The daemon damps a running group on release and preserves Idle, Damped, or Fault.
     pub async fn release(mut self) -> Result<(), Error> {
         self.command_stream.take();
-        self.stop_renewal().await;
-        let actual = self.lease.release().await?;
+        let _ = self.renewal_cancel.send(true);
+        let actual = release_after_renewal(
+            Arc::clone(&self.lease),
+            self.renewal_task.take(),
+            self.options.task_shutdown_timeout,
+        )
+        .await?;
         if matches!(
             actual,
             EnumValue::Known(GroupState::Idle | GroupState::Damped | GroupState::Fault)
@@ -346,20 +366,6 @@ impl ControlSession {
                 expected: GroupState::Damped,
                 actual,
             })
-        }
-    }
-
-    async fn stop_renewal(&mut self) {
-        let _ = self.renewal_cancel.send(true);
-        let Some(mut task) = self.renewal_task.take() else {
-            return;
-        };
-        if tokio::time::timeout(self.options.task_shutdown_timeout, &mut task)
-            .await
-            .is_err()
-        {
-            task.abort();
-            let _ = task.await;
         }
     }
 
@@ -408,10 +414,39 @@ impl fmt::Debug for ControlSession {
 impl Drop for ControlSession {
     fn drop(&mut self) {
         let _ = self.renewal_cancel.send(true);
-        if let Some(task) = self.renewal_task.take() {
-            task.abort();
+        self.command_stream.take();
+        let renewal = self.renewal_task.take();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) if ensure_owned(&self.lease.health).is_ok() => {
+                runtime.spawn(release_after_renewal(
+                    Arc::clone(&self.lease),
+                    renewal,
+                    self.options.task_shutdown_timeout,
+                ));
+            }
+            _ => {
+                if let Some(task) = renewal {
+                    task.abort();
+                }
+            }
         }
     }
+}
+
+async fn release_after_renewal(
+    lease: Arc<GroupLease>,
+    renewal: Option<JoinHandle<()>>,
+    shutdown_timeout: Duration,
+) -> Result<EnumValue<GroupState>, Error> {
+    if let Some(mut task) = renewal
+        && tokio::time::timeout(shutdown_timeout, &mut task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    lease.release().await
 }
 
 async fn renewal_loop(

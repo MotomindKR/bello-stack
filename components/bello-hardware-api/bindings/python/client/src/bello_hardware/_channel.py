@@ -38,13 +38,10 @@ def create_channel(
         # The socket path is a transport address, not an HTTP authority.
         options += (("grpc.default_authority", "localhost"),)
         secure = False
-    elif "://" not in endpoint:
-        target = endpoint
-        secure = False
     else:
         parsed = urlsplit(endpoint)
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("endpoint must use http://, https://, or unix:///absolute/path")
+            raise ValueError("endpoint must start with http://, https://, or unix:///absolute/path")
         if parsed.path not in {"", "/"} or parsed.query or parsed.fragment:
             raise ValueError("endpoint must not contain a path, query, or fragment")
         target = parsed.netloc

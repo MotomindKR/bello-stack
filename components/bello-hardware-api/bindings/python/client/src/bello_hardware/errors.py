@@ -32,6 +32,15 @@ class InventoryError(BelloError):
     """The hardware inventory is inconsistent."""
 
 
+class StateUnavailableError(BelloError, LookupError):
+    """No value for the name has arrived since the last reconnect, or the name is unknown."""
+
+    def __init__(self, kind: str, name: str) -> None:
+        self.kind = kind
+        self.name = name
+        super().__init__(f"dynamic state for {kind} {name!r} is not available yet")
+
+
 class InvalidTargetError(BelloError, ValueError):
     """A coordinate target or complete group frame is invalid."""
 

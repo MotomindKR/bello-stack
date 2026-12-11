@@ -11,6 +11,16 @@ pub(crate) fn requested_milliseconds(value: Option<Duration>, field: &str) -> Re
     u64::try_from(milliseconds).map_err(|_| Error::InvalidArgument(format!("{field} is too large")))
 }
 
+pub(crate) fn check_rpc_deadline(name: &str, timeout: Duration) -> Result<(), Error> {
+    // The largest gRPC timeout header is eight decimal digits in hours.
+    if timeout.is_zero() || timeout.as_secs() / 3600 > 99_999_999 {
+        return Err(Error::InvalidArgument(format!(
+            "{name} timeout must be positive and fit a gRPC deadline"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

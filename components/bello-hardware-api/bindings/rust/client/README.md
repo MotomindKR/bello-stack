@@ -22,6 +22,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 - Set `ConnectOptions::connect_timeout` for connection setup including initial inventory. Set `ConnectOptions::read_timeout` for inventory, camera catalog, and hand-state reads. Both default to five seconds.
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
+- `robot.read_power(PowerReadOptions::default()).await?` returns one snapshot per configured power board, sorted by name. Set `boards` to read only the named boards. An unknown name returns `Error::InvalidArgument`. If a board does not report within `timeout`, which defaults to five seconds, the read fails with `RpcCode::DeadlineExceeded`. For a continuous feed, subscribe to `TelemetryKind::PowerBoard` events.
 - `StateFrameOptions` sets a deadline for a complete snapshot. Leave `groups` empty to read all groups, or pass handles from `robot.group(...)`. For `imus`, use `None` for all IMUs, `Some(vec![])` to omit them, or `Some(names)` to select by name. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 
@@ -95,6 +96,10 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 | `disable().await?` | Disable the motors, return to `Ready`, and keep the lease. |
 | `recover().await?` | Recover a faulted group and return to `Ready`. |
 | `release().await?` | Release the lease. The daemon damps a running group and preserves Idle, Damped, or Fault. |
+
+Each lease, lifecycle, and `set_hand_positions` RPC has a five-second deadline. Set `ControlOptions::rpc_timeout` to change it. The command stream has no deadline.
+
+Dropping a session that you did not release stops renewal, closes the command stream, and releases the lease in the background on the current Tokio runtime. The daemon then damps a running group. A dropped session cannot report a failed release, and a runtime that shuts down first cancels the release. Await `release()` when you need the result. Outside a Tokio runtime, a dropped session keeps its lease until the lease expires.
 
 For observations in target order, pass `groups: vec![group.clone()]` to `robot.state_frame(options)` and read `frame.groups[0].motors`. To pin a trained policy to its layout, save `group.layout_fingerprint()` during setup and pass the saved value to `ControlOptions::expected_layout` before acquiring control. The SDK binds each command stream to that layout and lease.
 
