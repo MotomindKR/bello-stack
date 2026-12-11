@@ -22,6 +22,7 @@ async fn main() -> Result<(), bello_hardware_client::Error> {
 - Set `ConnectOptions::connect_timeout` for connection setup including initial inventory. Set `ConnectOptions::read_timeout` for inventory, camera catalog, and hand-state reads. Both default to five seconds.
 - Connection loads inventory. Use `robot.refresh_inventory().await?` on a mutable handle to pick up changes. Existing group handles and readers keep their snapshot.
 - `robot.hands()` lists configured hands. `robot.hand_state("left").await?` reads position and fault samples in inventory axis order.
+- `robot.read_power(PowerReadOptions::default()).await?` returns one snapshot per configured power board, sorted by name. Set `boards` to read only the named boards. An unknown name returns `Error::InvalidArgument`. If a board does not report within `timeout`, which defaults to five seconds, the read fails with `RpcCode::DeadlineExceeded`. For a continuous feed, subscribe to `TelemetryKind::PowerBoard` events.
 - `StateFrameOptions` sets a deadline for a complete snapshot. Leave `groups` empty to read all groups, or pass handles from `robot.group(...)`. For `imus`, use `None` for all IMUs, `Some(vec![])` to omit them, or `Some(names)` to select by name. Check sample ages and span when freshness matters.
 - Endpoints accept `http://`, `https://`, or `unix:///absolute/path`. For mTLS, pass `ConnectOptions::tls` a `TlsOptions` with a CA and client identity. [Transport configuration](../../../../../docs/configuration.md#grpc)
 

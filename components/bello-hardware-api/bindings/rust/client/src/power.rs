@@ -1,7 +1,9 @@
-use crate::{DeviceStatus, Error};
+use crate::duration::check_rpc_deadline;
+use crate::{DeviceStatus, Error, Robot};
 use bello_hardware_api as proto;
 pub use proto::power_board_sample::Reading as PowerReading;
-use std::collections::HashSet;
+use proto::watch_telemetry_response::Payload;
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
@@ -152,5 +154,98 @@ impl PowerBoardSnapshot {
             stale_timeout: board.stale_timeout,
             received: Instant::now(),
         })
+    }
+}
+
+/// Selects the power boards for one `Robot::read_power` call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PowerReadOptions {
+    /// Board names from inventory. An empty list selects every configured board.
+    pub boards: Vec<String>,
+    /// Time to wait for one snapshot per selected board.
+    pub timeout: Duration,
+}
+
+impl Default for PowerReadOptions {
+    fn default() -> Self {
+        Self {
+            boards: Vec::new(),
+            timeout: Duration::from_secs(5),
+        }
+    }
+}
+
+impl Robot {
+    /// Reads one snapshot per selected power board, sorted by board name. Each call opens a
+    /// telemetry stream and closes it when every board has reported. A board can report no
+    /// samples yet. Sample ages include the time since the read started.
+    pub async fn read_power(
+        &self,
+        options: PowerReadOptions,
+    ) -> Result<Vec<PowerBoardSnapshot>, Error> {
+        check_rpc_deadline("power read", options.timeout)?;
+        let configured = &self.inventory.power_boards;
+        let boards: BTreeMap<&str, &PowerBoard> = if options.boards.is_empty() {
+            configured
+                .iter()
+                .map(|(name, board)| (name.as_str(), board))
+                .collect()
+        } else {
+            options
+                .boards
+                .iter()
+                .map(|name| {
+                    configured
+                        .get_key_value(name)
+                        .map(|(name, board)| (name.as_str(), board))
+                        .ok_or_else(|| {
+                            Error::InvalidArgument(format!("unknown power board {name:?}"))
+                        })
+                })
+                .collect::<Result<_, _>>()?
+        };
+        if boards.is_empty() {
+            return Ok(Vec::new());
+        }
+        let started = Instant::now();
+        let mut request = tonic::Request::new(proto::WatchTelemetryRequest {
+            inventory_fingerprint: self.inventory.fingerprint.to_vec(),
+            include_power_boards: true,
+            power_boards: boards.keys().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        });
+        request.set_timeout(options.timeout);
+        let read = async {
+            let mut stream = self
+                .hardware
+                .clone()
+                .watch_telemetry(request)
+                .await?
+                .into_inner();
+            let mut snapshots = BTreeMap::new();
+            while snapshots.len() < boards.len() {
+                let event = stream.message().await?.ok_or_else(|| {
+                    Error::Protocol(
+                        "power telemetry stream ended before all boards responded".into(),
+                    )
+                })?;
+                let Some(Payload::PowerBoard(value)) = event.payload else {
+                    continue;
+                };
+                let (&name, board) = boards
+                    .get_key_value(value.board_name.as_str())
+                    .ok_or_else(|| Error::Protocol("unexpected power board".into()))?;
+                let mut snapshot = PowerBoardSnapshot::decode(value, board, event.monotonic_ns)?;
+                let elapsed = started.elapsed();
+                for sample in &mut snapshot.samples {
+                    sample.age_at_receipt = sample.age_at_receipt.saturating_add(elapsed);
+                }
+                snapshots.insert(name, snapshot);
+            }
+            Ok(snapshots.into_values().collect())
+        };
+        tokio::time::timeout(options.timeout, read)
+            .await
+            .map_err(|_| tonic::Status::deadline_exceeded("power board read timed out"))?
     }
 }

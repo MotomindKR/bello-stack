@@ -1,6 +1,8 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,6 +48,8 @@ struct FakeSettings {
     fail_renew: AtomicBool,
     stall_reads: AtomicBool,
     stall_lifecycle: AtomicBool,
+    withhold_power: AtomicBool,
+    open_power_streams: AtomicUsize,
     group_id: AtomicU32,
     group_layout: AtomicU8,
     group_state: AtomicI32,
@@ -81,6 +85,8 @@ impl Default for FakeHardware {
                 fail_renew: AtomicBool::new(false),
                 stall_reads: AtomicBool::new(false),
                 stall_lifecycle: AtomicBool::new(false),
+                withhold_power: AtomicBool::new(false),
+                open_power_streams: AtomicUsize::new(0),
                 group_id: AtomicU32::new(1),
                 group_layout: AtomicU8::new(3),
                 group_state: AtomicI32::new(GroupState::Idle as i32),
@@ -152,6 +158,50 @@ impl FakeHardware {
         }
     }
 
+    fn power_read(
+        &self,
+        deadline: Option<Duration>,
+        boards: Vec<String>,
+        first: WatchTelemetryResponse,
+    ) -> Result<Response<ResponseStream<WatchTelemetryResponse>>, Status> {
+        if deadline.is_none() {
+            return Err(Status::invalid_argument("missing power read deadline"));
+        }
+        self.settings
+            .open_power_streams
+            .fetch_add(1, Ordering::SeqCst);
+        let open = OpenPowerStream(Arc::clone(&self.settings));
+        let withhold = self.settings.withhold_power.load(Ordering::Relaxed);
+        Ok(Response::new(Box::pin(async_stream::stream! {
+            let _open = open;
+            yield Ok::<_, Status>(first);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !withhold {
+                for board_name in boards.into_iter().rev() {
+                    yield Ok(WatchTelemetryResponse {
+                        monotonic_ns: 48,
+                        payload: Some(Payload::PowerBoard(PowerBoardTelemetry {
+                            board_name,
+                            connection_generation: 2,
+                            samples: vec![PowerBoardSample {
+                                sequence: 9,
+                                sample_age_ms: 20,
+                                stale: false,
+                                reading: Some(power_board_sample::Reading::Battery(PowerBattery {
+                                    voltage_v: 48.0,
+                                    current_a: 1.5,
+                                    soc_percent: Some(80.0),
+                                })),
+                            }],
+                            ..Default::default()
+                        })),
+                    });
+                }
+            }
+            std::future::pending::<()>().await;
+        })))
+    }
+
     fn record_lifecycle(&self, action: &'static str, group: String, token: String) {
         self.state
             .lock()
@@ -162,6 +212,14 @@ impl FakeHardware {
                 group,
                 token,
             });
+    }
+}
+
+struct OpenPowerStream(Arc<FakeSettings>);
+
+impl Drop for OpenPowerStream {
+    fn drop(&mut self) {
+        self.0.open_power_streams.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -201,7 +259,16 @@ impl HardwareService for FakeHardware {
                 mode: HandMode::Control.into(),
                 ..Default::default()
             }],
-            power_boards: vec![],
+            power_boards: ["main_power", "aux_power"]
+                .map(|name| PowerBoardInfo {
+                    name: name.into(),
+                    serial_device: "test_serial".into(),
+                    profile: "agx".into(),
+                    stale_timeout_ms: 3_000,
+                    sync_period_ms: 1_000,
+                    status: None,
+                })
+                .into(),
             buses: vec![BusInfo {
                 name: "test_bus".into(),
                 transport: "socketcan:vcan-test".into(),
@@ -281,6 +348,7 @@ impl HardwareService for FakeHardware {
         &self,
         request: Request<WatchTelemetryRequest>,
     ) -> Result<Response<Self::WatchTelemetryStream>, Status> {
+        let deadline = grpc_timeout(&request);
         let filter = request.into_inner();
         let remapped = self.settings.remap_telemetry.load(Ordering::Relaxed);
         assert_eq!(
@@ -302,6 +370,9 @@ impl HardwareService for FakeHardware {
                 ..Default::default()
             })),
         };
+        if !filter.power_boards.is_empty() {
+            return self.power_read(deadline, filter.power_boards, group);
+        }
         let motor = WatchTelemetryResponse {
             monotonic_ns: 43,
             payload: Some(Payload::Motor(MotorTelemetry {
@@ -2084,6 +2155,125 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         assert_eq!(recorded.telemetry[1].inventory_fingerprint, vec![5; 32]);
         assert!(!recorded.telemetry[0].include_imu);
         assert_eq!(recorded.telemetry[0].groups, [GROUP]);
+    }
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn power_read_returns_one_snapshot_per_selected_board_and_closes_its_stream() {
+    use bello_hardware_client::{PowerReadOptions, PowerReading};
+
+    let server = FakeServer::start().await;
+    let robot = Robot::connect(&server.endpoint).await.unwrap();
+    let names = |snapshots: &[bello_hardware_client::PowerBoardSnapshot]| {
+        snapshots
+            .iter()
+            .map(|snapshot| snapshot.board.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let all = tokio::time::timeout(
+        Duration::from_secs(3),
+        robot.read_power(PowerReadOptions::default()),
+    )
+    .await
+    .expect("the read returns once every board has reported")
+    .unwrap();
+    assert_eq!(names(&all), ["aux_power", "main_power"]);
+    for snapshot in &all {
+        assert_eq!(snapshot.connection_generation, 2);
+        assert_eq!(snapshot.stale_timeout, Duration::from_secs(3));
+        let [sample] = snapshot.samples.as_slice() else {
+            panic!("expected one sample from {}", snapshot.board);
+        };
+        assert_eq!(
+            sample.reading,
+            PowerReading::Battery(PowerBattery {
+                voltage_v: 48.0,
+                current_a: 1.5,
+                soc_percent: Some(80.0),
+            })
+        );
+        assert!(
+            sample.age_at_receipt >= Duration::from_millis(70),
+            "{:?}",
+            sample.age_at_receipt
+        );
+    }
+    let selected = robot
+        .read_power(PowerReadOptions {
+            boards: vec!["main_power".into(), "main_power".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(names(&selected), ["main_power"]);
+
+    for options in [
+        PowerReadOptions {
+            boards: vec!["missing".into()],
+            ..Default::default()
+        },
+        PowerReadOptions {
+            timeout: Duration::ZERO,
+            ..Default::default()
+        },
+        PowerReadOptions {
+            timeout: Duration::MAX,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            robot.read_power(options).await,
+            Err(Error::InvalidArgument(_))
+        ));
+    }
+
+    server
+        .settings
+        .withhold_power
+        .store(true, Ordering::Relaxed);
+    let error = tokio::time::timeout(
+        Duration::from_secs(3),
+        robot.read_power(PowerReadOptions {
+            timeout: Duration::from_millis(100),
+            ..Default::default()
+        }),
+    )
+    .await
+    .expect("the timeout bounds a board that never reports")
+    .unwrap_err();
+    assert_eq!(error.rpc_code(), Some(RpcCode::DeadlineExceeded), "{error}");
+
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while server.settings.open_power_streams.load(Ordering::SeqCst) > 0 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await
+    .expect("every power read closes its stream");
+    {
+        let recorded = server.state.lock().unwrap();
+        let boards = recorded
+            .telemetry
+            .iter()
+            .map(|request| request.power_boards.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            boards,
+            [
+                vec!["aux_power", "main_power"],
+                vec!["main_power"],
+                vec!["aux_power", "main_power"],
+            ]
+        );
+        assert!(recorded.telemetry.iter().all(|request| {
+            request.include_power_boards
+                && !request.include_motors
+                && !request.include_imu
+                && !request.include_health
+                && !request.include_command_policy_events
+        }));
     }
     server.stop().await;
 }

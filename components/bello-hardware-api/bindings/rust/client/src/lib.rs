@@ -31,7 +31,7 @@ pub use frame::{CommandFrame, CoordinateTarget};
 pub use inventory::{BusInfo, DeviceStatus, ImuInfo, Motor, MotorLimits, SerialDeviceInfo};
 pub(crate) use lease::GroupLease;
 pub use lease::LeaseStatus;
-pub use power::{PowerBoard, PowerBoardSnapshot, PowerReading, PowerSample};
+pub use power::{PowerBoard, PowerBoardSnapshot, PowerReadOptions, PowerReading, PowerSample};
 pub use robot::{MotorGroup, Robot};
 pub use state::{
     CommandPolicySnapshot, GroupSnapshot, HealthSnapshot, ImuSnapshot, MotorSnapshot, Quaternion,
