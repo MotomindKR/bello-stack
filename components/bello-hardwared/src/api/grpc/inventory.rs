@@ -64,15 +64,11 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
             group_id: group.group_id,
             name: group.name.to_string(),
             control_rate_hz: group.control_rate_hz,
-            state: daemon
-                .groups
-                .get(&group.name)
-                .map(|handle| conversion::group_state(handle.snapshot.read().state))
-                .unwrap_or_default(),
+            state: conversion::group_state(daemon.groups[&group.name].snapshot.read().state),
             motors: group
                 .motors
                 .iter()
-                .filter_map(|name| topology.motor(name).ok())
+                .map(|name| topology.motor(name).expect("group motors are resolved"))
                 .map(|motor| MotorAddress {
                     bus: motor.spec.address.bus.to_string(),
                     id: motor.spec.address.id as u32,
@@ -101,9 +97,9 @@ pub fn list(daemon: &HardwareDaemon) -> ListHardwareResponse {
         .map(|(_, imu)| ImuInfo {
             name: imu.name.to_string(),
             serial_device: imu.serial_device.to_string(),
-            status: daemon
-                .imu(&imu.name)
-                .map(|handle| conversion::device_status(&handle.lifecycle.status())),
+            status: Some(conversion::device_status(
+                &daemon.imus[&imu.name].lifecycle.status(),
+            )),
             source_frame: imu.source_frame.clone(),
             output_frame: imu.output_frame.clone(),
         })

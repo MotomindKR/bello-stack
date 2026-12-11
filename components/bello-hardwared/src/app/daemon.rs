@@ -229,10 +229,6 @@ impl HardwareDaemon {
             .map_err(|_| anyhow!("hand target deadline elapsed"))??
     }
 
-    pub(crate) fn imu(&self, name: &ImuName) -> Option<&ImuHandle> {
-        self.imus.get(name)
-    }
-
     pub(crate) fn acquire_lease(
         &self,
         group: &GroupName,

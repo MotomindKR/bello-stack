@@ -20,6 +20,7 @@ struct CollectedGroup {
     group_id: u32,
     layout_fingerprint: [u8; 32],
     motors: Vec<TimedFeedback>,
+    updated: Instant,
     snapshot: GroupSnapshot,
 }
 
@@ -66,15 +67,18 @@ fn collect(
 ) -> Option<GetStateFrameResponse> {
     let mut group_states = Vec::with_capacity(groups.len());
     for group in groups {
+        let motors = group
+            .motors
+            .iter()
+            .map(|name| daemon.motor_feedback(name))
+            .collect::<Option<_>>()?;
+        let snapshot = daemon.groups[&group.name].snapshot.read().clone();
         group_states.push(CollectedGroup {
             group_id: group.group_id,
             layout_fingerprint: group.layout_fingerprint,
-            motors: group
-                .motors
-                .iter()
-                .map(|name| daemon.motor_feedback(name))
-                .collect::<Option<_>>()?,
-            snapshot: daemon.group(&group.name).ok()?.snapshot.read().clone(),
+            motors,
+            updated: snapshot.updated?,
+            snapshot,
         });
     }
     let imu_states = imus
@@ -82,16 +86,10 @@ fn collect(
         .map(|name| {
             Some(CollectedImu {
                 name: name.clone(),
-                sample: daemon.imu(name)?.latest()?,
+                sample: daemon.imus[name].latest()?,
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    if group_states
-        .iter()
-        .any(|group| group.snapshot.updated.is_none())
-    {
-        return None;
-    }
 
     let captured = Instant::now();
     let captured_monotonic_ns = daemon.telemetry.monotonic_ns_at(captured);
@@ -116,12 +114,8 @@ fn collect(
     let groups = group_states
         .into_iter()
         .map(|group| {
-            let updated = group
-                .snapshot
-                .updated
-                .expect("validated complete group snapshot");
             let (sample_monotonic_ns, sample_age_ns) =
-                sample_time(captured, captured_monotonic_ns, updated);
+                sample_time(captured, captured_monotonic_ns, group.updated);
             sample_times.push(sample_monotonic_ns);
             StateGroup {
                 group_id: group.group_id,
