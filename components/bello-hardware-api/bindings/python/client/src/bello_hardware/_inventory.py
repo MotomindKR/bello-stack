@@ -41,20 +41,10 @@ def _index_unique_names(messages: Iterable[Any], kind: str) -> dict[str, Any]:
     return indexed
 
 
-@dataclass(frozen=True, slots=True)
-class _GroupDefinition:
-    name: str
-    group_id: int
-    layout_fingerprint: bytes
-    control_rate_hz: float
-    initial_state: proto.GroupState
-    motors: tuple[Motor, ...]
-
-
 class Inventory:
     """Hardware metadata indexed at connection time."""
 
-    def __init__(self, response: proto.ListHardwareResponse) -> None:
+    def __init__(self, response: proto.ListHardwareResponse, robot: Robot) -> None:
         if len(response.inventory_fingerprint) != 32:
             raise InventoryError("invalid inventory fingerprint")
         self.fingerprint = response.inventory_fingerprint
@@ -109,7 +99,7 @@ class Inventory:
         group_messages = _index_unique_names(response.groups, "motor group")
         addresses: dict[tuple[str, int], Motor] = {}
         self._motor_ids: dict[int, Motor] = {}
-        self._group_ids: dict[int, _GroupDefinition] = {}
+        self._group_ids: dict[int, MotorGroup] = {}
         motors: dict[str, Motor] = {}
         self._coordinates: dict[str, Motor] = {}
         for item in _index_unique_names(response.motors, "motor").values():
@@ -155,7 +145,7 @@ class Inventory:
             addresses[address] = motor
             self._motor_ids[item.motor_id] = motor
 
-        definitions: dict[str, _GroupDefinition] = {}
+        self._groups: dict[str, MotorGroup] = {}
         for name, message in group_messages.items():
             if message.group_id == 0 or message.group_id in self._group_ids:
                 raise InventoryError(f"invalid or duplicate group ID {message.group_id}")
@@ -167,20 +157,20 @@ class Inventory:
                 if member is None or member.group != name:
                     raise InventoryError(f"invalid motor address in layout for {name!r}")
                 members.append(member)
-            definition = _GroupDefinition(
-                name,
+            group = MotorGroup(
+                robot,
                 message.group_id,
+                name,
                 message.layout_fingerprint,
                 message.control_rate_hz,
                 message.state,
                 tuple(members),
             )
-            definitions[name] = definition
-            self._group_ids[message.group_id] = definition
+            self._groups[name] = group
+            self._group_ids[message.group_id] = group
         if addresses:
             raise InventoryError("group layout omitted configured motors")
 
-        self._definitions = definitions
         self._motors = motors
 
     @property
@@ -189,35 +179,20 @@ class Inventory:
 
     @property
     def group_names(self) -> tuple[str, ...]:
-        return tuple(sorted(self._definitions))
+        return tuple(sorted(self._groups))
 
 
+@dataclass(frozen=True, slots=True, eq=False)
 class MotorGroup:
     """A configured motor group resolved from daemon inventory."""
 
-    def __init__(self, robot: Robot, inventory: Inventory, name: str) -> None:
-        self._robot = robot
-        self._definition = inventory._definitions[name]
-
-    @property
-    def name(self) -> str:
-        return self._definition.name
-
-    @property
-    def layout_fingerprint(self) -> bytes:
-        return self._definition.layout_fingerprint
-
-    @property
-    def control_rate_hz(self) -> float:
-        return self._definition.control_rate_hz
-
-    @property
-    def initial_state(self) -> proto.GroupState:
-        return self._definition.initial_state
-
-    @property
-    def motors(self) -> tuple[Motor, ...]:
-        return self._definition.motors
+    _robot: Robot
+    _group_id: int
+    name: str
+    layout_fingerprint: bytes
+    control_rate_hz: float
+    initial_state: proto.GroupState
+    motors: tuple[Motor, ...]
 
     @property
     def coordinates(self) -> tuple[str, ...]:

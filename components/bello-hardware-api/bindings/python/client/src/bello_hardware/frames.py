@@ -21,7 +21,6 @@ from .types import (
 )
 
 if TYPE_CHECKING:
-    from ._inventory import _GroupDefinition
     from .robot import Robot
 
 _STATE_FRAME_RETRY_SECONDS = 0.01
@@ -37,16 +36,16 @@ def _read_state_frame(
     if timeout is not None and (not math.isfinite(timeout) or timeout <= 0.0):
         raise ValueError("state frame timeout must be positive and finite")
     inventory = robot.inventory
-    selected: dict[int, _GroupDefinition] = {}
+    selected: dict[int, MotorGroup] = {}
     for group in groups:
         if not isinstance(group, MotorGroup):
             raise TypeError("state frame groups must be MotorGroup handles")
         if group._robot is not robot:
             raise ValueError(f"motor group {group.name!r} belongs to another robot connection")
-        current = inventory._definitions.get(group.name)
+        current = inventory._groups.get(group.name)
         if current is None or current.layout_fingerprint != group.layout_fingerprint:
             raise ProtocolError(f"unknown or changed layout for group {group.name!r}")
-        selected[current.group_id] = current
+        selected[current._group_id] = current
     layouts = selected or inventory._group_ids
     expected_imus = {imu.name for imu in inventory.imus} if imus is None else set(imus)
     request = proto.GetStateFrameRequest(
@@ -81,7 +80,7 @@ def _read_state_frame(
 def _decode_frame(
     response: proto.GetStateFrameResponse,
     *,
-    layouts: dict[int, _GroupDefinition],
+    layouts: dict[int, MotorGroup],
     expected_imus: set[str],
     received_monotonic_ns: int,
     round_trip_ns: int,

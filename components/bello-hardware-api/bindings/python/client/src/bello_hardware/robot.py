@@ -73,7 +73,8 @@ class Robot:
 
     def _fetch_inventory(self) -> Inventory:
         return Inventory(
-            self._unary("list hardware", self._stub.ListHardware, proto.ListHardwareRequest())
+            self._unary("list hardware", self._stub.ListHardware, proto.ListHardwareRequest()),
+            self,
         )
 
     def group(self, name: str | None = None) -> MotorGroup:
@@ -83,9 +84,9 @@ class Robot:
             if len(names) != 1:
                 raise ValueError(f"select one of the configured groups: {names}")
             name = names[0]
-        if name not in inventory._definitions:
+        if name not in inventory._groups:
             raise KeyError(f"unknown motor group {name!r}")
-        return MotorGroup(self, inventory, name)
+        return inventory._groups[name]
 
     def state_frame(
         self,
