@@ -114,11 +114,11 @@ class Inventory:
         self._motor_ids: dict[int, Motor] = {}
         self._group_ids: dict[int, _GroupDefinition] = {}
         motors: dict[str, Motor] = {}
-        coordinates: set[str] = set()
+        self._coordinates: dict[str, Motor] = {}
         for item in response.motors:
             if not item.name.strip() or item.name in motors:
                 raise InventoryError(f"invalid or duplicate motor {item.name!r}")
-            if not item.coordinate.strip() or item.coordinate in coordinates:
+            if not item.coordinate.strip() or item.coordinate in self._coordinates:
                 raise InventoryError(f"invalid or duplicate coordinate {item.coordinate!r}")
             if item.group not in group_messages:
                 raise InventoryError(f"motor {item.name!r} references unknown group {item.group!r}")
@@ -151,7 +151,7 @@ class Inventory:
                 item.firmware_version if item.HasField("firmware_version") else None,
             )
             motors[motor.name] = motor
-            coordinates.add(motor.coordinate)
+            self._coordinates[motor.coordinate] = motor
             address = (motor.bus, motor.id)
             if address in addresses:
                 raise InventoryError(f"duplicate motor address {address!r}")

@@ -33,6 +33,7 @@ from .errors import (
     ProtocolError,
     RequestError,
     RobotCleanupError,
+    StateUnavailableError,
 )
 from .maintenance import MaintenanceKind, MotorMaintenance
 from .power import (
@@ -51,6 +52,7 @@ from .power import (
     VoltageCurrent,
 )
 from .robot import Robot
+from .state import RobotState, StateStream
 from .streams import (
     FrameMode,
     FrameStream,
@@ -143,10 +145,13 @@ __all__ = [
     "RequestError",
     "Robot",
     "RobotCleanupError",
+    "RobotState",
     "SerialDevice",
     "StateFrameGroup",
     "StateFrameImu",
     "StateFrameMotor",
+    "StateStream",
+    "StateUnavailableError",
     "TelemetryEvent",
     "TelemetryKind",
     "TelemetryReconnected",
