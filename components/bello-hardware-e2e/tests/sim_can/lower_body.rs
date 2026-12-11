@@ -5,8 +5,9 @@ use anyhow::{Context, Result, bail};
 use bello_hardware_api::hardware_service_client::HardwareServiceClient;
 use bello_hardware_api::watch_telemetry_response::Payload;
 use bello_hardware_api::{
-    AcquireLeaseRequest, CommandResult, EnableGroupRequest, ListHardwareRequest, MotorTarget,
-    OrderedCommandFrame, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
+    AcquireLeaseRequest, CommandPolicyAction, CommandResult, EnableGroupRequest,
+    ListHardwareRequest, MotorTarget, OrderedCommandFrame, StartControlRequest, StopControlRequest,
+    WatchTelemetryRequest,
 };
 use tokio::sync::mpsc;
 use tokio::time::{Instant, sleep, timeout};
@@ -302,6 +303,7 @@ async fn wait_for_command_policy_detail(
             .context("waiting for coupled-limit telemetry")??
             .context("telemetry stream closed")?;
         if let Some(Payload::CommandPolicy(policy)) = event.payload
+            && policy.action == CommandPolicyAction::Reject as i32
             && policy.detail.contains(expected)
         {
             return Ok(());

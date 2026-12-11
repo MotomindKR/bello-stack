@@ -114,20 +114,11 @@ enum CommandPolicyCheck {
   COMMAND_POLICY_CHECK_POSITION_STEP = 2;
 }
 
-enum CommandBehavior {
-  COMMAND_BEHAVIOR_UNSPECIFIED = 0;
-  reserved 1;
-  reserved "COMMAND_BEHAVIOR_CLAMP";
-  COMMAND_BEHAVIOR_REJECT = 2;
-  COMMAND_BEHAVIOR_FAULT = 3;
-  reserved 4;
-  reserved "COMMAND_BEHAVIOR_WARN";
-}
-
-enum FaultResponse {
-  FAULT_RESPONSE_UNSPECIFIED = 0;
-  FAULT_RESPONSE_DAMPING = 1;
-  FAULT_RESPONSE_DISABLE = 2;
+enum CommandPolicyAction {
+  COMMAND_POLICY_ACTION_UNSPECIFIED = 0;
+  COMMAND_POLICY_ACTION_REJECT = 1;
+  COMMAND_POLICY_ACTION_FAULT_DAMPING = 2;
+  COMMAND_POLICY_ACTION_FAULT_DISABLE = 3;
 }
 
 enum GroupCause {
@@ -604,11 +595,12 @@ message GroupTelemetry {
 message CommandPolicyTelemetry {
   uint32 motor_id = 1;
   CommandPolicyCheck check = 2;
-  CommandBehavior behavior = 3;
+  reserved 3;
+  reserved "behavior";
   string detail = 4;
-  reserved 5, 6;
-  reserved "command_modified", "command_rejected";
-  FaultResponse fault_response = 7;
+  reserved 5, 6, 7;
+  reserved "command_modified", "command_rejected", "fault_response";
+  CommandPolicyAction action = 8;
 }
 
 message HealthTelemetry {

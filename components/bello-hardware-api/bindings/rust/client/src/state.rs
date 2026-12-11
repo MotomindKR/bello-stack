@@ -8,8 +8,7 @@ pub use bello_hardware_api::{Quaternion, Vector3};
 
 use crate::inventory::DeviceStatus;
 use crate::{
-    CommandBehavior, CommandPolicyCheck, EnumValue, Error, FaultResponse, GroupCause, GroupState,
-    Robot,
+    CommandPolicyAction, CommandPolicyCheck, EnumValue, Error, GroupCause, GroupState, Robot,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,9 +86,8 @@ pub struct CommandPolicySnapshot {
     pub group: String,
     pub motor: String,
     pub check: EnumValue<CommandPolicyCheck>,
-    pub behavior: EnumValue<CommandBehavior>,
     pub detail: String,
-    pub fault_response: EnumValue<FaultResponse>,
+    pub action: EnumValue<CommandPolicyAction>,
 }
 
 /// One telemetry update or a boundary between subscriptions.
@@ -364,9 +362,8 @@ impl TelemetryEvent {
                     group: configured.group().into(),
                     motor: configured.name().into(),
                     check,
-                    behavior: EnumValue::from_raw(policy.behavior),
                     detail: policy.detail,
-                    fault_response: EnumValue::from_raw(policy.fault_response),
+                    action: EnumValue::from_raw(policy.action),
                 })
             }
         })

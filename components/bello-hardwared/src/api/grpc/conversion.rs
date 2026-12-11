@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use tonic::Status;
 
-use crate::config::{CommandBehavior, FaultResponse};
+use crate::config::FaultResponse;
 use crate::control::{CommandPolicyCheck, GroupCause, GroupState};
 use crate::domain::{
     CommandBatch, CommandError, DeviceState, DeviceStatus, GroupName, ImpedanceCommand, LeaseToken,
@@ -89,18 +89,11 @@ fn command_check(value: CommandPolicyCheck) -> i32 {
     }) as i32
 }
 
-fn command_behavior(value: CommandBehavior) -> i32 {
-    (match value {
-        CommandBehavior::Reject => proto::CommandBehavior::Reject,
-        CommandBehavior::Fault => proto::CommandBehavior::Fault,
-    }) as i32
-}
-
-fn fault_response(value: Option<FaultResponse>) -> i32 {
-    (match value {
-        None => proto::FaultResponse::Unspecified,
-        Some(FaultResponse::Damping) => proto::FaultResponse::Damping,
-        Some(FaultResponse::Disable) => proto::FaultResponse::Disable,
+fn command_policy_action(response: Option<FaultResponse>) -> i32 {
+    (match response {
+        None => proto::CommandPolicyAction::Reject,
+        Some(FaultResponse::Damping) => proto::CommandPolicyAction::FaultDamping,
+        Some(FaultResponse::Disable) => proto::CommandPolicyAction::FaultDisable,
     }) as i32
 }
 
@@ -195,9 +188,8 @@ pub fn telemetry_event(
             proto::watch_telemetry_response::Payload::CommandPolicy(proto::CommandPolicyTelemetry {
                 motor_id: source_id,
                 check: command_check(value.check),
-                behavior: command_behavior(value.behavior),
                 detail: value.detail,
-                fault_response: fault_response(value.response),
+                action: command_policy_action(value.response),
             })
         }
         TelemetryPayload::Health(value) => {

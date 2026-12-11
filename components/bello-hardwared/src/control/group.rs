@@ -1017,7 +1017,6 @@ impl GroupController {
                 group: self.spec.name.clone(),
                 motor: motor.clone(),
                 check: issue.check,
-                behavior: issue.behavior,
                 detail: issue.detail.clone(),
                 response,
             }));

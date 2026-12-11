@@ -1,5 +1,5 @@
 use super::{DeviceStatus, GroupName, ImuName, MotorName};
-use crate::config::{CommandBehavior, FaultResponse};
+use crate::config::FaultResponse;
 use crate::control::CommandPolicyCheck;
 use crate::control::{GroupCause, GroupState};
 
@@ -42,7 +42,6 @@ pub struct CommandPolicyTelemetry {
     pub group: GroupName,
     pub motor: MotorName,
     pub check: CommandPolicyCheck,
-    pub behavior: CommandBehavior,
     pub detail: String,
     pub response: Option<FaultResponse>,
 }
