@@ -186,6 +186,7 @@ pub async fn run(
             inventory_fingerprint: hardware.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
+            include_groups: true,
             include_health: true,
             include_command_policy_events: true,
             ..Default::default()

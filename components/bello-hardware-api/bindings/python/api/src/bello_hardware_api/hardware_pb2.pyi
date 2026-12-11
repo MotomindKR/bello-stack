@@ -834,7 +834,7 @@ class StreamCommandsResponse(_message.Message):
     def __init__(self, sequence: _Optional[int] = ..., result: _Optional[_Union[CommandResult, str]] = ..., detail: _Optional[str] = ..., state: _Optional[_Union[GroupState, str]] = ...) -> None: ...
 
 class WatchTelemetryRequest(_message.Message):
-    __slots__ = ("inventory_fingerprint", "groups", "include_motors", "include_imu", "include_health", "imus", "include_command_policy_events", "include_power_boards", "power_boards")
+    __slots__ = ("inventory_fingerprint", "groups", "include_motors", "include_imu", "include_health", "imus", "include_command_policy_events", "include_power_boards", "power_boards", "include_groups")
     INVENTORY_FINGERPRINT_FIELD_NUMBER: _ClassVar[int]
     GROUPS_FIELD_NUMBER: _ClassVar[int]
     INCLUDE_MOTORS_FIELD_NUMBER: _ClassVar[int]
@@ -844,6 +844,7 @@ class WatchTelemetryRequest(_message.Message):
     INCLUDE_COMMAND_POLICY_EVENTS_FIELD_NUMBER: _ClassVar[int]
     INCLUDE_POWER_BOARDS_FIELD_NUMBER: _ClassVar[int]
     POWER_BOARDS_FIELD_NUMBER: _ClassVar[int]
+    INCLUDE_GROUPS_FIELD_NUMBER: _ClassVar[int]
     inventory_fingerprint: bytes
     groups: _containers.RepeatedScalarFieldContainer[str]
     include_motors: bool
@@ -853,7 +854,8 @@ class WatchTelemetryRequest(_message.Message):
     include_command_policy_events: bool
     include_power_boards: bool
     power_boards: _containers.RepeatedScalarFieldContainer[str]
-    def __init__(self, inventory_fingerprint: _Optional[bytes] = ..., groups: _Optional[_Iterable[str]] = ..., include_motors: _Optional[bool] = ..., include_imu: _Optional[bool] = ..., include_health: _Optional[bool] = ..., imus: _Optional[_Iterable[str]] = ..., include_command_policy_events: _Optional[bool] = ..., include_power_boards: _Optional[bool] = ..., power_boards: _Optional[_Iterable[str]] = ...) -> None: ...
+    include_groups: bool
+    def __init__(self, inventory_fingerprint: _Optional[bytes] = ..., groups: _Optional[_Iterable[str]] = ..., include_motors: _Optional[bool] = ..., include_imu: _Optional[bool] = ..., include_health: _Optional[bool] = ..., imus: _Optional[_Iterable[str]] = ..., include_command_policy_events: _Optional[bool] = ..., include_power_boards: _Optional[bool] = ..., power_boards: _Optional[_Iterable[str]] = ..., include_groups: _Optional[bool] = ...) -> None: ...
 
 class MotorTelemetry(_message.Message):
     __slots__ = ("motor_id", "position", "velocity", "torque", "temperature", "fault_bits", "mode_status", "feedback_age_ms")

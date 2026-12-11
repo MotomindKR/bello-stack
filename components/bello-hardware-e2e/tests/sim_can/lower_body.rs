@@ -85,6 +85,7 @@ async fn canonical_lower_body_enforces_coupled_ankle_limits_over_two_buses() -> 
             inventory_fingerprint: inventory.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
+            include_groups: false,
             include_imu: false,
             include_health: false,
             imus: Vec::new(),

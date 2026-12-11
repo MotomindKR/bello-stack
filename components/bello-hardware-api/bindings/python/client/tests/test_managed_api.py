@@ -53,7 +53,8 @@ class ManagedHardware(FakeHardware, rpc.MotorConfigurationServiceServicer):
                 context.abort(grpc.StatusCode.UNAVAILABLE, "subscription rejected")
             context.send_initial_metadata(())
             self.release_idle_stream.wait(timeout=5)
-        yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7))
+        if request.include_groups:
+            yield proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7))
         yield proto.WatchTelemetryResponse(
             monotonic_ns=10,
             motor=proto.MotorTelemetry(motor_id=self.inventory.motors[0].motor_id, position=0.25),
@@ -215,11 +216,8 @@ def test_command_policy_subscription_resolves_motor_and_group_names(
         ),
     ]
     service.telemetry_replies = [
-        proto.WatchTelemetryResponse(group=proto.GroupTelemetry(group_id=7)),
-        *(
-            proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
-            for i, policy in enumerate(policies, start=10)
-        ),
+        proto.WatchTelemetryResponse(monotonic_ns=i, command_policy=policy)
+        for i, policy in enumerate(policies, start=10)
     ]
     with (
         Robot.connect(endpoint) as robot,

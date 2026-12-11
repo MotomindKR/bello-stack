@@ -68,7 +68,9 @@ fn selected(filter: &WatchTelemetryRequest, payload: &TelemetryPayload) -> bool 
         TelemetryPayload::Imu(value) => {
             filter.include_imu && selects(&filter.imus, value.imu.as_str())
         }
-        TelemetryPayload::Group(value) => selects(&filter.groups, value.group.as_str()),
+        TelemetryPayload::Group(value) => {
+            filter.include_groups && selects(&filter.groups, value.group.as_str())
+        }
         TelemetryPayload::CommandPolicy(value) => {
             filter.include_command_policy_events && selects(&filter.groups, value.group.as_str())
         }

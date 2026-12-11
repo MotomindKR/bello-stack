@@ -541,6 +541,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
             inventory_fingerprint: hardware.inventory_fingerprint,
             groups: vec![GROUP.into()],
             include_motors: true,
+            include_groups: false,
             include_imu: false,
             include_health: false,
             imus: Vec::new(),

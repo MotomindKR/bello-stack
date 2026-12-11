@@ -162,7 +162,6 @@ impl FakeHardware {
         &self,
         deadline: Option<Duration>,
         boards: Vec<String>,
-        first: WatchTelemetryResponse,
     ) -> Result<Response<ResponseStream<WatchTelemetryResponse>>, Status> {
         if deadline.is_none() {
             return Err(Status::invalid_argument("missing power read deadline"));
@@ -174,11 +173,10 @@ impl FakeHardware {
         let withhold = self.settings.withhold_power.load(Ordering::Relaxed);
         Ok(Response::new(Box::pin(async_stream::stream! {
             let _open = open;
-            yield Ok::<_, Status>(first);
             tokio::time::sleep(Duration::from_millis(50)).await;
             if !withhold {
                 for board_name in boards.into_iter().rev() {
-                    yield Ok(WatchTelemetryResponse {
+                    yield Ok::<_, Status>(WatchTelemetryResponse {
                         monotonic_ns: 48,
                         payload: Some(Payload::PowerBoard(PowerBoardTelemetry {
                             board_name,
@@ -357,6 +355,9 @@ impl HardwareService for FakeHardware {
                 return Err(status);
             }
         }
+        if !filter.power_boards.is_empty() {
+            return self.power_read(deadline, filter.power_boards);
+        }
         let group = WatchTelemetryResponse {
             monotonic_ns: 42,
             payload: Some(Payload::Group(GroupTelemetry {
@@ -365,9 +366,6 @@ impl HardwareService for FakeHardware {
                 ..Default::default()
             })),
         };
-        if !filter.power_boards.is_empty() {
-            return self.power_read(deadline, filter.power_boards, group);
-        }
         let motor = WatchTelemetryResponse {
             monotonic_ns: 43,
             payload: Some(Payload::Motor(MotorTelemetry {
@@ -378,7 +376,10 @@ impl HardwareService for FakeHardware {
                 ..Default::default()
             })),
         };
-        let mut events = vec![Ok(group)];
+        let mut events = Vec::new();
+        if filter.include_groups {
+            events.push(Ok(group));
+        }
         if filter.include_motors {
             events.push(Ok(motor));
         }
@@ -2171,6 +2172,7 @@ async fn telemetry_selects_events_preserves_loss_and_reports_reconnect() {
         assert_eq!(recorded.telemetry[0].inventory_fingerprint, vec![4; 32]);
         assert_eq!(recorded.telemetry[1].inventory_fingerprint, vec![5; 32]);
         assert!(!recorded.telemetry[0].include_imu);
+        assert!(!recorded.telemetry[0].include_groups);
         assert_eq!(recorded.telemetry[0].groups, [GROUP]);
     }
     server.stop().await;

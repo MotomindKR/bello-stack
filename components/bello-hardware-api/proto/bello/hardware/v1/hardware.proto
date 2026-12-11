@@ -553,6 +553,7 @@ message WatchTelemetryRequest {
   bool include_command_policy_events = 6;
   bool include_power_boards = 7;
   repeated string power_boards = 8;
+  bool include_groups = 10;
 }
 
 message MotorTelemetry {

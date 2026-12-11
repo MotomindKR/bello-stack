@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use bello_hardware_api::{
-    WatchTelemetryRequest, WatchTelemetryResponse, watch_telemetry_response::Payload,
-};
+use bello_hardware_api::{WatchTelemetryRequest, WatchTelemetryResponse};
 
 use crate::error::is_unavailable;
 use crate::{Error, Robot, TelemetryEvent};
@@ -44,7 +42,6 @@ impl Default for TelemetryOptions {
 pub struct TelemetryStream {
     pub(crate) robot: Robot,
     request: WatchTelemetryRequest,
-    include_groups: bool,
     reconnect: Option<Duration>,
     timeout: Option<Duration>,
     stream: Option<tonic::Streaming<WatchTelemetryResponse>>,
@@ -74,13 +71,13 @@ impl TelemetryStream {
                 "telemetry reconnect delay must be positive".into(),
             ));
         }
-        let include_groups = options.kinds.contains(&TelemetryKind::Group);
         let request = WatchTelemetryRequest {
             inventory_fingerprint: Vec::new(),
             groups: options.groups,
             imus: options.imus,
             power_boards: options.power_boards,
             include_motors: options.kinds.contains(&TelemetryKind::Motor),
+            include_groups: options.kinds.contains(&TelemetryKind::Group),
             include_imu: options.kinds.contains(&TelemetryKind::Imu),
             include_health: options.kinds.contains(&TelemetryKind::Health),
             include_command_policy_events: options.kinds.contains(&TelemetryKind::CommandPolicy),
@@ -89,7 +86,6 @@ impl TelemetryStream {
         let mut subscription = Self {
             robot: robot.clone(),
             request,
-            include_groups,
             reconnect: options.reconnect,
             timeout,
             stream: None,
@@ -126,12 +122,6 @@ impl TelemetryStream {
             if let Some(stream) = &mut self.stream {
                 match stream.message().await {
                     Ok(Some(message)) => {
-                        // WatchTelemetry always includes selected groups' lifecycle events.
-                        if !self.include_groups
-                            && matches!(message.payload, Some(Payload::Group(_)))
-                        {
-                            continue;
-                        }
                         return TelemetryEvent::decode(&self.robot, message).map(Some);
                     }
                     Ok(None) => return Ok(None),
