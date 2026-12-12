@@ -24,8 +24,9 @@ pub struct AdditionalInertia {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JointDynamics {
-    pub damping: f64,
-    pub armature: f64,
+    pub damping: Option<f64>,
+    pub armature: Option<f64>,
+    pub frictionloss: Option<f64>,
     #[serde(default)]
     pub limit_margin: f64,
     pub limit_time_constant: Option<f64>,
@@ -63,11 +64,26 @@ pub(crate) fn apply_physics(spec: &mut MjSpec, config: &PhysicsConfig) -> Result
             .with_inertia(diagonal);
         mass += inertia.mass_kg;
     }
+    for [a, b] in &config.collision_exclusions {
+        ensure!(
+            a != b && spec.body(a).is_some() && spec.body(b).is_some(),
+            "invalid collision exclusion"
+        );
+        let exclude = spec.add_exclude();
+        exclude.set_bodyname1(a);
+        exclude.set_bodyname2(b);
+    }
+    Ok(mass)
+}
+
+pub(crate) fn apply_joint_dynamics(spec: &mut MjSpec, config: &PhysicsConfig) -> Result<()> {
     for (name, dynamics) in &config.joint_dynamics {
         ensure!(
-            [dynamics.damping, dynamics.armature, dynamics.limit_margin]
-                .iter()
-                .all(|v| v.is_finite() && *v >= 0.),
+            [dynamics.damping, dynamics.armature, dynamics.frictionloss]
+                .into_iter()
+                .flatten()
+                .chain([dynamics.limit_margin])
+                .all(|v| v.is_finite() && v >= 0.),
             "invalid joint dynamics for {name}"
         );
         let joint = spec
@@ -87,19 +103,16 @@ pub(crate) fn apply_physics(spec: &mut MjSpec, config: &PhysicsConfig) -> Result
             );
             joint.with_solref_limit([seconds, 1.]);
         }
-        joint
-            .with_damping([dynamics.damping, 0., 0.])
-            .with_armature(dynamics.armature)
-            .with_margin(dynamics.limit_margin);
+        if let Some(damping) = dynamics.damping {
+            joint.with_damping([damping, 0., 0.]);
+        }
+        if let Some(armature) = dynamics.armature {
+            joint.with_armature(armature);
+        }
+        if let Some(frictionloss) = dynamics.frictionloss {
+            joint.with_frictionloss(frictionloss);
+        }
+        joint.with_margin(dynamics.limit_margin);
     }
-    for [a, b] in &config.collision_exclusions {
-        ensure!(
-            a != b && spec.body(a).is_some() && spec.body(b).is_some(),
-            "invalid collision exclusion"
-        );
-        let exclude = spec.add_exclude();
-        exclude.set_bodyname1(a);
-        exclude.set_bodyname2(b);
-    }
-    Ok(mass)
+    Ok(())
 }

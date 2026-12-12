@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::Simulation;
 use crate::model_linkage::{RodClosure, add_dual_cranks, add_grippers};
 pub use crate::model_physics::PhysicsConfig;
-use crate::model_physics::apply_physics;
+use crate::model_physics::{apply_joint_dynamics, apply_physics};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -382,20 +382,6 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     }
     let payload_mass = add_payloads(&mut spec, &config.payloads)?;
     let mut closures = add_dual_cranks(&mut spec, &description, &mut initial_positions)?;
-    let crank_drives = description
-        .dual_cranks()
-        .iter()
-        .flat_map(|linkage| linkage.rods.iter().map(|rod| &rod.coordinate));
-    for drive in crank_drives.chain(
-        description
-            .slider_cranks()
-            .iter()
-            .map(|linkage| &linkage.driver),
-    ) {
-        spec.joint_mut(drive)
-            .with_context(|| format!("missing crank drive {drive}"))?
-            .with_armature(0.02);
-    }
     let extra_mass = apply_physics(&mut spec, &config.physics)?;
     closures.extend(add_grippers(&mut spec, &description, &initial_positions)?);
     ensure!(
@@ -519,7 +505,21 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         actuator.set_trntype(kind);
         actuator.set_target(target);
         actuator.set_ctrllimited(MjtLimited::mjLIMITED_FALSE);
+        if kind == MjtTrn::mjTRN_TENDON {
+            spec.tendon_mut(target)
+                .context("missing motor tendon")?
+                .with_armature(hardware.armature_kg_m2)
+                .with_damping([hardware.damping_nm_s_per_rad, 0., 0.])
+                .with_frictionloss(hardware.friction_nm);
+        } else {
+            spec.joint_mut(target)
+                .context("missing motor joint")?
+                .with_armature(hardware.armature_kg_m2)
+                .with_damping([hardware.damping_nm_s_per_rad, 0., 0.])
+                .with_frictionloss(hardware.friction_nm);
+        }
     }
+    apply_joint_dynamics(&mut spec, &config.physics)?;
     ensure!(
         covered.iter().map(String::as_str).collect::<BTreeSet<_>>() == moving,
         "motors do not cover every movable URDF joint"
@@ -1285,6 +1285,48 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         let orientation = robot.simulation.sensor::<4>("imu_orientation").unwrap();
         assert!((orientation[0] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
         assert!((orientation[3] - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn motor_targets_carry_catalog_rotor_dynamics() {
+        let (_dir, fixture) = fixture();
+        let mini = ModelConfig::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("config/bello_mini.yaml"),
+        )
+        .unwrap();
+        for config in [fixture, mini] {
+            let robot = build(&config, None).unwrap();
+            let model = robot.simulation.data.model();
+            for motor in &robot.hardware.motors {
+                let expected = model_limits(&motor.model).unwrap().hardware.unwrap();
+                let actuator = robot.coordinates[&motor.coordinate].actuator;
+                let target = model.actuator_trnid()[actuator][0] as usize;
+                let actual = if model.actuator_trntype()[actuator] == MjtTrn::mjTRN_TENDON {
+                    [
+                        model.tendon_armature()[target],
+                        model.tendon_damping()[target],
+                        model.tendon_frictionloss()[target],
+                    ]
+                } else {
+                    let dof = model.jnt_dofadr()[target] as usize;
+                    [
+                        model.dof_armature()[dof],
+                        model.dof_damping()[dof],
+                        model.dof_frictionloss()[dof],
+                    ]
+                };
+                assert_eq!(
+                    actual,
+                    [
+                        expected.armature_kg_m2,
+                        expected.damping_nm_s_per_rad,
+                        expected.friction_nm,
+                    ],
+                    "{}",
+                    motor.coordinate
+                );
+            }
+        }
     }
 
     #[test]
