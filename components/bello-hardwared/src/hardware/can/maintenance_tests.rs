@@ -100,14 +100,17 @@ runtime:
         Arc::new(AtomicU64::new(1)),
         Arc::new(AtomicBool::new(false)),
     );
-    periodic.publish(
-        vec![CanFrame {
-            id: 3,
-            data: [3; 8],
-        }],
-        Instant::now() + Duration::from_secs(1),
-        1,
-    );
+    assert!(matches!(
+        periodic.publish(
+            vec![CanFrame {
+                id: 3,
+                data: [3; 8],
+            }],
+            Instant::now() + Duration::from_secs(1),
+            1,
+        ),
+        Err(BusError::Maintenance { .. })
+    ));
 
     let request = Frame {
         id: 0x0b00fd01,

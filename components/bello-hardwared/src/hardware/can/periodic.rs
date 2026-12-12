@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
 
-use super::{BusAccess, BusGeneration, CanFrame};
+use super::{BusAccess, BusError, BusGeneration, CanFrame};
 use crate::domain::{BusName, GroupName};
 
 // Allow isolated missed slots, but revoke targets after four refresh periods
@@ -42,9 +42,14 @@ struct Slot {
     last_sent: Option<Instant>,
     fault: Option<String>,
     missed_slots: u64,
+    new_target: bool,
 }
 
-/// One latest-target slot per group on a bus. Only the TX worker advances its clock.
+/// One latest-target slot per group on a bus. A published target is due at
+/// once. TX repeats the latest target every period, but a new target's first
+/// repeat waits two periods. A client streaming near the refresh rate then
+/// never gets a repeat just before its next target, so the bus carries at most
+/// the faster of the client rate and the refresh rate.
 #[derive(Clone)]
 pub(crate) struct PeriodicControl {
     group: GroupName,
@@ -79,8 +84,13 @@ impl PeriodicControl {
         }
     }
 
-    pub(crate) fn publish(&self, frames: Vec<CanFrame>, expires_at: Instant, generation: u64) {
-        self.publish_with_clock(frames, expires_at, generation, Instant::now);
+    pub(crate) fn publish(
+        &self,
+        frames: Vec<CanFrame>,
+        expires_at: Instant,
+        generation: u64,
+    ) -> Result<(), BusError> {
+        self.publish_with_clock(frames, expires_at, generation, Instant::now)
     }
 
     pub(super) fn publish_with_clock(
@@ -89,7 +99,7 @@ impl PeriodicControl {
         expires_at: Instant,
         generation: u64,
         clock: impl Fn() -> Instant,
-    ) {
+    ) -> Result<(), BusError> {
         let started = clock();
         let mut slot = self.slot.lock();
         let Some((bus_generation, _)) = self
@@ -97,7 +107,9 @@ impl PeriodicControl {
             .ordinary_traffic()
             .filter(|(_, window)| window.accepts(started))
         else {
-            return;
+            return Err(BusError::Maintenance {
+                bus: self.bus.clone(),
+            });
         };
         self.discard_old_targets(&mut slot, Some(bus_generation));
         // Updates share the activation guard, so revocation also cancels a
@@ -115,13 +127,14 @@ impl PeriodicControl {
             shutdown: self.shutdown.clone(),
             permitted,
         }));
-        if slot.next_tick.is_none() {
-            let now = clock();
-            slot.next_tick = Some(now);
-            slot.last_sent = Some(now);
-        }
+        // An overdue repeat keeps its due time so missed slots are still counted.
+        let now = clock();
+        slot.next_tick = Some(slot.next_tick.map_or(now, |due| due.min(now)));
+        slot.last_sent.get_or_insert(now);
+        slot.new_target = true;
         drop(slot);
         let _ = self.wake.try_send(());
+        Ok(())
     }
 
     pub(crate) fn revoke(&self) {
@@ -204,8 +217,12 @@ impl PeriodicControl {
         let late = now.duration_since(due);
         let skipped = (late.as_nanos() / self.period.as_nanos()).min(u64::MAX as u128) as u64;
         slot.missed_slots = slot.missed_slots.saturating_add(skipped);
-        let remainder = late.as_nanos() % self.period.as_nanos();
-        slot.next_tick = Some(now + self.period - Duration::from_nanos(remainder as u64));
+        let periods = if std::mem::take(&mut slot.new_target) {
+            2
+        } else {
+            1
+        };
+        slot.next_tick = Some(now + self.period * periods);
         if skipped != 0 {
             tracing::warn!(bus=%self.bus, group=%self.group, skipped_slots=skipped,
                 total_missed_slots=slot.missed_slots, lateness_us=late.as_micros() as u64,
@@ -246,6 +263,8 @@ impl PeriodicControl {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
     use crossbeam_channel::bounded;
 
@@ -265,7 +284,9 @@ mod tests {
     }
 
     fn publish(control: &PeriodicControl, id: u32, deadline: Instant) {
-        control.publish(vec![CanFrame { id, data: [0; 8] }], deadline, 1);
+        control
+            .publish(vec![CanFrame { id, data: [0; 8] }], deadline, 1)
+            .unwrap();
     }
 
     #[test]
@@ -281,17 +302,39 @@ mod tests {
     }
 
     #[test]
-    fn latest_targets_replace_pending_without_resetting_clock_or_silence_watchdog() {
+    fn latest_targets_are_due_at_once_without_resetting_the_silence_watchdog() {
         let (control, _, _) = control();
-        let deadline = Instant::now() + Duration::from_secs(1);
-        publish(&control, 1, deadline);
-        let due = control.next_tick(Instant::now()).unwrap();
-        publish(&control, 2, deadline);
-        assert_eq!(control.next_tick(due), Some(due));
-        assert_eq!(control.take_due(due).unwrap().frames[0].id, 2);
-        publish(&control, 3, deadline);
-        assert!(control.failure(due + Duration::from_millis(40)).is_some());
-        assert!(control.take_due(due + Duration::from_millis(40)).is_none());
+        let clock = Cell::new(Instant::now());
+        let start = clock.get();
+        let at = |ms| start + Duration::from_millis(ms);
+        let publish = |id| {
+            let frames = vec![CanFrame { id, data: [0; 8] }];
+            control
+                .publish_with_clock(frames, at(1_000), 1, || clock.get())
+                .unwrap();
+        };
+        publish(1);
+        assert_eq!(control.take_due(start).unwrap().frames[0].id, 1);
+        control.sent(start);
+        assert!(control.take_due(at(19)).is_none());
+
+        clock.set(at(3));
+        publish(2);
+        assert_eq!(control.take_due(at(3)).unwrap().frames[0].id, 2);
+        control.sent(at(3));
+        assert_eq!(control.next_tick(at(3)), Some(at(23)));
+        assert!(control.take_due(at(22)).is_none());
+        assert_eq!(control.take_due(at(23)).unwrap().frames[0].id, 2);
+        control.sent(at(23));
+        assert_eq!(control.next_tick(at(23)), Some(at(33)));
+
+        for ms in [30, 45, 60] {
+            clock.set(at(ms));
+            publish(3);
+        }
+        assert!(control.failure(at(62)).is_none());
+        assert!(control.failure(at(63)).is_some());
+        assert!(control.take_due(at(63)).is_none());
     }
 
     #[test]
@@ -306,7 +349,7 @@ mod tests {
         assert!(control.take_due(late).is_none());
         assert_eq!(
             control.next_tick(late),
-            Some(due + Duration::from_millis(30))
+            Some(late + Duration::from_millis(20))
         );
         assert!(control.failure(late).is_none());
     }
@@ -348,11 +391,11 @@ mod tests {
     #[test]
     fn repeats_keep_original_expiry_and_expiry_is_not_a_transport_fault() {
         let (control, _, _) = control();
-        let deadline = Instant::now() + Duration::from_millis(30);
+        let deadline = Instant::now() + Duration::from_millis(40);
         publish(&control, 1, deadline);
         let due = control.next_tick(Instant::now()).unwrap();
-        for tick in 0..3 {
-            let now = due + Duration::from_millis(tick * 10);
+        for ms in [0, 20, 30] {
+            let now = due + Duration::from_millis(ms);
             assert_eq!(control.take_due(now).unwrap().expires_at, deadline);
             control.sent(now);
         }

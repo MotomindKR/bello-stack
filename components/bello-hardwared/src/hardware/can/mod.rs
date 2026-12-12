@@ -97,10 +97,6 @@ pub(crate) enum BusError {
     Unavailable { bus: BusName, state: DeviceState },
     #[error("bus {bus} ordinary traffic interrupted by maintenance")]
     Maintenance { bus: BusName },
-    #[error("bus {bus} control batch expired before transmission")]
-    ControlBatchExpired { bus: BusName },
-    #[error("group {group} started a new control batch before completing the previous batch")]
-    ControlBatchInterrupted { group: GroupName },
     #[error("bus {bus} {kind} batch expired before transmission")]
     PriorityBatchExpired {
         bus: BusName,
@@ -123,9 +119,10 @@ pub(crate) enum BusError {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PriorityBatchKind {
-    /// Ordered ahead of control traffic without invalidating it.
+    /// Ordered ahead of control targets.
     Configuration,
-    /// Ordered ahead of control traffic and discards every queued control batch.
+    /// Ordered ahead of configuration and control targets. The group revokes
+    /// its targets before it submits one.
     SafetyBarrier,
 }
 
@@ -138,12 +135,6 @@ impl std::fmt::Display for PriorityBatchKind {
     }
 }
 
-pub(super) struct ControlBatch {
-    generation: BusGeneration,
-    pub(super) frames: Vec<CanFrame>,
-    pub(super) expires_at: Instant,
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum BatchFailure {
     Maintenance,
@@ -153,7 +144,6 @@ pub(super) enum BatchFailure {
 
 pub(super) struct PriorityBatch {
     generation: BusGeneration,
-    pub(super) kind: PriorityBatchKind,
     pub(super) frames: Vec<CanFrame>,
     pub(super) expires_at: Instant,
     pub(super) completion: std_mpsc::SyncSender<Result<(), BatchFailure>>,
@@ -165,7 +155,6 @@ pub(super) struct BusTxQueues {
     maintenance: Receiver<MaintenanceRequest>,
     pub(super) safety: Receiver<PriorityBatch>,
     pub(super) configuration: Receiver<PriorityBatch>,
-    pub(super) control: Receiver<ControlBatch>,
     pub(super) periodic: Arc<Mutex<BTreeMap<GroupName, PeriodicControl>>>,
     standard: Receiver<StandardWrite>,
     pub(super) wake: Receiver<()>,
@@ -206,7 +195,6 @@ pub(crate) struct BusHandle {
     lifecycle: DeviceLifecycle,
     access: Arc<BusAccess>,
     maintenance_tx: Sender<MaintenanceRequest>,
-    control_tx: Sender<ControlBatch>,
     configuration_tx: Sender<PriorityBatch>,
     safety_tx: Sender<PriorityBatch>,
     standard_tx: Sender<StandardWrite>,
@@ -297,46 +285,6 @@ impl BusHandle {
         self.lifecycle.status()
     }
 
-    pub(crate) fn enqueue_control_batch(
-        &self,
-        frames: Vec<CanFrame>,
-        started: Instant,
-        expires_at: Instant,
-    ) -> Result<(), BusError> {
-        let (generation, _) = self
-            .access
-            .ordinary_traffic()
-            .filter(|(_, window)| window.accepts(started))
-            .ok_or_else(|| self.maintenance_error())?;
-        self.ensure_online()?;
-        if frames.is_empty() {
-            return Ok(());
-        }
-        let Some(enqueue_by) = expires_at.checked_sub(self.spec.control_batch_budget(frames.len()))
-        else {
-            return Err(BusError::ControlBatchExpired {
-                bus: self.spec.name.clone(),
-            });
-        };
-        enqueue_control(
-            &self.control_tx,
-            ControlBatch {
-                generation,
-                frames,
-                expires_at,
-            },
-            enqueue_by,
-        )
-        .map_err(|error| match error {
-            crossbeam_channel::SendTimeoutError::Timeout(_) => BusError::ControlBatchExpired {
-                bus: self.spec.name.clone(),
-            },
-            crossbeam_channel::SendTimeoutError::Disconnected(_) => BusError::Disconnected {
-                bus: self.spec.name.clone(),
-            },
-        })
-    }
-
     pub(crate) fn enqueue_configuration_batch(
         &self,
         window: FeedbackWindow,
@@ -389,7 +337,6 @@ impl BusHandle {
         queue
             .try_send(PriorityBatch {
                 generation,
-                kind,
                 frames,
                 expires_at,
                 completion,
@@ -411,21 +358,7 @@ impl BusHandle {
     }
 }
 
-fn enqueue_control(
-    queue: &Sender<ControlBatch>,
-    batch: ControlBatch,
-    enqueue_by: Instant,
-) -> Result<(), crossbeam_channel::SendTimeoutError<ControlBatch>> {
-    if Instant::now() >= enqueue_by {
-        return Err(crossbeam_channel::SendTimeoutError::Timeout(batch));
-    }
-    // Give the TX worker a chance to drain after scheduler jitter, but reserve
-    // the wire budget inside the original deadline. Never grow the queue.
-    queue.send_deadline(batch, enqueue_by)
-}
-
-fn control_queue_capacity(topology: &ResolvedTopology, bus: &BusName) -> usize {
-    // Each group contributes at most one atomic batch to a bus per control tick.
+fn priority_queue_capacity(topology: &ResolvedTopology, bus: &BusName) -> usize {
     topology
         .groups()
         .filter(|(_, group)| {
@@ -436,7 +369,7 @@ fn control_queue_capacity(topology: &ResolvedTopology, bus: &BusName) -> usize {
             })
         })
         .count()
-        .max(1)
+        .max(4)
 }
 
 pub(crate) struct BusManager {
@@ -465,9 +398,7 @@ impl BusManager {
             threads: Vec::new(),
         };
         for (_, bus) in topology.buses() {
-            let control_capacity = control_queue_capacity(topology, &bus.name);
-            let (control_tx, control_rx) = bounded(control_capacity);
-            let priority_capacity = control_capacity.max(4);
+            let priority_capacity = priority_queue_capacity(topology, &bus.name);
             let (configuration_tx, configuration_rx) = bounded(priority_capacity);
             let (safety_tx, safety_rx) = bounded(priority_capacity);
             let (standard_tx, standard_rx) = bounded(4);
@@ -488,7 +419,6 @@ impl BusManager {
                     lifecycle: lifecycle.clone(),
                     access: access.clone(),
                     maintenance_tx,
-                    control_tx,
                     configuration_tx,
                     safety_tx,
                     standard_tx,
@@ -514,7 +444,6 @@ impl BusManager {
                                     standard: standard_rx,
                                     safety: safety_rx,
                                     configuration: configuration_rx,
-                                    control: control_rx,
                                     periodic,
                                     wake: wake_rx,
                                 },
@@ -570,51 +499,6 @@ impl Drop for BusManager {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn batch(id: u32) -> ControlBatch {
-        ControlBatch {
-            generation: BusGeneration::INITIAL,
-            frames: vec![CanFrame { id, data: [0; 8] }],
-            expires_at: Instant::now() + std::time::Duration::from_secs(1),
-        }
-    }
-
-    #[test]
-    fn control_enqueue_waits_for_transient_backpressure_without_growing_queue() {
-        let (tx, rx) = bounded(1);
-        tx.send(batch(1)).unwrap();
-        let worker = thread::spawn(move || {
-            assert_eq!(rx.recv().unwrap().frames[0].id, 1);
-            assert_eq!(rx.recv().unwrap().frames[0].id, 2);
-        });
-        assert!(
-            enqueue_control(
-                &tx,
-                batch(2),
-                Instant::now() + std::time::Duration::from_secs(1)
-            )
-            .is_ok()
-        );
-        worker.join().unwrap();
-    }
-
-    #[test]
-    fn stalled_control_queue_expires_and_keeps_the_original_batch() {
-        let (tx, rx) = bounded(1);
-        tx.send(batch(1)).unwrap();
-        assert!(matches!(
-            enqueue_control(
-                &tx,
-                batch(2),
-                Instant::now() + std::time::Duration::from_millis(10)
-            ),
-            Err(crossbeam_channel::SendTimeoutError::Timeout(_))
-        ));
-        assert_eq!(rx.recv().unwrap().frames[0].id, 1);
-        assert!(rx.is_empty());
-        assert!(enqueue_control(&tx, batch(3), Instant::now()).is_err());
-        assert!(rx.is_empty());
-    }
 
     #[test]
     fn pending_batch_preserves_transport_expiration() {

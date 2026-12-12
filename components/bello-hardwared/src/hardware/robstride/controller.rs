@@ -1,4 +1,3 @@
-use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
@@ -14,9 +13,7 @@ use super::health::{MotorFaultCause, ThermalHealth, classify_feedback};
 use super::velocity::MotorVelocityFilter;
 use super::{Feedback, FirmwareVersion, MotorSpec};
 use crate::config::MotorVelocityFilterConfig;
-use crate::domain::{
-    BusName, DeviceStatus, GroupName, ImpedanceCommand, MotorName, MotorTelemetry, TelemetryPayload,
-};
+use crate::domain::{DeviceStatus, GroupName, ImpedanceCommand, MotorTelemetry, TelemetryPayload};
 use crate::hardware::can::{
     BusError, BusHandle, CanFrame, FeedbackWindow, PendingBatch, PeriodicControl,
 };
@@ -25,68 +22,6 @@ use crate::telemetry::Telemetry;
 
 const RUN_MODE_INDEX: u16 = 0x7005;
 const IMPEDANCE_RUN_MODE: u8 = 0;
-
-#[derive(Default)]
-struct PendingControlBatch {
-    started: Option<Instant>,
-    motors: HashSet<MotorName>,
-    buses: BTreeMap<BusName, (BusHandle, Vec<CanFrame>)>,
-}
-
-pub(super) struct ControlBatcher {
-    group: GroupName,
-    expected_motors: usize,
-    fresh_for: Duration,
-    pending: Mutex<PendingControlBatch>,
-}
-
-impl ControlBatcher {
-    pub(super) fn new(group: GroupName, expected_motors: usize, fresh_for: Duration) -> Self {
-        Self {
-            group,
-            expected_motors,
-            fresh_for,
-            pending: Mutex::new(PendingControlBatch::default()),
-        }
-    }
-
-    fn submit(&self, motor: &MotorName, bus: &BusHandle, frame: CanFrame) -> Result<(), BusError> {
-        let mut pending = self.pending.lock();
-        if !pending.motors.insert(motor.clone()) {
-            *pending = PendingControlBatch::default();
-            return Err(BusError::ControlBatchInterrupted {
-                group: self.group.clone(),
-            });
-        }
-        let started = *pending.started.get_or_insert_with(Instant::now);
-        pending
-            .buses
-            .entry(bus.spec.name.clone())
-            .or_insert_with(|| (bus.clone(), Vec::new()))
-            .1
-            .push(frame);
-        if pending.motors.len() != self.expected_motors {
-            return Ok(());
-        }
-
-        let batches = std::mem::take(&mut pending.buses);
-        *pending = PendingControlBatch::default();
-        drop(pending);
-        let expires_at = started + self.fresh_for;
-        // A failed bus must not prevent the other buses from receiving this tick.
-        let mut first_error = None;
-        for (bus, frames) in batches.into_values() {
-            if let Err(error) = bus.enqueue_control_batch(frames, started, expires_at) {
-                if first_error.is_none() {
-                    first_error = Some(error);
-                } else {
-                    tracing::error!(group=%self.group, %error, "additional CAN bus rejected control batch");
-                }
-            }
-        }
-        first_error.map_or(Ok(()), Err)
-    }
-}
 
 #[derive(Clone, Debug)]
 pub(crate) struct MotorFault {
@@ -162,7 +97,6 @@ pub(crate) struct MotorController {
     pub(crate) spec: MotorSpec,
     pub(crate) group: GroupName,
     bus: BusHandle,
-    control_batcher: Arc<ControlBatcher>,
     feedback: Arc<RwLock<FeedbackState>>,
     monitoring_request: Arc<Mutex<Option<MonitoringRequest>>>,
     periodic_reporting: Arc<Mutex<bool>>,
@@ -187,7 +121,6 @@ impl MotorController {
         spec: MotorSpec,
         group: GroupName,
         bus: BusHandle,
-        control_batcher: Arc<ControlBatcher>,
         feedback_processing: FeedbackProcessingConfig,
         lifecycle: DeviceLifecycle,
         telemetry: Telemetry,
@@ -196,7 +129,6 @@ impl MotorController {
             spec,
             group,
             bus,
-            control_batcher,
             feedback: Arc::new(RwLock::new(FeedbackState {
                 window: FeedbackWindow::INITIAL,
                 filter: MotorVelocityFilter::new(
@@ -448,18 +380,6 @@ impl MotorController {
             });
         }
         result
-    }
-
-    pub(crate) fn send_control(&self, command: ImpedanceCommand) -> Result<(), BusError> {
-        self.control_batcher.submit(
-            &self.spec.name,
-            &self.bus,
-            control_frame(
-                self.spec.params,
-                protocol_command(self.spec.address.id, command),
-            )
-            .into(),
-        )
     }
 
     pub(crate) fn control_frame(&self, command: ImpedanceCommand) -> CanFrame {

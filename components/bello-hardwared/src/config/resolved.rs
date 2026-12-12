@@ -5,7 +5,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use bello_robot_description::RobotDescription;
 use garde::Validate;
 
-use super::{CommandTransmission, Config, ImuFilterConfig, MotorVelocityFilterConfig};
+use super::{Config, ImuFilterConfig, MotorVelocityFilterConfig};
 use crate::api::grpc::GrpcSpec;
 use crate::control::GroupSpec;
 use crate::domain::PowerBoardName;
@@ -447,22 +447,16 @@ fn validate_bus_utilization(
             if motors_on_bus == 0 {
                 continue;
             }
-            let batch_budget = bus.control_batch_budget(motors_on_bus);
-            let (transmission_rate, transmission_period) = match group.command_transmission {
-                CommandTransmission::OnUpdate => (group.control_rate_hz, group.period()),
-                CommandTransmission::Periodic => (
-                    group.command_refresh_rate_hz,
-                    group.command_refresh_period(),
-                ),
-            };
-            if batch_budget >= transmission_period {
+            // A streaming client can publish once per control period, faster
+            // than the quiet refresh rate, so budget every group at its control rate.
+            if bus.control_batch_budget(motors_on_bus) >= group.period() {
                 bail!(
                     "bus {} cannot transmit group {} control batch within its transmission period",
                     bus.name,
                     group.name
                 );
             }
-            frames_per_second += transmission_rate * motors_on_bus as f64 * 2.0;
+            frames_per_second += group.control_rate_hz * motors_on_bus as f64 * 2.0;
         }
         let utilization = bus.estimated_utilization(frames_per_second);
         if utilization > bus.maximum_utilization {

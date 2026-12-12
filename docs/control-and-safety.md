@@ -18,7 +18,7 @@ The core invariants are:
 - every accepted command covers every group motor exactly once;
 - command validity starts when the daemon begins submission and continues
   through lease admission, the mailbox, and group-thread processing;
-- only `Running` transmits the staged command periodically;
+- only `Running` transmits and repeats the staged command;
 - command timeout and loss of ownership move an enabled group to `Damped`;
 - a required motor that is still unavailable when an enabled group polls it
   faults the group;
@@ -130,51 +130,50 @@ group has one mailbox slot. A new submission replaces an older submission that
 the group thread has not yet processed; the old request receives `Superseded`.
 Once accepted, the command is stored per motor and triggers an immediate
 control tick. That tick runs the same health, feedback, mechanical, and watchdog
-checks as a periodic tick. With the default `command_transmission: on_update`,
-it also transmits the command immediately. The `control_rate_hz` safety
-schedule stays fixed and performs those checks without necessarily transmitting
-a CAN command. Each immediate command defers periodic CAN refresh for one
-`command_refresh_rate_hz` period plus one safety tick. If no newer command
-arrives, hardwared then retransmits the retained command at the refresh rate.
-The one-tick grace prevents the refresh deadline from racing a policy command
-expected at the same nominal frequency. `Running` retains the command until a
-newer complete batch replaces it, or until stop, disable, recover, lease loss,
-fault, or shutdown clears it.
-With `command_transmission: periodic`, the group encodes each accepted target
-set once and publishes it into one latest-value slot per group per bus. The CAN
-TX worker owns the `command_refresh_rate_hz` clock and reads that slot at each
-send; it does not wait for the group to assemble and enqueue another repeat.
-Updates replace pending targets without resetting the clock. Missed slots are
-counted and skipped, with no catch-up replay. Each repeat retains the original
-command deadline and lease generation. TX checks validity before a burst and
-lease ownership, shutdown, and revocation before every frame. Stop, disable,
-recover, lease loss, fault, and shutdown revoke the activation before submitting
-ordered safety barriers; an old activation cannot resume after a later Start.
+checks as a scheduled tick. The `control_rate_hz` safety schedule stays fixed
+and performs those checks without transmitting. `Running` retains the command
+until a newer complete batch replaces it, or until stop, disable, recover, lease
+loss, fault, or shutdown clears it.
 
-Periodic mode allows isolated missed slots. Four refresh periods without a
-completed SocketCAN write burst revoke the targets and latch a transmission
-fault through the group's configured safety response. At 300 Hz this is about
-13.33 ms. The group safety tick also checks this watchdog, so fresh policy
-updates cannot conceal a stalled TX worker. This watches host socket writes;
-it is not a motor acknowledgement or a hard real-time guarantee. Skipped-slot
-counts and lateness are logged when a slot is missed. Actual write errors or
+After that tick, the group encodes the accepted target set once and publishes
+it into one latest-value slot per group per bus. The new target is due at once.
+The CAN TX worker sends it as soon as it finishes higher-priority work. TX
+repeats the latest target every `command_refresh_rate_hz` period. The first
+repeat of a new target waits two periods, so a client streaming near the
+refresh rate never gets an extra repeat just before its next target. The bus
+therefore carries at most the faster of the client rate and the refresh rate,
+and new targets never wait for a repeat. When the client goes quiet, its last
+target repeats at the refresh rate. A target replaced before TX reaches
+it is never sent. Missed repeats are counted and skipped, with no catch-up
+replay. Each send retains the original command deadline and lease generation.
+TX checks validity before a burst and lease ownership, shutdown, and revocation
+before every frame. Stop, disable, recover, lease loss, fault, and shutdown
+revoke the activation before submitting ordered safety barriers; an old
+activation cannot resume after a later Start. A bus that refuses a publish,
+because maintenance holds it or it reconnected after the command was accepted,
+latches a group transmission fault.
+
+Isolated missed repeats are allowed. Four refresh periods without a completed
+SocketCAN write burst revoke the targets and latch a transmission fault through
+the group's configured safety response. This is about 13.33 ms at 300 Hz,
+40 ms at 100 Hz, and 80 ms at 50 Hz. The group safety tick also checks this
+watchdog, so fresh policy updates cannot conceal a stalled TX worker. This
+watches host socket writes; it is not a motor acknowledgement or a hard
+real-time guarantee. Skipped-slot counts and lateness are logged when a repeat
+slot is missed. Actual write errors or
 expiry after a partial burst remain indeterminate transport failures.
 TX checks the silence guard between frames and on completion, so a pause during
 a burst cannot continue the remaining frames or hide the gap by completing late.
 
-The default `on_update` path still has a separate delivery deadline of one
-`control_rate_hz` period, measured from assembly of its first frame. At 300 Hz
-this is 3.33 ms. Seven extended frames at 1 Mbps reserve 2.10 ms, leaving about
-1.23 ms for assembly and enqueue scheduling. Enqueue expiry faults that group;
-TX discards a batch expired before its first write. Periodic mode instead
-reserves the same wire budget against the original target validity deadline,
-without a new one-period assembly/handoff deadline on every repeat. A moderate
+Before each burst, TX reserves the batch's estimated wire time against the
+original target validity deadline. Seven extended frames at 1 Mbps reserve
+2.10 ms. A send has no separate one-period delivery deadline. A moderate
 average bus load does not guarantee Linux scheduling deadlines.
 
 Starting the control session installs the first command directly; stream commands are accepted
 only in `Running`. Expired commands are rejected at admission. When a retained
 target expires, TX stops repeating it and the group moves to `Damped` with the
-command-timeout response. Repetition never extends validity in either mode.
+command-timeout response. Repetition never extends validity.
 
 The daemon records `submitted_at` before taking the lease gate. The effective
 validity is the smaller of the batch's requested validity and the group's
@@ -218,29 +217,25 @@ steady-state rate is capped at 25 Hz but quantized to group ticks and can be
 lower even when the control rate is above 25 Hz.
 
 `Damped` polls each motor's already-classified status and the exact coupled
-differential feedback pose, but does not send periodic control frames.
+differential feedback pose, but does not send control frames.
 `Running` performs the same availability and feedback-position checks, then
-checks target expiry and periodic transport health. Target position and velocity
+checks target expiry and the TX silence watchdog. Target position and velocity
 are validated against the mechanical envelope once during admission; unchanged
 retained targets are not rebuilt and revalidated on each safety tick.
 
-For `on_update`, `ControlBatcher` holds frames until it has seen every motor in
-the logical group tick, then enqueues one atomic batch on each affected bus.
-All buses are attempted before an enqueue error is returned. These batches
-expire one control period after assembly begins. Expiry before any write
-is discarded; write errors, partial expiry, or late completion cause reconnect.
-SocketCAN `ENOBUFS` (device transmit queue full) is retried at 100 us intervals
-for at most 2 ms shared across a batch, bounded by its original expiry. Only the
-rejected frame is retried. Periodic targets recheck lease/emergency revocation
-and the existing stall deadline before every attempt. Persistent congestion and
-other write errors still fault; the retry does not extend target validity or
-increase the kernel transmit queue.
-Periodic mode publishes each new target set once and repeats it directly from
-the TX worker's latest-value slot under the original target deadline. Normal
-per-frame lease/revocation and stall-deadline checks use atomics and a captured
-deadline; the slot is locked only when a stall must be latched, or for batch
-scheduling/completion. Queue ordering is atomic on one bus; separate physical
-CAN interfaces cannot be made simultaneous. See
+The group encodes every motor's target together and publishes one batch per
+affected bus, so each bus receives a whole group update in one burst. A send
+that would expire before its first write is skipped. Write errors, partial
+expiry, or late completion cause reconnect. SocketCAN `ENOBUFS` (device
+transmit queue full) is retried at 100 us intervals for at most 2 ms shared
+across a batch, bounded by its original expiry. Only the rejected frame is
+retried. Each attempt rechecks lease and emergency revocation and the existing
+stall deadline. Persistent congestion and other write errors still fault; the
+retry does not extend target validity or increase the kernel transmit queue.
+Normal per-frame lease, revocation, and stall-deadline checks use atomics and a
+captured deadline. The slot is locked only when a stall must be latched, or for
+batch scheduling and completion. Separate physical CAN interfaces cannot be
+made simultaneous. See
 `controller.rs` in the [hardware modules](../components/bello-hardwared/src/hardware),
 [`hardware/can/mod.rs`](../components/bello-hardwared/src/hardware/can/mod.rs),
 and [`hardware/can/supervisor.rs`](../components/bello-hardwared/src/hardware/can/supervisor.rs).
