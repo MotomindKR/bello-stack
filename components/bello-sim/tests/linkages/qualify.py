@@ -33,7 +33,6 @@ def home(model):
 
 
 def servo(model, data, kp, kd):
-    """Hold each DC motor at its current position. Inputs are position, velocity, feedforward."""
     model.actuator_gainprm[:, 4] = kp
     model.actuator_gainprm[:, 6] = kd
     data.ctrl[:] = 0

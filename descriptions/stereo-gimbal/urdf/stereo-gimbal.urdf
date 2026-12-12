@@ -1,6 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="bello_stereo_gimbal">
-  <!-- Maintained directly. Exterior STEP meshes, primitive collisions and user-confirmed travel. No inertias are estimated. Actuator signs are in hardware.yaml; encoder zeros require commissioning. -->
   <material name="gimbal_white">
     <color rgba="0.88 0.90 0.89 1" />
   </material>

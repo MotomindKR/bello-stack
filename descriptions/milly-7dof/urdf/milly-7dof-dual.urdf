@@ -1,6 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot xmlns:bello="https://motomind.kr/bello/urdf" name="milly_dual_7dof">
-  <!-- Seven-axis Milly with STEP exterior visuals and primitive-only collisions. Maintained directly. Inherited inertias remain provisional; the added roll link still has no inertia. -->
   <material name="left_milly_metal">
     <color rgba="0.52 0.55 0.58 1" />
   </material>

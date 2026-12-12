@@ -1,4 +1,3 @@
-# Calibration source: MotomindKR/motomind_platform@61292d0, configs/robots/motomind_milly/milly_teleop.yaml
 robot_description: urdf/milly.urdf
 
 logical_buses:

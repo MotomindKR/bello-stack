@@ -997,8 +997,6 @@ motors:
     command_direction: null
     encoder_zero_offset_rad: null
     status: can_assigned_direction_calibration_required
-# Shaft positions come from the two fixed rod lengths at the requested foot pose.
-# The URDF holds the geometry, assembly branch, joint order and component inertias.
 ankle_linkages:
   source: urdf/bello_mini.urdf
   cad_revision: Bello_Mini_260904_Non PCB.STEP

@@ -1,6 +1,3 @@
-# Seven-axis Milly; original axes use sign-mapped SDK position ranges.
-# Source and command/feedback distinction: sdk-limits.json.
-# Added joint_3 has user-specified +/-90 deg travel; J3 direction -1 follows the actuator; encoder zero is calibrated on the robot.
 
 robot_description: urdf/milly-7dof.urdf
 
