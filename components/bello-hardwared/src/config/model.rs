@@ -474,14 +474,6 @@ pub enum FaultCause {
     Internal,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum CommandTransmission {
-    #[default]
-    OnUpdate,
-    Periodic,
-}
-
 #[derive(Clone, Debug, Deserialize, Validate)]
 #[garde(allow_unvalidated)]
 #[serde(deny_unknown_fields)]
@@ -498,8 +490,6 @@ pub struct GroupConfig {
     pub control_rate_hz: f64,
     #[serde(default)]
     pub command_refresh_rate_hz: Option<f64>,
-    #[serde(default)]
-    pub command_transmission: CommandTransmission,
     #[serde(default = "default_periodic_feedback")]
     pub periodic_feedback_during_control: bool,
     #[serde(default = "default_command_timeout")]

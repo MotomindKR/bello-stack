@@ -65,8 +65,8 @@ isolates bus I/O but does not make it hard real-time.
 | Main Tokio runtime | One runtime, multiple tasks | tonic server/RPC streams, lease watchdog, signals |
 | Group worker | One thread per motor group | FSM, command mailbox, safety clock, active-group motor status polling, safety reaction |
 | CAN supervisor | One persistent thread per bus | Open/reopen SocketCAN or GS-USB sessions and own reconnect state |
-| SocketCAN session workers | One TX and one RX thread while a bus session is open | Priority batches, periodic latest-target clocks, and frame reception |
-| GS-USB session | One dedicated Tokio runtime and TX thread per connected bus | USB actor, priority batches, periodic latest-target clocks, and async reception |
+| SocketCAN session workers | One TX and one RX thread while a bus session is open | Priority batches, latest-target slots, and frame reception |
+| GS-USB session | One dedicated Tokio runtime and TX thread per connected bus | USB actor, priority batches, latest-target slots, and async reception |
 | Motor feedback worker | One shared thread | Route received frames by `(bus, motor id)` and scan motor health |
 | Serial supervisor | One persistent thread per serial device | Open/reopen the port and own reconnect state |
 | Serial session workers | One writer and one reader thread while a session is open | Deadline-bound writes and byte-chunk reception |
@@ -122,14 +122,13 @@ gRPC command stream
   -> group latest-value mailbox
   -> group worker validates age, sequence, completeness, and motor policy
   -> accepted command updates the latest targets and performs safety checks
-  -> on_update: ControlBatcher -> bounded CAN control queue
-  -> periodic: encode once -> latest-target slot per group per bus
-  -> selected CAN transport TX worker (owns periodic repeat clocks)
+  -> encode once -> latest-target slot per group per bus
+  -> selected CAN transport TX worker (sends new targets, owns repeat clocks)
 ```
 
 The API acknowledgement means the group accepted the batch and ran its
 command-triggered safety checks; it does not mean a CAN frame has already reached
-a motor. Periodic retransmission continues only in the group's `Running` state.
+a motor. Repeats continue only in the group's `Running` state.
 The detailed timing and safety rules are in
 [Control and safety](control-and-safety.md). The implementation path is
 [`api/grpc/command_stream.rs`](../components/bello-hardwared/src/api/grpc/command_stream.rs),
@@ -137,15 +136,16 @@ The detailed timing and safety rules are in
 [`control/group.rs`](../components/bello-hardwared/src/control/group.rs), and
 `controller.rs` in the [hardware modules](../components/bello-hardwared/src/hardware).
 
-With the default `on_update` transmission mode, accepted commands enqueue
-batches immediately and a group refresh deadline retransmits the latest command
-after the command stream has gone quiet. With `periodic`, the CAN TX worker
-owns the refresh clock and sends the latest accepted encoded targets directly
-from a shared slot. Group workers publish only when accepting new targets;
-there is no group-to-TX queue handoff for each repeat. Updates neither reset
-the clock nor trigger an extra burst. Fixed-rate group safety ticks enforce
-watchdogs and command checks in both modes. Each periodic repeat checks the
-original target deadline, current lease generation, and activation revocation.
+Group workers publish each accepted target set into a shared slot. There is no
+group-to-TX queue. A newly published target is due at once, so the CAN TX worker
+sends it as soon as TX is free. TX repeats the latest target every
+`command_refresh_rate_hz` period, but the first repeat of a new target waits two
+periods. A client streaming near the refresh rate therefore never gets an extra
+repeat just before its next target, and the bus carries at most the faster of
+the client rate and the refresh rate. When the client goes quiet, TX repeats its
+last target until the target expires or is revoked. Fixed-rate group safety ticks
+enforce watchdogs and command checks. Each send checks the original target
+deadline, current lease generation, and activation revocation.
 Four refresh periods without a completed socket write burst latch a group
 transmission fault. Frames are serialized as bursts on one bus; separate
 physical buses cannot be made electrically atomic. See

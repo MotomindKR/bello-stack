@@ -110,7 +110,7 @@ acknowledgement: the documented protocol exposes no acknowledgement or readback
 of the category/latch settings. Verify this handoff with the installed firmware.
 
 Any effective, hardware, or software emergency bit revokes every group lease,
-invalidates retained periodic CAN targets, and wakes every group controller.
+invalidates retained CAN targets, and wakes every group controller.
 Enabled groups clear their command state and apply their existing damping
 response. Idle motors remain disabled; faulted groups retain their fault while
 attempting damping. This includes every motor group enabled in hardwared, not

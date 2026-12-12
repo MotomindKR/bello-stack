@@ -308,10 +308,11 @@ Bus names and transport assignments must both be unique. Each bus
 must have at least one motor.
 
 The resolver budgets two extended eight-byte frames per motor per transmission
-at roughly 150 bits per frame. Periodic mode uses `command_refresh_rate_hz`;
-`on_update` conservatively uses `control_rate_hz`. It rejects aggregate load above
-`maximum_utilization` and a group batch that cannot fit within that mode's
-transmission period. See [`hardware/can/spec.rs`](../components/bello-hardwared/src/hardware/can/spec.rs)
+at roughly 150 bits per frame. It budgets every group at `control_rate_hz`,
+because a client may stream targets that fast, which is faster than the quiet
+refresh rate. A client that streams faster than `control_rate_hz` exceeds this
+budget. It rejects aggregate load above `maximum_utilization` and a group
+batch that cannot fit within one control period. See [`hardware/can/spec.rs`](../components/bello-hardwared/src/hardware/can/spec.rs)
 and the utilization check in
 [`config/resolved.rs`](../components/bello-hardwared/src/config/resolved.rs).
 
@@ -377,13 +378,15 @@ A group is an arbitrary synchronized control and ownership unit. It is not tied
 to body regions or to a single CAN interface. Groups may span buses, and
 different groups may share a bus. Every motor belongs to exactly one group.
 
-- Omit `command_refresh_rate_hz` to refresh at `control_rate_hz`.
-- `command_transmission`: `on_update` (default) sends accepted updates immediately
-  and refreshes only when the producer pauses; `periodic` stages updates and
-  sends the latest target on the CAN TX worker's `command_refresh_rate_hz` clock.
-  Missed slots are counted and skipped without catch-up bursts. Four refresh
-  periods without completed socket writes latch a transmission fault; updates
-  do not reset this watchdog. Original target validity and lease checks apply.
+- `command_refresh_rate_hz`: finite, `1..=control_rate_hz` (default
+  `control_rate_hz`). Hardwared sends each accepted target at once. The CAN TX
+  worker repeats the latest target every refresh period. The first repeat of a
+  new target waits two refresh periods, so the bus carries at most the faster
+  of the client rate and the refresh rate.
+  Missed repeats are counted and skipped without catch-up bursts. Four refresh
+  periods without completed socket writes latch a transmission fault. New
+  targets do not reset this watchdog. Repeats keep the original target validity
+  and lease checks.
 - `periodic_feedback_during_control`: boolean (default `true`). When `false`,
   periodic motor reports are disabled only in Running; command replies provide
   feedback. Damping, stop, disable, faults, and shutdown restore periodic reports.

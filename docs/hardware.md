@@ -44,7 +44,7 @@ The session then owns two worker threads:
   accepts only eight-byte frames, timestamps them, and publishes them to one
   process-wide bounded frame queue of 8192 entries. Standard-ID devices can
   share the physical bus without entering the motor feedback path.
-- TX waits for queued batches or a periodic target's next deadline.
+- TX waits for queued batches, a newly published target, or the next target repeat.
 
 The supervisor checks the workers' failure channel every 20 ms. A reported
 socket error, receive-queue overflow, disconnected failure channel, or
@@ -69,48 +69,37 @@ The three transmit classes are, in strict priority order:
 
 1. safety barriers
 2. configuration batches
-3. control batches
+3. control targets
 
 The TX worker uses biased selection, so pending safety and configuration work
-is chosen ahead of normal control. A safety barrier additionally purges every
-queued control batch before its safety frames are written. A configuration
-batch preserves queued control traffic.
+is chosen ahead of control targets. A group revokes its control targets before
+it submits a safety barrier, so no old target follows the barrier. A
+configuration batch leaves control targets in place. Hand standard frames are
+written when no control target is due.
 
-`on_update` control queue capacity is the number of motor groups using that bus, with a
-minimum of one. A group contributes at most one atomic batch per bus per
-control tick. Configuration and safety queues each have capacity
-`max(control_capacity, 4)`. Control submission waits for a free slot only until
-the original batch deadline minus its wire-time budget. This lets the TX worker
-drain a transient backlog after scheduler jitter without growing the queue or
-extending command freshness. A stalled transport still expires explicitly.
-Configuration and safety submission remains nonblocking.
-
-Every `on_update` control batch has an absolute freshness deadline: collection time of its
-first motor frame plus one group period. Submission and transmission both check
-that the full batch still fits its estimated wire-time budget. A batch that
-expires before its first frame is discarded. Expiry after any frame was written,
-a write error, or completion after the deadline makes the outcome indeterminate
-and forces reconnection.
+Configuration and safety queues each have capacity
+`max(groups using the bus, 4)`. Their submission is nonblocking. Control
+targets have no queue. Each group publishes one immutable target batch into a
+latest-value slot per group per bus. A new batch replaces the previous target
+without waiting for TX, and it is due at once. The TX worker repeats the latest
+target every refresh period, waits two periods before the first repeat of a new
+target, and skips missed repeats. When
+several groups share a bus, TX sends the earliest due target first, so each
+group keeps its own slot and rate. TX reserves wire time against the original
+target deadline and checks lease generation and revocation before every frame.
+A send that cannot finish before the target deadline is skipped. Expiry after
+any frame was written, a write error, or completion after the deadline makes
+the outcome indeterminate and forces reconnection.
 
 The wire-time budget excludes host transport time. The GS-USB writer waits for
 each USB bulk OUT transfer to complete before it submits the next frame. On
-macOS, a seven-frame batch on a GS-USB bus has exceeded a 100 Hz group's 10 ms
-`on_update` deadline even with a regular command stream. For partial or late
-completion, the fault detail reports the number of frames written, elapsed time
-in the write loop, and freshness remaining at the start of the loop.
+macOS, a seven-frame burst on a GS-USB bus has taken longer than a 100 Hz
+group's 10 ms period even with a regular command stream. An isolated slow burst
+skips the repeats it missed. Four refresh periods without a completed burst
+still latch a fault, which is 40 ms at 100 Hz.
 
-For GS-USB groups that miss isolated refresh slots, consider
-`command_transmission: periodic`. It skips missed slots, but four refresh
-periods without a completed burst still latch a fault (40 ms at 100 Hz).
-
-Periodic groups instead publish one immutable target batch into a latest-value
-slot per group per bus. Publication replaces pending targets without waiting
-for a free queue slot. The TX worker owns each refresh clock, keeps its phase
-across target updates, and skips missed slots. It reserves wire time against
-the original target deadline and checks lease generation and revocation before
-every frame. Safety transitions revoke their group's slot before enqueueing
-an ordered barrier; other groups sharing the bus retain their slots. A gap of
-four refresh periods without a completed transport write burst latches a group
+A safety transition revokes only its own group's slot. Other groups sharing
+the bus retain their slots. A gap of four refresh periods without a completed transport write burst latches a group
 transmission fault (13.33 ms at 300 Hz). Both TX and group safety ticks check
 this gap; new policy targets do not reset it. This does not guarantee physical
 wire delivery or motor acknowledgement. See
@@ -178,13 +167,10 @@ sequence is sent again on the next enable.
 ### Control batches
 
 The motor-group worker performs safety and watchdog checks at
-`control_rate_hz`. With `command_transmission: on_update` (default), accepted
-stream commands transmit immediately and defer fallback refresh until one
-additional safety-tick grace period. With `command_transmission: periodic`,
-updates are accepted into the latest-target mailbox and transmit only on the
-independent `command_refresh_rate_hz` clock owned by the CAN TX worker. Missed slots are skipped rather
-than replayed in a burst. Retransmission never extends target validity or lease
-ownership.
+`control_rate_hz`. The CAN TX worker sends each accepted stream command at once.
+TX then repeats the latest target at `command_refresh_rate_hz`, starting two
+refresh periods after the target arrived. Missed repeats are skipped rather than replayed in a burst.
+Repetition never extends target validity or lease ownership.
 
 With `periodic_feedback_during_control: false`, Running uses command-response
 feedback and disables autonomous reports. Periodic reports remain enabled for
@@ -192,12 +178,10 @@ idle/enabling/damped monitoring and are restored on stop, expiry, lease loss,
 fault response, disabling, and shutdown. The feedback watchdog remains active
 while relying on command replies.
 
-For `on_update`, a shared `ControlBatcher` holds each logical transmission until all motors in
-the group have contributed, partitions the frames by CAN bus, and enqueues one
-control batch per bus with the same deadline. This makes the queue item atomic
-on each bus and supports groups that span buses. Periodic mode encodes new
-targets once on admission and uses the per-bus TX slots described above. CAN RX
-is event-driven by incoming frames.
+The group encodes new targets once on admission, partitions the frames by CAN
+bus, and publishes one batch per bus with the same deadline. Each bus writes a
+whole group update in one burst, and groups may span buses. CAN RX is
+event-driven by incoming frames.
 
 ### Feedback routing and watchdogs
 

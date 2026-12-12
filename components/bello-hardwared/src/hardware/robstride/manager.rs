@@ -8,7 +8,7 @@ use anyhow::{Result, anyhow};
 use robstride_protocol::{feedback_motor_id, frame_target, parse_feedback};
 use tracing::error;
 
-use super::controller::{ControlBatcher, FeedbackProcessingConfig, MotorController, TimedFeedback};
+use super::controller::{FeedbackProcessingConfig, MotorController, TimedFeedback};
 use crate::config::ResolvedTopology;
 use crate::domain::{DeviceState, DeviceStatus, MotorAddress, MotorName};
 use crate::hardware::can::{BusManager, ReceivedFrame};
@@ -33,19 +33,6 @@ impl MotorManager {
             .groups()
             .map(|(name, group)| (name.clone(), group.feedback_timeout))
             .collect();
-        let control_batchers: HashMap<_, _> = topology
-            .groups()
-            .map(|(name, group)| {
-                (
-                    name.clone(),
-                    Arc::new(ControlBatcher::new(
-                        name.clone(),
-                        group.motors.len(),
-                        group.period(),
-                    )),
-                )
-            })
-            .collect();
         for (name, motor) in topology.motors() {
             let bus = buses.handle(&motor.spec.address.bus)?;
             let lifecycle = DeviceLifecycle::new(
@@ -59,10 +46,6 @@ impl MotorManager {
                 motor.spec.clone(),
                 motor.group.clone(),
                 bus,
-                control_batchers
-                    .get(&motor.group)
-                    .expect("resolved motor group has a control batcher")
-                    .clone(),
                 FeedbackProcessingConfig {
                     timeout: *feedback_timeouts
                         .get(&motor.group)

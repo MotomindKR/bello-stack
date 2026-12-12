@@ -4,22 +4,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crossbeam_channel::{Receiver, Sender, select_biased};
+use crossbeam_channel::{Sender, select_biased};
 use tracing::{error, warn};
 
 use super::PeriodicControl;
 use super::maintenance::{MaintenanceRequest, MaintenanceWork};
 use super::periodic::PeriodicBatch;
 use super::{
-    BatchFailure, BusSpec, BusTxQueues, CanFrame, ControlBatch, FrameSinks, PriorityBatch,
-    PriorityBatchKind, StandardFrame, StandardWrite,
+    BatchFailure, BusSpec, BusTxQueues, CanFrame, FrameSinks, PriorityBatch, StandardFrame,
+    StandardWrite,
 };
 use crate::config::{BusTransportConfig, O6_REPLY_TIMEOUT, O6_TX_PERIOD};
 use crate::hardware::lifecycle::{DeviceLifecycle, wait_for_stop};
 
 enum Outbound {
     Maintenance(MaintenanceRequest),
-    Control(ControlBatch),
     Standard(StandardWrite),
     Priority(PriorityBatch),
     Periodic(PeriodicControl, Arc<PeriodicBatch>),
@@ -97,7 +96,6 @@ fn run_tx<W: FrameWriter>(
                 let result = match queues.access.check_request(&request) {
                     Ok(()) => match request.work {
                         MaintenanceWork::Fence => {
-                            purge_control(&queues.control);
                             for queue in [&queues.safety, &queues.configuration] {
                                 while let Ok(batch) = queue.try_recv() {
                                     let _ = batch.completion.send(Err(BatchFailure::Maintenance));
@@ -179,7 +177,6 @@ fn run_tx<W: FrameWriter>(
                 let _ = request.completion.send(result);
             }
             Outbound::Periodic(_, ref batch) if Some(batch.bus_generation) != generation => {}
-            Outbound::Control(ref batch) if Some(batch.generation) != generation => {}
             Outbound::Priority(batch) if Some(batch.generation) != generation => {
                 let _ = batch.completion.send(Err(BatchFailure::Maintenance));
             }
@@ -203,22 +200,9 @@ fn run_tx<W: FrameWriter>(
                     }
                 }
             }
-            Outbound::Control(batch) => match transmit_control_batch(&writer, spec, batch) {
-                Ok(true) => {}
-                Ok(false) => {
-                    warn!(bus=%spec.name, "discarding expired CAN control batch");
-                }
-                Err(detail) => {
-                    error!(bus=%spec.name, %detail, "CAN control batch became indeterminate");
-                    queues.access.disconnected(&detail);
-                    let _ = failure.try_send(detail);
-                    break;
-                }
-            },
             Outbound::Priority(batch) => {
                 let result =
                     if priority_batch_can_finish(spec, batch.frames.len(), batch.expires_at) {
-                        apply_priority_ordering(batch.kind, &queues.control);
                         transmit_priority_batch(&writer, batch.frames, batch.expires_at)
                     } else {
                         Err(BatchFailure::Expired)
@@ -286,72 +270,6 @@ fn transmit_periodic_batch(
     }
     if completed > batch.expires_at {
         Err("periodic control batch completed after target validity deadline".into())
-    } else {
-        Ok(true)
-    }
-}
-
-fn transmit_control_batch<W: FrameWriter>(
-    writer: &W,
-    spec: &BusSpec,
-    batch: ControlBatch,
-) -> Result<bool, String> {
-    if !control_batch_can_finish(spec, batch.frames.len(), batch.expires_at, Instant::now()) {
-        return Ok(false);
-    }
-    let expires_at = batch.expires_at;
-    let mut retry_until = None;
-    write_control_batch(batch, Instant::now, |frame| {
-        write_with_backpressure(
-            frame,
-            expires_at,
-            &mut retry_until,
-            Instant::now,
-            thread::sleep,
-            |_| true,
-            |frame| writer.write_frame(frame),
-        )
-        .map(|_| ())
-    })
-}
-
-fn write_control_batch(
-    batch: ControlBatch,
-    clock: impl Fn() -> Instant,
-    mut write: impl FnMut(CanFrame) -> Result<(), String>,
-) -> Result<bool, String> {
-    let started = clock();
-    let total = batch.frames.len();
-    for (index, frame) in batch.frames.into_iter().enumerate() {
-        let now = clock();
-        if now >= batch.expires_at {
-            return if index == 0 {
-                Ok(false)
-            } else {
-                Err(format!(
-                    "control batch expired after partial transmission \
-                     ({index} of {total} frames written in {} us, {} us of freshness left at the first write)",
-                    now.saturating_duration_since(started).as_micros(),
-                    batch
-                        .expires_at
-                        .saturating_duration_since(started)
-                        .as_micros(),
-                ))
-            };
-        }
-        write(frame)?;
-    }
-    let completed = clock();
-    if completed > batch.expires_at {
-        Err(format!(
-            "control batch completed after its freshness deadline \
-             ({total} frames written in {} us, {} us of freshness left at the first write)",
-            completed.saturating_duration_since(started).as_micros(),
-            batch
-                .expires_at
-                .saturating_duration_since(started)
-                .as_micros(),
-        ))
     } else {
         Ok(true)
     }
@@ -447,16 +365,6 @@ fn write_with_backpressure(
     }
 }
 
-fn purge_control(control: &Receiver<ControlBatch>) {
-    while control.try_recv().is_ok() {}
-}
-
-fn apply_priority_ordering(kind: PriorityBatchKind, control: &Receiver<ControlBatch>) {
-    if kind == PriorityBatchKind::SafetyBarrier {
-        purge_control(control);
-    }
-}
-
 fn prepare_reconnect(
     spec: &BusSpec,
     lifecycle: &DeviceLifecycle,
@@ -494,7 +402,6 @@ fn reject_queued(queues: &BusTxQueues, reason: &str) {
                 .send(Err(BatchFailure::Transmit(reason.into())));
         }
     }
-    while queues.control.try_recv().is_ok() {}
     while let Ok(request) = queues.standard.try_recv() {
         let _ = request.completion.send(Err(reason.into()));
     }
@@ -540,7 +447,6 @@ fn receive_prioritized(
             recv(queues.maintenance) -> request => return request.ok().map(Outbound::Maintenance),
             recv(queues.safety) -> batch => return batch.ok().map(Outbound::Priority),
             recv(queues.configuration) -> batch => return batch.ok().map(Outbound::Priority),
-            recv(queues.control) -> batch => return batch.ok().map(Outbound::Control),
             recv(queues.wake) -> _ => {},
             recv(queues.standard) -> request => return request.ok().map(Outbound::Standard),
             default(timeout) => {}
@@ -555,9 +461,9 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use crossbeam_channel::bounded;
+    use crossbeam_channel::{Receiver, bounded};
 
-    use super::super::{BusAccess, BusGeneration};
+    use super::super::{BusAccess, BusGeneration, PriorityBatchKind};
     use super::*;
     use crate::domain::GroupName;
 
@@ -614,7 +520,6 @@ mod tests {
         let (standard_tx, standard) = bounded(1);
         let (configuration_tx, configuration) = bounded(2);
         let (safety_tx, safety) = bounded(2);
-        let (control_tx, control) = bounded(2);
         let (maintenance_tx, maintenance) = bounded(1);
         let (wake_tx, wake) = bounded(1);
         let access = Arc::new(BusAccess::default());
@@ -630,7 +535,6 @@ mod tests {
             spec,
             access: access.clone(),
             maintenance_tx,
-            control_tx,
             configuration_tx,
             safety_tx,
             standard_tx,
@@ -643,7 +547,6 @@ mod tests {
             maintenance,
             safety,
             configuration,
-            control,
             periodic,
             wake,
         };
@@ -700,9 +603,9 @@ mod tests {
                 )
                 .unwrap();
             let started = Instant::now();
-            bus.enqueue_control_batch(vec![frame(4)], started, started + timeout)
+            periodic
+                .publish(vec![frame(5)], started + timeout, 1)
                 .unwrap();
-            periodic.publish(vec![frame(5)], started + timeout, 1);
             let hand = StandardFrame::new(0x27, &[1]).unwrap();
             let old_window = bus.standard_window(hand.id()).unwrap();
             let hand_bus = bus.clone();
@@ -806,7 +709,9 @@ mod tests {
                 Arc::new(BusAccess::default()),
             );
             let frames = (1..=2).map(|id| CanFrame { id, data: [0; 8] }).collect();
-            control.publish_with_clock(frames, clock.now() + valid_for, 1, || clock.now());
+            control
+                .publish_with_clock(frames, clock.now() + valid_for, 1, || clock.now())
+                .unwrap();
             let batch = control.take_due(clock.now()).unwrap();
             Self {
                 spec,
@@ -1028,14 +933,16 @@ mod tests {
             bounded(1).0,
             Arc::new(BusAccess::default()),
         );
-        second.publish(
-            vec![CanFrame {
-                id: 3,
-                data: [0; 8],
-            }],
-            Instant::now() + Duration::from_secs(1),
-            1,
-        );
+        second
+            .publish(
+                vec![CanFrame {
+                    id: 3,
+                    data: [0; 8],
+                }],
+                Instant::now() + Duration::from_secs(1),
+                1,
+            )
+            .unwrap();
         first.revoke();
         let (safety_tx, safety) = bounded(1);
         // Keep the producer alive; receiver disconnection would end the worker.
@@ -1043,7 +950,6 @@ mod tests {
         safety_tx
             .send(PriorityBatch {
                 generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::SafetyBarrier,
                 frames: Vec::new(),
                 expires_at: Instant::now() + Duration::from_secs(1),
                 completion: done,
@@ -1055,7 +961,6 @@ mod tests {
             maintenance: crossbeam_channel::never(),
             safety,
             configuration: crossbeam_channel::never(),
-            control: crossbeam_channel::never(),
             periodic: Arc::new(parking_lot::Mutex::new(std::collections::BTreeMap::from([
                 (crate::domain::GroupName::from("group"), first),
                 (crate::domain::GroupName::from("other"), second),
@@ -1090,31 +995,21 @@ mod tests {
                 wake_tx.clone(),
                 Arc::new(BusAccess::default()),
             );
-            control.publish(vec![CanFrame { id, data: [0; 8] }], expires_at, 1);
+            control
+                .publish(vec![CanFrame { id, data: [0; 8] }], expires_at, 1)
+                .unwrap();
             periodic.insert(group, control);
         }
         let earliest = periodic[&GroupName::from("earliest")].clone();
         earliest.sent(Instant::now() - period * 5);
         wake.try_recv().unwrap();
 
-        let (control_tx, control) = bounded(1);
-        control_tx
-            .send(ControlBatch {
-                generation: BusGeneration::INITIAL,
-                frames: vec![CanFrame {
-                    id: 3,
-                    data: [0; 8],
-                }],
-                expires_at,
-            })
-            .unwrap();
         let queues = BusTxQueues {
             standard: crossbeam_channel::never(),
             access: Arc::new(BusAccess::default()),
             maintenance: crossbeam_channel::never(),
             safety: crossbeam_channel::never(),
             configuration: crossbeam_channel::never(),
-            control,
             periodic: Arc::new(parking_lot::Mutex::new(periodic)),
             wake,
         };
@@ -1124,7 +1019,7 @@ mod tests {
         assert!(earliest.next_tick(now).is_none());
         assert!(earliest.failure(now).is_some());
         let Some(Outbound::Periodic(control, batch)) = selected else {
-            panic!("the due periodic group should be selected before queued control traffic");
+            panic!("the healthy group's due target should be selected");
         };
         let mut written = Vec::new();
         let result = transmit_periodic_batch(
@@ -1142,27 +1037,42 @@ mod tests {
         assert_eq!(written, [2]);
     }
 
+    fn due_target(group: &str, id: u32) -> (GroupName, PeriodicControl) {
+        let group = GroupName::from(group);
+        let control = PeriodicControl::new(
+            group.clone(),
+            test_bus_spec().name,
+            Duration::from_millis(10),
+            Arc::new(AtomicU64::new(1)),
+            Arc::new(AtomicBool::new(false)),
+            bounded(1).0,
+            Arc::new(BusAccess::default()),
+        );
+        control
+            .publish(
+                vec![CanFrame { id, data: [0; 8] }],
+                Instant::now() + Duration::from_secs(1),
+                1,
+            )
+            .unwrap();
+        (group, control)
+    }
+
+    fn slots<const N: usize>(
+        targets: [(GroupName, PeriodicControl); N],
+    ) -> Arc<parking_lot::Mutex<std::collections::BTreeMap<GroupName, PeriodicControl>>> {
+        Arc::new(parking_lot::Mutex::new(targets.into()))
+    }
+
     #[test]
-    fn reconnect_discards_control_and_rejects_priority_batches() {
-        let (control_tx, control_rx) = bounded(1);
+    fn reconnect_rejects_priority_batches() {
         let (safety_tx, safety_rx) = bounded(1);
         let (configuration_tx, configuration_rx) = bounded(1);
         let (safety_completion, safety_result) = mpsc::sync_channel(1);
         let (configuration_completion, configuration_result) = mpsc::sync_channel(1);
-        control_tx
-            .send(ControlBatch {
-                generation: BusGeneration::INITIAL,
-                frames: vec![CanFrame {
-                    id: 1,
-                    data: [0; 8],
-                }],
-                expires_at: Instant::now() + Duration::from_secs(1),
-            })
-            .unwrap();
         safety_tx
             .send(PriorityBatch {
                 generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::SafetyBarrier,
                 frames: vec![CanFrame {
                     id: 2,
                     data: [0; 8],
@@ -1174,7 +1084,6 @@ mod tests {
         configuration_tx
             .send(PriorityBatch {
                 generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::Configuration,
                 frames: vec![CanFrame {
                     id: 3,
                     data: [0; 8],
@@ -1189,12 +1098,10 @@ mod tests {
             maintenance: crossbeam_channel::never(),
             safety: safety_rx,
             configuration: configuration_rx,
-            control: control_rx,
             periodic: Default::default(),
             wake: crossbeam_channel::never(),
         };
         reject_queued(&queues, "reconnecting");
-        assert!(queues.control.is_empty());
         assert_eq!(
             safety_result.recv().unwrap(),
             Err(BatchFailure::Transmit("reconnecting".into()))
@@ -1206,25 +1113,17 @@ mod tests {
     }
 
     #[test]
-    fn safety_batches_preempt_configuration_and_control() {
+    fn safety_then_configuration_preempt_a_due_target() {
         let (safety_tx, safety_rx) = bounded(1);
         let (configuration_tx, configuration_rx) = bounded(1);
-        let (control_tx, control_rx) = bounded(1);
         let (safety_completion, _) = mpsc::sync_channel(1);
         let (configuration_completion, _) = mpsc::sync_channel(1);
         let deadline = Instant::now() + Duration::from_secs(1);
-        control_tx
-            .send(ControlBatch {
-                generation: BusGeneration::INITIAL,
-                frames: Vec::new(),
-                expires_at: deadline,
-            })
-            .unwrap();
+        let frame = |id| vec![CanFrame { id, data: [0; 8] }];
         configuration_tx
             .send(PriorityBatch {
                 generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::Configuration,
-                frames: Vec::new(),
+                frames: frame(3),
                 expires_at: deadline,
                 completion: configuration_completion,
             })
@@ -1232,8 +1131,7 @@ mod tests {
         safety_tx
             .send(PriorityBatch {
                 generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::SafetyBarrier,
-                frames: Vec::new(),
+                frames: frame(2),
                 expires_at: deadline,
                 completion: safety_completion,
             })
@@ -1247,81 +1145,59 @@ mod tests {
             maintenance: crossbeam_channel::never(),
             safety: safety_rx,
             configuration: configuration_rx,
-            control: control_rx,
-            periodic: Default::default(),
+            periodic: slots([due_target("group", 1)]),
             wake: crossbeam_channel::never(),
         };
+        for id in [2, 3] {
+            assert!(matches!(
+                receive_prioritized(&queues, &shutdown, &session_stop),
+                Some(Outbound::Priority(batch)) if batch.frames[0].id == id
+            ));
+        }
         assert!(matches!(
             receive_prioritized(&queues, &shutdown, &session_stop),
-            Some(Outbound::Priority(PriorityBatch {
-                generation: BusGeneration::INITIAL,
-                kind: PriorityBatchKind::SafetyBarrier,
-                ..
-            }))
+            Some(Outbound::Periodic(_, batch)) if batch.frames[0].id == 1
         ));
     }
 
     #[test]
-    fn safety_barriers_purge_control_but_configuration_batches_do_not() {
-        let (control_tx, control_rx) = bounded(2);
-        for id in [1, 2] {
-            control_tx
-                .send(ControlBatch {
-                    generation: BusGeneration::INITIAL,
-                    frames: vec![CanFrame { id, data: [0; 8] }],
-                    expires_at: Instant::now() + Duration::from_secs(1),
-                })
-                .unwrap();
-        }
-        apply_priority_ordering(PriorityBatchKind::Configuration, &control_rx);
-        assert_eq!(control_rx.len(), 2);
-        apply_priority_ordering(PriorityBatchKind::SafetyBarrier, &control_rx);
-        assert!(control_rx.is_empty());
-    }
-
-    #[test]
-    fn a_late_control_batch_reports_how_long_its_writes_took() {
-        let transmit = |frame_count: u32, write_time: Duration| {
-            let now = Cell::new(Instant::now());
-            let batch = ControlBatch {
-                generation: BusGeneration::INITIAL,
-                frames: (1..=frame_count)
-                    .map(|id| CanFrame { id, data: [0; 8] })
-                    .collect(),
-                expires_at: now.get() + Duration::from_millis(10),
-            };
-            let mut written = Vec::new();
-            let result = write_control_batch(
-                batch,
-                || now.get(),
-                |frame| {
-                    written.push(frame.id);
-                    now.set(now.get() + write_time);
-                    Ok(())
-                },
-            );
-            (result, written)
+    fn a_queued_hand_write_is_served_before_the_next_target_repeat() {
+        let access = Arc::new(BusAccess::default());
+        access.connected(None);
+        let hand = StandardFrame::new(0x27, &[1]).unwrap();
+        let (standard_tx, standard) = bounded(1);
+        let (completion, _result) = mpsc::sync_channel(1);
+        standard_tx
+            .send(StandardWrite {
+                frame: hand,
+                window: access.standard_window(hand.id()).unwrap(),
+                expires_at: Instant::now() + Duration::from_secs(1),
+                admitted: Box::new(|| true),
+                completion,
+            })
+            .unwrap();
+        let queues = BusTxQueues {
+            standard,
+            access,
+            maintenance: crossbeam_channel::never(),
+            safety: crossbeam_channel::never(),
+            configuration: crossbeam_channel::never(),
+            periodic: slots([due_target("arm", 1), due_target("gimbal", 2)]),
+            wake: crossbeam_channel::never(),
         };
-
-        let (partial, written) = transmit(7, Duration::from_millis(4));
-        assert_eq!(written, [1, 2, 3]);
-        assert_eq!(
-            partial.unwrap_err(),
-            "control batch expired after partial transmission \
-             (3 of 7 frames written in 12000 us, 10000 us of freshness left at the first write)"
-        );
-
-        let (late, written) = transmit(2, Duration::from_millis(8));
-        assert_eq!(written, [1, 2]);
-        assert_eq!(
-            late.unwrap_err(),
-            "control batch completed after its freshness deadline \
-             (2 frames written in 16000 us, 10000 us of freshness left at the first write)"
-        );
-
-        let (on_time, written) = transmit(2, Duration::from_millis(5));
-        assert_eq!(on_time, Ok(true));
-        assert_eq!(written, [1, 2]);
+        let (shutdown, session_stop) = (AtomicBool::new(false), AtomicBool::new(false));
+        for _ in 0..2 {
+            let Some(Outbound::Periodic(control, _)) =
+                receive_prioritized(&queues, &shutdown, &session_stop)
+            else {
+                panic!("a due target should be sent first");
+            };
+            control.sent(Instant::now());
+        }
+        assert!(matches!(
+            receive_prioritized(&queues, &shutdown, &session_stop),
+            Some(Outbound::Standard(request)) if request.frame == hand
+        ));
     }
 
     #[test]

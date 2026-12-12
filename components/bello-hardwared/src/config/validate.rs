@@ -550,38 +550,22 @@ motor_groups:
     }
 
     #[test]
-    fn periodic_load_uses_tx_refresh_rate_instead_of_the_safety_tick_rate() {
+    fn a_slow_refresh_rate_does_not_lower_the_bus_budget() {
         let text = r#"
 buses:
   - { name: slow, transport: { type: socketcan, interface: vcan0 }, bitrate: 10000, maximum_utilization: 1.0 }
 motors:
   - { name: motor_a, coordinate: e2e_joint_1, bus: slow, id: 1, model: RS_03 }
 motor_groups:
-  - { name: group, motors: [motor_a], control_rate_hz: 1000.0, command_refresh_rate_hz: 20.0, command_transmission: periodic }
+  - { name: group, motors: [motor_a], control_rate_hz: 20.0 }
 "#;
         assert!(parse(text).is_ok());
-        let too_fast = text.replace(
-            "command_refresh_rate_hz: 20.0",
-            "command_refresh_rate_hz: 40.0",
+        let streaming = text.replace(
+            "control_rate_hz: 20.0",
+            "control_rate_hz: 1000.0, command_refresh_rate_hz: 20.0",
         );
-        let error = parse(&too_fast).unwrap_err().to_string();
+        let error = parse(&streaming).unwrap_err().to_string();
         assert!(error.contains("transmission period"), "{error}");
-    }
-
-    #[test]
-    fn periodic_groups_still_enforce_the_shared_bus_load_limit() {
-        let text = r#"
-buses:
-  - { name: slow, transport: { type: socketcan, interface: vcan0 }, bitrate: 10000, maximum_utilization: 1.0 }
-motors:
-  - { name: motor_a, coordinate: e2e_joint_1, bus: slow, id: 1, model: RS_03 }
-  - { name: motor_b, coordinate: e2e_joint_2, bus: slow, id: 2, model: RS_03 }
-motor_groups:
-  - { name: group_a, motors: [motor_a], control_rate_hz: 1000.0, command_refresh_rate_hz: 20.0, command_transmission: periodic }
-  - { name: group_b, motors: [motor_b], control_rate_hz: 1000.0, command_refresh_rate_hz: 20.0, command_transmission: periodic }
-"#;
-        let error = parse(text).unwrap_err().to_string();
-        assert!(error.contains("estimated utilization"), "{error}");
     }
 
     #[test]

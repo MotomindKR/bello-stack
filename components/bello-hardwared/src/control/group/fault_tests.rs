@@ -140,7 +140,7 @@ motor_groups:
         thread::sleep(Duration::from_millis(2));
     }
     enable_with_feedback(&mut group, &simulator, params, healthy);
-    group.control_tick(0, false);
+    group.control_tick(0);
     assert_eq!(snapshot.read().state, GroupState::Damped);
     if state == GroupState::Running {
         let started = group.handle_action(
@@ -169,10 +169,10 @@ motor_groups:
     wait_for_motor_sample(&mut events, |sample| {
         sample.temperature == healthy_after_fault.temperature
     });
-    group.control_tick(0, false);
+    group.control_tick(0);
     assert_eq!(snapshot.read().state, GroupState::Fault, "{cause:?}");
     assert_eq!(snapshot.read().cause, cause);
-    group.control_tick(0, false);
+    group.control_tick(0);
     assert_eq!(snapshot.read().state, GroupState::Fault);
     assert_eq!(snapshot.read().cause, cause);
 

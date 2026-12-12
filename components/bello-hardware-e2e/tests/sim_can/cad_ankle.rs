@@ -87,7 +87,7 @@ async fn passes_cad_ankle_references_and_faults_on_unsafe_feedback() -> Result<(
     }
     let motor_names = SLOTS.map(|i| MOTORS[i].0).join(", ");
     hardware_yaml.push_str(&format!(
-        "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    command_transmission: periodic\n    periodic_feedback_during_control: false\n",
+        "motor_groups:\n  - name: {GROUP}\n    motors: [{motor_names}]\n    control_rate_hz: 300\n    periodic_feedback_during_control: false\n",
     ));
     fs::write(&hardware, hardware_yaml)?;
 
