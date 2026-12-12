@@ -46,6 +46,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let request = GetStateFrameRequest {
         group_ids: group_ids.into_iter().collect::<Result<_, _>>()?,
         imus: vec!["imu".into()],
+        inventory_fingerprint: inventory.inventory_fingerprint.clone(),
         ..Default::default()
     };
     for client in &mut clients {
