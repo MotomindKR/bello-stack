@@ -4,8 +4,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, ensure};
 use bello_robot_description::{JointKind, RobotDescription};
 use mujoco_rs::prelude::*;
-use mujoco_rs::wrappers::mj_editing::{MjtBuiltin, MjtLimited};
-use robstride_protocol::MotorParams;
+use mujoco_rs::wrappers::mj_editing::{DcMotorConfig, MjtBuiltin, MjtLimited};
+use robstride_protocol::{MotorParams, model_limits};
 use serde::Deserialize;
 
 use crate::Simulation;
@@ -402,7 +402,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         config.physics.allow_mesh_collisions
             || spec
                 .geom_iter()
-                .all(|g| g.type_() != MjtGeom::mjGEOM_MESH
+                .all(|g| g.type_() != MjtGeomBase::mjGEOM_MESH
                     || (g.contype() == 0 && g.conaffinity() == 0)),
         "robot collisions must use primitives"
     );
@@ -429,7 +429,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         spec.world_body_mut()
             .add_geom()
             .with_name("floor")
-            .with_type(MjtGeom::mjGEOM_PLANE)
+            .with_type(MjtGeomBase::mjGEOM_PLANE)
             .with_size([5., 5., 0.1])
             .with_friction([1.0, 0.005, 0.0001]);
     }
@@ -448,7 +448,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         spec.world_body_mut()
             .add_geom()
             .with_name(&format!("scene/{}", b.name))
-            .with_type(MjtGeom::mjGEOM_BOX)
+            .with_type(MjtGeomBase::mjGEOM_BOX)
             .with_pos(b.position)
             .with_size(b.half_size)
             .with_rgba(b.rgba);
@@ -488,19 +488,36 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         };
         offsets.insert(motor.coordinate.clone(), offset);
         let params = MotorParams::for_model(&motor.model, motor.direction).unwrap();
-        let actuator = spec.add_actuator();
-        actuator.set_name(&motor.coordinate)?;
-        actuator.set_to_motor();
-        actuator.set_trntype(kind);
-        actuator.set_target(target);
+        let hardware = model_limits(&motor.model)
+            .and_then(|limits| limits.hardware)
+            .with_context(|| format!("{} has no torque-speed data", motor.model))?;
+        ensure!(
+            -params.torque_min == params.torque_max,
+            "DC motor actuators require symmetric torque limits"
+        );
         let effort = description
             .coordinate_effort_limit(&motor.coordinate)
             .context("missing motor effort limit")?;
-        actuator.with_forcerange([
-            params.torque_min.max(-effort),
-            params.torque_max.min(effort),
-        ]);
-        actuator.set_forcelimited(MjtLimited::mjLIMITED_TRUE);
+        let rpm = std::f64::consts::PI / 30.;
+        let actuator = spec.add_actuator();
+        actuator.set_name(&motor.coordinate)?;
+        actuator.set_to_dc_motor(
+            DcMotorConfig::default()
+                .with_ctrlspec(
+                    MjtCtrlInput::mjINPUT_POS as i32
+                        | MjtCtrlInput::mjINPUT_VEL as i32
+                        | MjtCtrlInput::mjINPUT_FF as i32,
+                )
+                .with_nominal([
+                    hardware.rated_voltage,
+                    hardware.stall_torque(params.torque_max),
+                    hardware.no_load_speed_rpm * rpm,
+                ])
+                .with_saturation([params.torque_max.min(effort), 0., 0.])
+                .with_controller([0., 0., 0., 0., 0., hardware.rated_voltage]),
+        )?;
+        actuator.set_trntype(kind);
+        actuator.set_target(target);
         actuator.set_ctrllimited(MjtLimited::mjLIMITED_FALSE);
     }
     ensure!(
@@ -525,7 +542,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
             let sensor = spec.add_sensor();
             sensor.set_name(&format!("{}_{suffix}", imu.name))?;
             sensor.set_type(kind);
-            sensor.set_objtype(MjtObj::mjOBJ_SITE)?;
+            sensor.set_objtype(MjtObjBase::mjOBJ_SITE);
             sensor.set_objname(&site);
         }
     }
@@ -538,7 +555,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     let mut home = model.try_make_data()?;
     for (name, position) in &initial_positions {
         let id = model
-            .name_to_id(MjtObj::mjOBJ_JOINT, name)
+            .name_to_id(MjtObjBase::mjOBJ_JOINT, name)
             .context("compiled joint missing")?;
         home.qpos_mut()[model.jnt_qposadr()[id] as usize] = *position;
     }
@@ -568,7 +585,7 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
     let coordinates = offsets
         .into_iter()
         .map(|(name, offset)| {
-            let actuator = simulation.id(MjtObj::mjOBJ_ACTUATOR, &name)? as usize;
+            let actuator = simulation.id(MjtObjBase::mjOBJ_ACTUATOR, &name)? as usize;
             Ok((name, Coordinate { actuator, offset }))
         })
         .collect::<Result<_>>()?;
@@ -617,10 +634,17 @@ fn export_physics(
         };
         match element.name.as_str() {
             "body" => {
-                let id = id(MjtObj::mjOBJ_BODY)?;
+                let id = id(MjtObjBase::mjOBJ_BODY)?;
                 if has_closure {
                     set_values(element, "pos", &model.body_pos()[id]);
                     set_values(element, "quat", &model.body_quat()[id]);
+                }
+                // MuJoCo 3.17 omits explicit inertials on bodies without geoms.
+                if element.get_child("inertial").is_none() && model.body_mass()[id] > 0. {
+                    element.children.insert(
+                        0,
+                        xmltree::XMLNode::Element(xmltree::Element::new("inertial")),
+                    );
                 }
                 if let Some(inertial) = element.get_mut_child("inertial") {
                     inertial
@@ -632,7 +656,7 @@ fn export_physics(
                 }
             }
             "joint" if has_closure => {
-                let id = id(MjtObj::mjOBJ_JOINT)?;
+                let id = id(MjtObjBase::mjOBJ_JOINT)?;
                 set_values(element, "pos", &model.jnt_pos()[id]);
                 if [MjtJoint::mjJNT_HINGE, MjtJoint::mjJNT_SLIDE].contains(&model.jnt_type()[id]) {
                     set_values(element, "axis", &model.jnt_axis()[id]);
@@ -644,7 +668,7 @@ fn export_physics(
                 }
             }
             "site" if has_closure => {
-                let id = id(MjtObj::mjOBJ_SITE)?;
+                let id = id(MjtObjBase::mjOBJ_SITE)?;
                 set_values(element, "pos", &model.site_pos()[id]);
             }
             _ => {}
@@ -668,7 +692,7 @@ fn export_physics(
             .get_mut_child("keyframe")
             .and_then(|frame| frame.get_mut_child("key"))
             .context("exported model is missing its home key")?;
-        let id = simulation.id(MjtObj::mjOBJ_KEY, "home")? as usize;
+        let id = simulation.id(MjtObjBase::mjOBJ_KEY, "home")? as usize;
         let width = model.ffi().nq as usize;
         set_values(home, "qpos", &model.key_qpos()[id * width..][..width]);
     }
@@ -681,7 +705,7 @@ fn export_physics(
                 .attributes
                 .get("name")
                 .context("unnamed equality")?;
-            let id = simulation.id(MjtObj::mjOBJ_EQUALITY, name)? as usize;
+            let id = simulation.id(MjtObjBase::mjOBJ_EQUALITY, name)? as usize;
             let values = model.eq_data()[id];
             match equality.name.as_str() {
                 "weld" => {
@@ -770,11 +794,11 @@ fn validate_home(simulation: &Simulation) -> Result<()> {
             anyhow::bail!(
                 "initial pose self-collides: {:?} / {:?} ({:.6} m)",
                 model.id_to_name(
-                    MjtObj::mjOBJ_BODY,
+                    MjtObjBase::mjOBJ_BODY,
                     model.geom_bodyid()[contact.geom[0] as usize] as usize
                 ),
                 model.id_to_name(
-                    MjtObj::mjOBJ_BODY,
+                    MjtObjBase::mjOBJ_BODY,
                     model.geom_bodyid()[contact.geom[1] as usize] as usize
                 ),
                 -contact.dist
@@ -848,7 +872,8 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         let config = ModelConfig::load(&config_path).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let mut robot = build(&config, Some(&directory.path().join("physics.xml"))).unwrap();
-        assert_eq!(robot.simulation.model().nu, 7);
+        assert_eq!(robot.simulation.model().nactuator, 7);
+        assert_eq!(robot.simulation.model().nu, 21);
         assert_eq!(robot.simulation.model().neq, 2);
         assert_eq!(robot.simulation.model().nq, 11);
         assert_eq!(robot.simulation.model().nmesh, 0);
@@ -888,7 +913,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
                     let id = robot
                         .simulation
                         .id(
-                            MjtObj::mjOBJ_SITE,
+                            MjtObjBase::mjOBJ_SITE,
                             &format!("milly_gripper_{suffix}_{side}"),
                         )
                         .unwrap() as usize;
@@ -961,7 +986,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
                 positions.insert(linkage.driver.clone(), -2.2 + 2.2 * step as f64 / 100.);
                 for (name, position) in description.resolve_passive_positions(&positions).unwrap() {
                     let model = robot.simulation.data.model();
-                    let id = model.name_to_id(MjtObj::mjOBJ_JOINT, &name).unwrap();
+                    let id = model.name_to_id(MjtObjBase::mjOBJ_JOINT, &name).unwrap();
                     let address = model.jnt_qposadr()[id] as usize;
                     robot.simulation.data.qpos_mut()[address] = position;
                 }
@@ -973,7 +998,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
                             let id = robot
                                 .simulation
                                 .id(
-                                    MjtObj::mjOBJ_SITE,
+                                    MjtObjBase::mjOBJ_SITE,
                                     &format!("{}_{suffix}_{finger}", mechanism.name),
                                 )
                                 .unwrap() as usize;
@@ -1013,7 +1038,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
                 positions.insert("gripper".into(), q);
                 for (name, position) in description.resolve_passive_positions(&positions).unwrap() {
                     let model = robot.simulation.data.model();
-                    let id = model.name_to_id(MjtObj::mjOBJ_JOINT, &name).unwrap();
+                    let id = model.name_to_id(MjtObjBase::mjOBJ_JOINT, &name).unwrap();
                     let address = model.jnt_qposadr()[id] as usize;
                     robot.simulation.data.qpos_mut()[address] = position;
                 }
@@ -1141,9 +1166,10 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         config.initial_joint_positions.remove("pitch");
         let mut robot = build(&config, None).unwrap();
         assert_eq!(robot.simulation.model().nq, 1);
-        let dof = robot.simulation.data.model().jnt_dofadr()
-            [robot.simulation.id(MjtObj::mjOBJ_JOINT, "roll").unwrap() as usize]
-            as usize;
+        let dof = robot.simulation.data.model().jnt_dofadr()[robot
+            .simulation
+            .id(MjtObjBase::mjOBJ_JOINT, "roll")
+            .unwrap() as usize] as usize;
         for (name, reduction, torque) in [("a", -2., 2.), ("b", 4., -1.)] {
             let coordinate = robot.coordinates[name];
             let (position, _, _) = robot
@@ -1165,7 +1191,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         }
         robot.simulation.forward();
         assert!((robot.simulation.data.qfrc_actuator()[dof] + 8.).abs() < 1e-12);
-        let base = robot.simulation.id(MjtObj::mjOBJ_BODY, "base").unwrap() as usize;
+        let base = robot.simulation.id(MjtObjBase::mjOBJ_BODY, "base").unwrap() as usize;
         for _ in 0..100 {
             robot.simulation.step();
         }
@@ -1195,7 +1221,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         let xml = dir.path().join("payload.xml");
         let robot = build(&config, Some(&xml)).unwrap();
         let model = robot.simulation.data.model();
-        let frame = model.name_to_id(MjtObj::mjOBJ_BODY, "imu").unwrap();
+        let frame = model.name_to_id(MjtObjBase::mjOBJ_BODY, "imu").unwrap();
         assert!((model.body_mass()[frame] - 0.7).abs() < 1e-12);
         assert_eq!(model.body_ipos()[frame], [0.; 3]);
         for value in model.body_inertia()[frame] {
@@ -1221,8 +1247,14 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
     fn native_differential_preserves_offsets_virtual_work_and_sensor_frames() {
         let (_dir, config) = fixture();
         let mut robot = build(&config, None).unwrap();
-        let roll = robot.simulation.id(MjtObj::mjOBJ_JOINT, "roll").unwrap() as usize;
-        let pitch = robot.simulation.id(MjtObj::mjOBJ_JOINT, "pitch").unwrap() as usize;
+        let roll = robot
+            .simulation
+            .id(MjtObjBase::mjOBJ_JOINT, "roll")
+            .unwrap() as usize;
+        let pitch = robot
+            .simulation
+            .id(MjtObjBase::mjOBJ_JOINT, "pitch")
+            .unwrap() as usize;
         let r = robot.simulation.data.model().jnt_dofadr()[roll] as usize;
         let p = robot.simulation.data.model().jnt_dofadr()[pitch] as usize;
         robot.simulation.data.qvel_mut()[r] = 0.3;
@@ -1263,8 +1295,8 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         let reloaded = MjModel::from_xml(&path).unwrap();
         for name in ["base", "first", "second"] {
             let a = robot.simulation.data.model();
-            let i = a.name_to_id(MjtObj::mjOBJ_BODY, name).unwrap();
-            let j = reloaded.name_to_id(MjtObj::mjOBJ_BODY, name).unwrap();
+            let i = a.name_to_id(MjtObjBase::mjOBJ_BODY, name).unwrap();
+            let j = reloaded.name_to_id(MjtObjBase::mjOBJ_BODY, name).unwrap();
             assert_eq!(a.body_mass()[i], reloaded.body_mass()[j]);
             for (x, y) in a.body_inertia()[i].iter().zip(reloaded.body_inertia()[j]) {
                 assert!((x - y).abs() < 1e-14);
@@ -1283,7 +1315,7 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
         let mut robot = build(&config, Some(&export)).unwrap();
         let reloaded = MjModel::from_xml(&export).unwrap();
         assert!(reloaded.eq_active0()[0]);
-        let body = robot.simulation.id(MjtObj::mjOBJ_BODY, "base").unwrap() as usize;
+        let body = robot.simulation.id(MjtObjBase::mjOBJ_BODY, "base").unwrap() as usize;
         for _ in 0..1000 {
             robot.simulation.step();
         }

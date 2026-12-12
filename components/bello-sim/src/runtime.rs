@@ -295,10 +295,10 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
             "canonical IMU requires an emulator endpoint"
         ),
     }
-    let pose_body = robot
-        .simulation
-        .id(crate::ffi::mjtObj::mjOBJ_BODY, &config.pose.tracked_frame)?
-        as usize;
+    let pose_body = robot.simulation.id(
+        mujoco_rs::prelude::MjtObjBase::mjOBJ_BODY,
+        &config.pose.tracked_frame,
+    )? as usize;
     if let Some(power) = &config.power_board {
         ensure!(
             robot

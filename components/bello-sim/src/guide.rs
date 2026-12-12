@@ -40,7 +40,7 @@ pub fn add(spec: &mut MjSpec, config: &Config) -> Result<()> {
     let equality = spec.add_equality();
     equality.set_name(EQUALITY)?;
     equality.set_type(MjtEq::mjEQ_WELD);
-    equality.set_objtype(MjtObj::mjOBJ_BODY);
+    equality.set_objtype(MjtObjBase::mjOBJ_BODY);
     equality.set_name1(&config.body);
     equality.set_name2(BODY);
     equality.set_active(false);
@@ -60,9 +60,9 @@ pub struct Guide {
 impl Guide {
     pub fn bind(sim: &mut Simulation, config: &Config) -> Result<Self> {
         let mut guide = Self {
-            equality: sim.id(MjtObj::mjOBJ_EQUALITY, EQUALITY)? as usize,
-            torso: sim.id(MjtObj::mjOBJ_BODY, &config.body)? as usize,
-            support: sim.id(MjtObj::mjOBJ_BODY, BODY)? as usize,
+            equality: sim.id(MjtObjBase::mjOBJ_EQUALITY, EQUALITY)? as usize,
+            torso: sim.id(MjtObjBase::mjOBJ_BODY, &config.body)? as usize,
+            support: sim.id(MjtObjBase::mjOBJ_BODY, BODY)? as usize,
             active: false,
         };
         guide.initialize(sim)?;
@@ -94,6 +94,7 @@ impl Guide {
                 quaternion.j,
                 quaternion.k,
                 1.,
+                0.,
             ];
         }
         sim.data.eq_active_mut()[self.equality] = true;

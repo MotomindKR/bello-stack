@@ -107,7 +107,7 @@ pub(super) fn render(directory: &Path) -> Result<()> {
     );
     ensure!(!config.output.exists(), "video output already exists");
     let body = model
-        .name_to_id(MjtObj::mjOBJ_BODY, &config.camera.body)
+        .name_to_id(MjtObjBase::mjOBJ_BODY, &config.camera.body)
         .context("video camera body missing")?;
     model.vis_mut().headlight.ambient = [0.35; 3];
     model.vis_mut().headlight.diffuse = [0.8; 3];

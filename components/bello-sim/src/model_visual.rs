@@ -254,7 +254,7 @@ fn collect(
 mod tests {
     use super::*;
     use crate::model;
-    use mujoco_rs::prelude::{MjtObj, MjtTexture};
+    use mujoco_rs::prelude::{MjtObjBase, MjtTexture};
 
     #[test]
     fn colored_mini_visuals_preserve_native_joints_and_inertias() {
@@ -272,15 +272,15 @@ mod tests {
         assert_eq!(a.jnt_qposadr(), b.jnt_qposadr());
         for i in 0..a.njnt() as usize {
             assert_eq!(
-                a.id_to_name(MjtObj::mjOBJ_JOINT, i),
-                b.id_to_name(MjtObj::mjOBJ_JOINT, i)
+                a.id_to_name(MjtObjBase::mjOBJ_JOINT, i),
+                b.id_to_name(MjtObjBase::mjOBJ_JOINT, i)
             );
         }
         for (a, b) in a.body_mass().iter().zip(b.body_mass()) {
             assert!((a - b).abs() < 1e-10);
         }
         assert_eq!(b.tex_type(), &[MjtTexture::mjTEXTURE_SKYBOX]);
-        let body = b.name_to_id(MjtObj::mjOBJ_BODY, "torso_link").unwrap() as i32;
+        let body = b.name_to_id(MjtObjBase::mjOBJ_BODY, "torso_link").unwrap() as i32;
         let colors = (0..b.ngeom() as usize)
             .filter(|&i| {
                 b.geom_bodyid()[i] == body

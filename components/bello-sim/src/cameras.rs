@@ -54,12 +54,12 @@ impl Capture {
                 && source.model().jnt_type() == visual.data.model().jnt_type()
                 && source.model().jnt_qposadr() == visual.data.model().jnt_qposadr()
                 && (0..source.model().njnt() as usize)
-                    .all(|i| source.model().id_to_name(MjtObj::mjOBJ_JOINT, i)
-                        == visual.data.model().id_to_name(MjtObj::mjOBJ_JOINT, i)),
+                    .all(|i| source.model().id_to_name(MjtObjBase::mjOBJ_JOINT, i)
+                        == visual.data.model().id_to_name(MjtObjBase::mjOBJ_JOINT, i)),
             "camera visual model state layout differs from physics"
         );
         for camera in &config.cameras {
-            visual.id(MjtObj::mjOBJ_BODY, &camera.link)?;
+            visual.id(MjtObjBase::mjOBJ_BODY, &camera.link)?;
         }
         let files = tempfile::tempdir()?;
         let model_path = files.path().join("model.mjb");
@@ -231,7 +231,7 @@ impl Eye {
         height: u32,
     ) -> Result<Self> {
         let id = model
-            .name_to_id(MjtObj::mjOBJ_BODY, link)
+            .name_to_id(MjtObjBase::mjOBJ_BODY, link)
             .context("camera mount missing")?;
         let projection = match lens.fisheye {
             Some(d) => projection::Projection::for_fisheye(width, height, lens.intrinsics, d),
@@ -303,7 +303,7 @@ pub fn render(model_path: &Path, config_path: &Path) -> Result<()> {
         let collision = model.geom_contype()[i] != 0 || model.geom_conaffinity()[i] != 0;
         // Robot collision proxies are never scenery. Explicit scene fixtures
         // and the generated floor remain visible even when contact-enabled.
-        let name = model.id_to_name(MjtObj::mjOBJ_GEOM, i).unwrap_or("");
+        let name = model.id_to_name(MjtObjBase::mjOBJ_GEOM, i).unwrap_or("");
         let scenery = name == "floor" || name.starts_with("scene/");
         model.geom_group_mut()[i] = i32::from(!collision || scenery);
     }

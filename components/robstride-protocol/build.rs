@@ -29,6 +29,7 @@ struct Hardware {
     no_load_speed_rpm: f64,
     rated_voltage: f64,
     peak_phase_current: f64,
+    corner_speed_rpm: f64,
 }
 
 fn main() {
@@ -73,10 +74,11 @@ fn main() {
             || "None".to_owned(),
             |hardware| {
                 format!(
-                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?} }})",
+                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?} }})",
                     hardware.no_load_speed_rpm,
                     hardware.rated_voltage,
                     hardware.peak_phase_current,
+                    hardware.corner_speed_rpm,
                 )
             },
         );
@@ -135,11 +137,16 @@ fn validate(name: &str, limits: &Limits) {
             ("no_load_speed_rpm", hardware.no_load_speed_rpm),
             ("rated_voltage", hardware.rated_voltage),
             ("peak_phase_current", hardware.peak_phase_current),
+            ("corner_speed_rpm", hardware.corner_speed_rpm),
         ] {
             assert!(
                 value.is_finite() && value > 0.0,
                 "{name}.hardware.{field} must be finite and positive"
             );
         }
+        assert!(
+            hardware.corner_speed_rpm < hardware.no_load_speed_rpm,
+            "{name}.hardware.corner_speed_rpm must be below no_load_speed_rpm"
+        );
     }
 }

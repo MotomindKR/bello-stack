@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["mujoco==3.12.0", "numpy>=2,<3", "pyyaml>=6,<7"]
+# dependencies = ["mujoco==3.17.0", "numpy>=2,<3", "pyyaml>=6,<7"]
 # ///
 """Qualify articulated rods using a guided stance and a moving-wrist grasp."""
 
@@ -33,11 +33,15 @@ def home(model):
 
 
 def servo(model, data, kp, kd):
-    model.actuator_biastype[:] = mj.mjtBias.mjBIAS_AFFINE
-    model.actuator_gainprm[:, 0] = kp
-    model.actuator_biasprm[:, 1] = -np.asarray(kp)
-    model.actuator_biasprm[:, 2] = -np.asarray(kd)
-    data.ctrl[:] = data.actuator_length
+    """Hold each DC motor at its current position. Inputs are position, velocity, feedforward."""
+    model.actuator_gainprm[:, 4] = kp
+    model.actuator_gainprm[:, 6] = kd
+    data.ctrl[:] = 0
+    data.ctrl[model.actuator_ctrladr] = data.actuator_length
+
+
+def position(model, name):
+    return model.actuator_ctrladr[model.actuator(name).id]
 
 
 class Replay:
@@ -102,10 +106,10 @@ def guided_stance(path):
         lift = np.sin(np.pi * np.clip((t - 0.3) / 0.6, 0, 1)) ** 2
         jump = np.sin(np.pi * np.clip((t - 1.0) / 0.4, 0, 1)) ** 2
         data.ctrl[:] = targets
-        data.ctrl[model.actuator("right_knee_joint").id] += 1.0 * lift
-        data.ctrl[model.actuator("right_hip_pitch_joint").id] -= 0.6 * lift
+        data.ctrl[position(model, "right_knee_joint")] += 1.0 * lift
+        data.ctrl[position(model, "right_hip_pitch_joint")] -= 0.6 * lift
         for side in sides:
-            data.ctrl[model.actuator(f"{side}_knee_joint").id] -= 0.25 * jump
+            data.ctrl[position(model, f"{side}_knee_joint")] -= 0.25 * jump
         target = initial + np.array([0, 0, -0.018 + 0.12 * jump])
         data.xfrc_applied[pelvis, :3] = (
             4800 * (target - data.xpos[pelvis]) - 200 * data.qvel[:3]
@@ -181,14 +185,14 @@ def grasp(path):
     model = mj.MjModel.from_xml_string(ET.tostring(tree.getroot(), encoding="unicode"))
     data = home(model)
     grip_id = model.actuator("gripper").id
-    wrist_id = model.actuator("joint_6").id
-    kp, kd = np.full(model.nu, 65.0), np.full(model.nu, 2.0)
+    kp, kd = np.full(model.nactuator, 65.0), np.full(model.nactuator, 2.0)
     kp[grip_id], kd[grip_id] = 20.0, 0.5
     servo(model, data, kp, kd)
+    grip_ctrl, wrist_ctrl = position(model, "gripper"), position(model, "joint_6")
     # Static feedforward holds the arm at its loaded home while it closes.
     for axis in range(1, 7):
         name = f"joint_{axis}"
-        model.actuator_biasprm[model.actuator(name).id, 0] = data.qfrc_bias[
+        data.ctrl[position(model, name) + 2] = data.qfrc_bias[
             model.joint(name).dofadr
         ].item()
     block = model.body("workpiece").id
@@ -207,9 +211,9 @@ def grasp(path):
             -model.body_mass[block] * model.opt.gravity if t < 0.8 else 0
         )
         close = min(1.0, t / 0.65, max(0.0, (2.2 - t) / 0.4))
-        data.ctrl[grip_id] = -2.2 + 0.75 * (1 - np.cos(np.pi * close))
+        data.ctrl[grip_ctrl] = -2.2 + 0.75 * (1 - np.cos(np.pi * close))
         rotate = np.clip((t - 0.9) / 0.7, 0, 1)
-        data.ctrl[wrist_id] = 0.2 * (1 - np.cos(np.pi * rotate))
+        data.ctrl[wrist_ctrl] = 0.2 * (1 - np.cos(np.pi * rotate))
         replay.step(model, data)
         normals = np.zeros(2)
         other_support = 0.0
