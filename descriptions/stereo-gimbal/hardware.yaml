@@ -1,6 +1,3 @@
-# User-confirmed CAN0 IDs 11/12/13 and +/-90 degree travel.
-# User confirmed all three actuator directions are opposite to the URDF axes.
-# q_joint = -q_motor_raw, with zero alignment still to be calibrated.
 
 robot_description: urdf/stereo-gimbal.urdf
 

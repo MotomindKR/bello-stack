@@ -1,4 +1,3 @@
-# Verify both hip encoder zeros and load sharing on the installed torso.
 robot_description: urdf/bello_mini_torso.urdf
 
 cameras:

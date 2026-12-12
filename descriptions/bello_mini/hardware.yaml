@@ -1,4 +1,3 @@
-# Set drive encoder zeros to URDF zero. See motor_topology.yaml for the remaining calibration checks.
 robot_description: urdf/bello_mini.urdf
 
 logical_buses:

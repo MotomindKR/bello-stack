@@ -1,6 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot xmlns:bello="https://motomind.kr/bello/urdf" name="milly_dual_7dof_stereo_gimbal">
-  <!-- Maintained directly. Arm mounting plates are 450 mm apart. Gimbal base is centred 300 mm above their mounting plane and yawed 180 degrees to face the arm workspace (-X). Meshes are shared with the standalone descriptions; gimbal inertias are not supplied. -->
   <material name="left_milly_metal">
     <color rgba="0.52 0.55 0.58 1" />
   </material>
@@ -1551,7 +1550,6 @@
     <child link="stereo_right_camera_optical_frame" />
     <origin xyz="0 -0.029600000000000001 0" rpy="-1.5707963267948966 0 -1.5707963267948966" />
   </joint>
-  <!-- Finite ground plane: top at z=0, thickness entirely below the robot. -->
   <link name="ground_link">
     <visual name="ground_surface_visual">
       <geometry>
@@ -1570,7 +1568,6 @@
     <child link="ground_link" />
     <origin xyz="0 0 -0.010" rpy="0 0 0" />
   </joint>
-  <!-- Square support reaches from ground z=0 to the gimbal plate underside. -->
   <link name="gimbal_support_link">
     <visual name="gimbal_support_visual">
       <geometry>

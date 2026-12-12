@@ -1,6 +1,3 @@
-# Combined model: arms 450 mm apart; gimbal centred at the base-plane midpoint.
-# One daemon owns CAN0 for left arm and gimbal; CAN1 owns the right arm.
-# Gimbal directions -1 are user-confirmed on the actuators; encoder zeros remain pending.
 
 robot_description: urdf/milly-7dof-gimbal.urdf
 

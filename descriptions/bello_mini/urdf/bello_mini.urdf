@@ -1,8 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
 <robot name="bello_mini" xmlns:bello="https://motomind.kr/bello/urdf">
-  <!--Head placement, head inertia and hand inertias are approximate.-->
-  <!--Astra sensor frames use nominal mechanical offsets.-->
-  <!--Publish camera sensor TFs from this URDF or from the Orbbec driver, never from both sources simultaneously.-->
   <mujoco>
     <compiler fusestatic="false" inertiafromgeom="false" discardvisual="false" strippath="false" />
   </mujoco>
