@@ -18,6 +18,18 @@ fn config(name: &str) -> ModelConfig {
     .unwrap()
 }
 
+fn catalog_armature(hardware: &crate::model::Hardware, coordinate: &str) -> f64 {
+    let motor = hardware
+        .motors
+        .iter()
+        .find(|motor| motor.coordinate == coordinate)
+        .unwrap();
+    robstride_protocol::model_limits(&motor.model)
+        .and_then(|limits| limits.hardware)
+        .unwrap()
+        .armature_kg_m2
+}
+
 fn description(config: &ModelConfig, hardware: &crate::model::Hardware) -> RobotDescription {
     RobotDescription::load(
         &config
@@ -81,7 +93,7 @@ fn mini_ankle_rods_preserve_home_and_neutral_leg_mass_and_com() {
             let compiled = loaded.data.model();
             assert_eq!(
                 compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
-                0.02
+                catalog_armature(&model.hardware, &rod.coordinate)
             );
             neutral.insert(rod.coordinate.clone(), rod.neutral);
             let ball = format!("{}_rod_{side}_ball", ankle.name);
@@ -147,7 +159,7 @@ fn gripper_rods_close_throughout_travel_at_nonzero_home() {
                 .unwrap() as usize;
             assert_eq!(
                 compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
-                0.02
+                catalog_armature(&model.hardware, &linkage.driver)
             );
             let drive = model.coordinates[&linkage.driver].actuator;
             assert!((simulation.actuator_state(drive).unwrap().0 + 1.4).abs() < 1e-12);

@@ -52,9 +52,8 @@ its tip to the foot or finger at the attachment point.
 Each RobStride motor is a MuJoCo DC motor whose torque falls with speed, per the
 [model catalog](../../descriptions/motors/models.yaml).
 
-Dual-crank motor shafts and slider-crank gripper drives default to a provisional
-armature of 0.02 kg·m² at the output shaft. Override a drive by name in
-`physics.joint_dynamics`. The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
+Each motor applies the catalog's output-shaft armature, viscous damping and friction to its
+joint or transmission tendon. Override a joint by name in `physics.joint_dynamics`. The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)
 runs the fixed-shin fixture at the configured Mini ankle home.
 
 ```sh
