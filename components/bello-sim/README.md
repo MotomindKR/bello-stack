@@ -49,9 +49,7 @@ The simulator builds each dual-crank ankle and slider-crank gripper with articul
 Each rod carries its mass and inertia as it moves. A MuJoCo connect constraint joins
 its tip to the foot or finger at the attachment point.
 
-Each RobStride motor is a MuJoCo DC motor actuator with position, velocity and feedforward
-inputs, matching the impedance command. Its torque is capped at the model's peak and falls
-with speed along the line from the T-N corner to no-load speed in the
+Each RobStride motor is a MuJoCo DC motor whose torque falls with speed, per the
 [model catalog](../../descriptions/motors/models.yaml).
 
 Dual-crank motor shafts and slider-crank gripper drives default to a provisional
