@@ -31,7 +31,7 @@ fn description(config: &ModelConfig, hardware: &crate::model::Hardware) -> Robot
 
 fn set_pose(simulation: &mut Simulation, positions: &BTreeMap<String, f64>) {
     for (name, value) in positions {
-        let id = simulation.id(MjtObj::mjOBJ_JOINT, name).unwrap() as usize;
+        let id = simulation.id(MjtObjBase::mjOBJ_JOINT, name).unwrap() as usize;
         let address = simulation.data.model().jnt_qposadr()[id] as usize;
         simulation.data.qpos_mut()[address] = *value;
     }
@@ -39,7 +39,7 @@ fn set_pose(simulation: &mut Simulation, positions: &BTreeMap<String, f64>) {
 }
 
 fn joint_position(simulation: &Simulation, name: &str) -> f64 {
-    let id = simulation.id(MjtObj::mjOBJ_JOINT, name).unwrap() as usize;
+    let id = simulation.id(MjtObjBase::mjOBJ_JOINT, name).unwrap() as usize;
     simulation.data.qpos()[simulation.data.model().jnt_qposadr()[id] as usize]
 }
 
@@ -77,7 +77,7 @@ fn mini_ankle_rods_preserve_home_and_neutral_leg_mass_and_com() {
         for (side, rod) in ankle.rods.iter().enumerate() {
             let drive = model.coordinates[&rod.coordinate].actuator;
             assert!((loaded.actuator_state(drive).unwrap().0 - expected[side]).abs() < 1e-12);
-            let joint = loaded.id(MjtObj::mjOBJ_JOINT, &rod.coordinate).unwrap() as usize;
+            let joint = loaded.id(MjtObjBase::mjOBJ_JOINT, &rod.coordinate).unwrap() as usize;
             let compiled = loaded.data.model();
             assert_eq!(
                 compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
@@ -85,7 +85,7 @@ fn mini_ankle_rods_preserve_home_and_neutral_leg_mass_and_com() {
             );
             neutral.insert(rod.coordinate.clone(), rod.neutral);
             let ball = format!("{}_rod_{side}_ball", ankle.name);
-            let id = compiled.name_to_id(MjtObj::mjOBJ_JOINT, &ball).unwrap();
+            let id = compiled.name_to_id(MjtObjBase::mjOBJ_JOINT, &ball).unwrap();
             let address = compiled.jnt_qposadr()[id] as usize;
             loaded.data.qpos_mut()[address..address + 4].copy_from_slice(&[1., 0., 0., 0.]);
         }
@@ -95,7 +95,7 @@ fn mini_ankle_rods_preserve_home_and_neutral_leg_mass_and_com() {
     let statistics = |data: &MjData<_>| {
         ["left_knee_link", "right_knee_link"].map(|body| {
             let compiled = data.model();
-            let id = compiled.name_to_id(MjtObj::mjOBJ_BODY, body).unwrap();
+            let id = compiled.name_to_id(MjtObjBase::mjOBJ_BODY, body).unwrap();
             (
                 compiled.body_subtreemass()[id],
                 Vector3::from(data.subtree_com()[id]),
@@ -142,7 +142,9 @@ fn gripper_rods_close_throughout_travel_at_nonzero_home() {
         simulation.reset_home().unwrap();
         for linkage in description.slider_cranks() {
             let compiled = simulation.data.model();
-            let joint = simulation.id(MjtObj::mjOBJ_JOINT, &linkage.driver).unwrap() as usize;
+            let joint = simulation
+                .id(MjtObjBase::mjOBJ_JOINT, &linkage.driver)
+                .unwrap() as usize;
             assert_eq!(
                 compiled.dof_armature()[compiled.jnt_dofadr()[joint] as usize],
                 0.02

@@ -1,5 +1,5 @@
 # /// script
-# dependencies = ["mujoco-mjx[warp]==3.12.0", "mujoco==3.12.0", "jax[cuda12]", "numpy"]
+# dependencies = ["mujoco-mjx[warp]==3.17.0", "mujoco==3.17.0", "jax[cuda12]", "numpy"]
 # ///
 """Time matched CPU-recorded workloads with the NVIDIA MJX-Warp backend."""
 

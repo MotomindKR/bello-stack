@@ -100,7 +100,7 @@ workflow is in [`api.md`](api.md#normal-control-workflow).
 
 ## Simulate CAN without SocketCAN
 
-With the pinned MuJoCo 3.12.0 library installed, run these in separate terminals from
+With the pinned MuJoCo 3.17.0 library installed, run these in separate terminals from
 the repository root. The Linux Nix shell supplies the library; on macOS, point
 `MUJOCO_DYNAMIC_LINK_DIR` and `DYLD_LIBRARY_PATH` at the directory containing
 `libmujoco.dylib`.

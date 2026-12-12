@@ -5,6 +5,14 @@ pub struct ModelHardware {
     pub no_load_speed_rpm: f64,
     pub rated_voltage: f64,
     pub peak_phase_current: f64,
+    pub corner_speed_rpm: f64,
+}
+
+impl ModelHardware {
+    /// Zero-speed output torque on the line from the T-N corner to no-load speed.
+    pub fn stall_torque(&self, peak_torque: f64) -> f64 {
+        peak_torque * self.no_load_speed_rpm / (self.no_load_speed_rpm - self.corner_speed_rpm)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -82,7 +90,11 @@ mod tests {
                 .peak_phase_current,
             90.0
         );
-        assert!(model_limits("RS_01").unwrap().hardware.is_none());
+        let rs04 = model_limits("RS_04").unwrap().hardware.unwrap();
+        assert!((rs04.stall_torque(120.0) - 120.0 * 200.0 / 105.0).abs() < 1e-12);
+        for model in MODEL_NAMES {
+            assert!(model_limits(model).unwrap().hardware.is_some());
+        }
         assert!(model_limits("unknown").is_none());
         for model in MODEL_NAMES {
             let legacy = model.replace("RS_", "ROBSTRIDE_");

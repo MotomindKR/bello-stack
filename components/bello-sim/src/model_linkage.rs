@@ -23,7 +23,7 @@ impl RodClosure {
         let equality = spec.add_equality();
         equality.set_name(&self.name)?;
         equality.set_type(MjtEq::mjEQ_CONNECT);
-        equality.set_objtype(MjtObj::mjOBJ_SITE);
+        equality.set_objtype(MjtObjBase::mjOBJ_SITE);
         equality.set_name1(&self.tip);
         equality.set_name2(&self.driven_pin);
         if let Some(joint) = &self.ball_joint {
@@ -38,11 +38,11 @@ impl RodClosure {
     fn aim_ball_joint(&self, home: &mut MjData<&MjModel>, joint: &str) -> Result<()> {
         let model = home.model();
         let joint = model
-            .name_to_id(MjtObj::mjOBJ_JOINT, joint)
+            .name_to_id(MjtObjBase::mjOBJ_JOINT, joint)
             .context("rod ball joint is missing")?;
         let address = model.jnt_qposadr()[joint] as usize;
         let tip_id = model
-            .name_to_id(MjtObj::mjOBJ_SITE, &self.tip)
+            .name_to_id(MjtObjBase::mjOBJ_SITE, &self.tip)
             .context("rod tip site is missing")?;
         let local_from_world = Matrix3::from_row_slice(&home.site_xmat()[tip_id]).transpose();
         let crank = site_position(home, &self.crank_pin)?;
@@ -80,7 +80,7 @@ impl RodClosure {
 fn site_position<M: ModelType>(data: &MjData<M>, name: &str) -> Result<Vector3<f64>> {
     let id = data
         .model()
-        .name_to_id(MjtObj::mjOBJ_SITE, name)
+        .name_to_id(MjtObjBase::mjOBJ_SITE, name)
         .with_context(|| format!("pin site {name} is missing"))?;
     Ok(data.site_xpos()[id].into())
 }

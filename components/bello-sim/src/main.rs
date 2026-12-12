@@ -83,7 +83,7 @@ fn main() -> Result<()> {
     println!(
         "{}",
         serde_json::json!({"status": "validated", "root": robot.root_body,
-        "motors": model.nu, "tendons": model.ntendon, "sensors": model.nsensor})
+        "motors": model.nactuator, "tendons": model.ntendon, "sensors": model.nsensor})
     );
     Ok(())
 }

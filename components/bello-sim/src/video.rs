@@ -88,7 +88,7 @@ impl Capture {
         let nq = simulation.data.qpos().len();
         let capacity = config.validate(nq)?;
         config.output = std::env::current_dir()?.join(&config.output);
-        simulation.id(MjtObj::mjOBJ_BODY, &config.camera.body)?;
+        simulation.id(MjtObjBase::mjOBJ_BODY, &config.camera.body)?;
         ensure!(
             1. / f64::from(config.fps) >= simulation.model().opt.timestep,
             "video frame rate exceeds simulation rate"
@@ -148,8 +148,8 @@ impl Capture {
             a.nq() == b.nq()
                 && a.jnt_type() == b.jnt_type()
                 && a.jnt_qposadr() == b.jnt_qposadr()
-                && (0..a.njnt() as usize).all(|i| a.id_to_name(MjtObj::mjOBJ_JOINT, i)
-                    == b.id_to_name(MjtObj::mjOBJ_JOINT, i)),
+                && (0..a.njnt() as usize).all(|i| a.id_to_name(MjtObjBase::mjOBJ_JOINT, i)
+                    == b.id_to_name(MjtObjBase::mjOBJ_JOINT, i)),
             "video model joint layout changed"
         );
         let directory = self.config.output.with_extension("recording");

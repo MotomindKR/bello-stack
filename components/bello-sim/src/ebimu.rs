@@ -18,10 +18,13 @@ pub struct Sample {
 impl Sample {
     pub fn read(sim: &Simulation, name: &str) -> Result<Self> {
         let q = sim.sensor::<4>(&format!("{name}_orientation"))?;
-        let id = sim.id(crate::ffi::mjtObj::mjOBJ_SITE, &format!("{name}_site"))? as usize;
+        let id = sim.id(
+            mujoco_rs::prelude::MjtObjBase::mjOBJ_SITE,
+            &format!("{name}_site"),
+        )? as usize;
         let v = sim
             .data
-            .object_velocity(crate::ffi::mjtObj::mjOBJ_SITE, id, true);
+            .object_velocity(mujoco_rs::prelude::MjtObjBase::mjOBJ_SITE, id, true);
         Ok(Self {
             time: sim.data().time,
             orientation: UnitQuaternion::new_normalize(Quaternion::new(q[0], q[1], q[2], q[3])),

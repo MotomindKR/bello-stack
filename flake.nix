@@ -4,7 +4,7 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
   # GStreamer 1.28.9 fixes unixfdsink shutdown during camera reconnect.
   inputs.nixpkgs-gstreamer.url = "github:NixOS/nixpkgs/e713fda5ec9fad59317d86214b1ee646a11896ea";
-  inputs.nixpkgs-mujoco.url = "github:NixOS/nixpkgs/06a21ded0b150acacc0d132ff61e6693d4c771de";
+  inputs.nixpkgs-mujoco.url = "github:NixOS/nixpkgs/9cce9960f7713df637ba979dd574e257d404fac1";
 
   outputs = { self, nixpkgs, nixpkgs-gstreamer, nixpkgs-mujoco }:
     let
@@ -61,7 +61,7 @@
           } // pkgs.lib.optionalAttrs isLinux {
             LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
             BINDGEN_EXTRA_CLANG_ARGS = "-isystem ${pkgs.linuxHeaders}/include -isystem ${pkgs.glibc.dev}/include";
-            MUJOCO_DYNAMIC_LINK_DIR = assert mujoco.version == "3.12.0";
+            MUJOCO_DYNAMIC_LINK_DIR = assert mujoco.version == "3.17.0";
               "${pkgs.lib.getLib mujoco}/lib";
           });
         });

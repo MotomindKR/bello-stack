@@ -343,7 +343,8 @@ larger side.
 
 Use `RS_00` through `RS_06` for the motor model. The
 [model catalog](../descriptions/motors/models.yaml) lists each model's velocity,
-torque, `kp`, and `kd` ranges. Inventory reports the short model names.
+torque, `kp`, and `kd` ranges, plus the torque-speed data the simulator uses.
+Inventory reports the short model names.
 When upgrading, change existing profiles to these IDs and update the daemon and
 Python client together.
 

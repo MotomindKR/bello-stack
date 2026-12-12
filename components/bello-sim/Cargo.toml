@@ -38,7 +38,7 @@ tempfile.workspace = true
 
 robstride-protocol.workspace = true
 robstride-emulator = { path = "../motor-emulator" }
-mujoco-rs = { version = "=6.0.1", default-features = false }
+mujoco-rs = { version = "=7.2.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 socketcan.workspace = true

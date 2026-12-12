@@ -4,7 +4,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Context, Result, ensure};
-use mujoco_rs::prelude::{MjData, MjModel, MjtObj};
+use mujoco_rs::prelude::{MjData, MjModel, MjtObjBase};
 use robstride_protocol::ControlCommand;
 
 pub mod cameras;
@@ -62,7 +62,7 @@ impl Simulation {
     fn check_version() -> Result<()> {
         ensure!(
             unsafe { ffi::mj_version() } == ffi::mjVERSION_HEADER as i32,
-            "loaded MuJoCo library must match the pinned 3.12.0 bindings"
+            "loaded MuJoCo library must match the pinned 3.17.0 bindings"
         );
         Ok(())
     }
@@ -88,13 +88,13 @@ impl Simulation {
     }
 
     pub fn reset_home(&mut self) -> Result<()> {
-        let id = self.id(MjtObj::mjOBJ_KEY, "home")?;
+        let id = self.id(MjtObjBase::mjOBJ_KEY, "home")?;
         self.data.reset_keyframe(id as usize)?;
         self.forward();
         Ok(())
     }
 
-    pub fn id(&self, kind: MjtObj, name: &str) -> Result<i32> {
+    pub fn id(&self, kind: MjtObjBase, name: &str) -> Result<i32> {
         CString::new(name)?;
         self.data
             .model()
@@ -104,7 +104,10 @@ impl Simulation {
     }
 
     pub fn actuator_state(&self, id: usize) -> Result<(f64, f64, f64)> {
-        ensure!(id < self.model().nu as usize, "actuator index out of range");
+        ensure!(
+            id < self.model().nactuator as usize,
+            "actuator index out of range"
+        );
         let data = self.data();
         Ok(unsafe {
             (
@@ -118,8 +121,10 @@ impl Simulation {
     pub fn body_state(&self, id: usize) -> Result<BodyState> {
         ensure!(id < self.model().nbody as usize, "body index out of range");
         // XBODY matches xpos/xquat, not the offset/rotated inertial frame.
-        let world = self.data.object_velocity(MjtObj::mjOBJ_XBODY, id, false);
-        let local = self.data.object_velocity(MjtObj::mjOBJ_XBODY, id, true);
+        let world = self
+            .data
+            .object_velocity(MjtObjBase::mjOBJ_XBODY, id, false);
+        let local = self.data.object_velocity(MjtObjBase::mjOBJ_XBODY, id, true);
         unsafe {
             Ok(BodyState {
                 position: std::array::from_fn(|axis| *self.data().xpos.add(3 * id + axis)),
@@ -131,7 +136,7 @@ impl Simulation {
     }
 
     pub fn sensor<const N: usize>(&self, name: &str) -> Result<[f64; N]> {
-        let id = self.id(MjtObj::mjOBJ_SENSOR, name)? as usize;
+        let id = self.id(MjtObjBase::mjOBJ_SENSOR, name)? as usize;
         unsafe {
             ensure!(
                 *self.model().sensor_dim.add(id) as usize == N,
@@ -161,7 +166,10 @@ impl Simulation {
             torque,
             ..
         } = command;
-        ensure!(id < self.model().nu as usize, "actuator index out of range");
+        ensure!(
+            id < self.model().nactuator as usize,
+            "actuator index out of range"
+        );
         ensure!(
             [position, velocity, kp, kd, torque, torque_limit]
                 .iter()
@@ -174,18 +182,36 @@ impl Simulation {
         unsafe {
             // Only existing servo parameters change; model topology and sizes stay fixed.
             let model = self.data.model_mut().ffi_mut();
-            // Native affine servos retain MuJoCo's implicit damping treatment.
-            *model.actuator_gaintype.add(id) = ffi::mjtGain::mjGAIN_FIXED as i32;
-            *model.actuator_biastype.add(id) = ffi::mjtBias::mjBIAS_AFFINE as i32;
-            *model.actuator_gainprm.add(id * ffi::mjNGAIN as usize) = kp;
-            *model.actuator_biasprm.add(id * ffi::mjNBIAS as usize) = torque + kd * velocity;
-            *model.actuator_biasprm.add(id * ffi::mjNBIAS as usize + 1) = -kp;
-            *model.actuator_biasprm.add(id * ffi::mjNBIAS as usize + 2) = -kd;
+            let gain = model.actuator_gainprm.add(id * ffi::mjNGAIN as usize);
+            let ctrl = *model.actuator_ctrladr.add(id) as usize;
+            let dc_motor = *model.actuator_gaintype.add(id) == ffi::mjtGain::mjGAIN_DCMOTOR as i32;
+            if dc_motor {
+                ensure!(
+                    *model.actuator_ctrlnum.add(id) == 3,
+                    "DC motor actuators take position, velocity and feedforward inputs"
+                );
+                *gain.add(4) = kp;
+                *gain.add(6) = kd;
+            } else {
+                // Native affine servos retain MuJoCo's implicit damping treatment.
+                let bias = model.actuator_biasprm.add(id * ffi::mjNBIAS as usize);
+                *model.actuator_gaintype.add(id) = ffi::mjtGain::mjGAIN_FIXED as i32;
+                *model.actuator_biastype.add(id) = ffi::mjtBias::mjBIAS_AFFINE as i32;
+                *gain = kp;
+                *bias = torque + kd * velocity;
+                *bias.add(1) = -kp;
+                *bias.add(2) = -kd;
+            }
             *model.actuator_ctrllimited.add(id) = false;
             *model.actuator_forcelimited.add(id) = true;
             *model.actuator_forcerange.add(id * 2) = -torque_limit;
             *model.actuator_forcerange.add(id * 2 + 1) = torque_limit;
-            self.data.ctrl_mut()[id] = position;
+            let inputs = if dc_motor {
+                &[position, velocity, torque][..]
+            } else {
+                &[position][..]
+            };
+            self.data.ctrl_mut()[ctrl..ctrl + inputs.len()].copy_from_slice(inputs);
         }
         Ok(())
     }
@@ -260,6 +286,60 @@ mod tests {
             split.step();
             assert!((affine.data.qpos()[0] - split.data.qpos()[0]).abs() < 1e-10);
             assert!((affine.data.qvel()[0] - split.data.qvel()[0]).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn dc_motor_servo_matches_affine_servo_and_follows_its_envelope() {
+        let xml = |actuator: &str| {
+            format!(
+                r#"<mujoco>
+          <option gravity="0 0 0" timestep=".0025" integrator="implicitfast"/>
+          <worldbody><body><joint name="q" axis="0 1 0" armature=".001"/>
+          <geom size=".05" mass=".2"/></body></worldbody>
+          <actuator>{actuator}</actuator>
+        </mujoco>"#
+            )
+        };
+        let (no_load, stall) = (20., 240.);
+        let mut motor = Simulation::from_xml(
+            xml(&format!(
+                r#"<dcmotor joint="q" nominal="48 {stall} {no_load}" saturation="120 0 0"
+                input="pos vel ff" controller="0 0 0 0 0 48"/>"#
+            ))
+            .as_bytes(),
+        )
+        .unwrap();
+        let mut affine = Simulation::from_xml(xml(r#"<general joint="q"/>"#).as_bytes()).unwrap();
+        for step in 0..1000 {
+            let phase = step as f64 * 0.013;
+            let command = ControlCommand {
+                position: 0.3 * phase.sin(),
+                velocity: 0.06 * phase.cos(),
+                torque: 2. * (phase * 0.7).sin(),
+                kp: 35.,
+                kd: 5.,
+                ..Default::default()
+            };
+            motor.set_impedance(0, command, 120.).unwrap();
+            affine.set_impedance(0, command, 120.).unwrap();
+            motor.step();
+            affine.step();
+            assert!((motor.data.qpos()[0] - affine.data.qpos()[0]).abs() < 1e-10);
+            assert!((motor.data.qvel()[0] - affine.data.qvel()[0]).abs() < 1e-10);
+        }
+        let full = ControlCommand {
+            position: 100.,
+            kp: 35.,
+            ..Default::default()
+        };
+        for (speed, expected) in [(0., 120.), (15., stall * (1. - 15. / no_load)), (25., -60.)] {
+            motor.data.qpos_mut()[0] = 0.;
+            motor.data.qvel_mut()[0] = speed;
+            motor.set_impedance(0, full, 120.).unwrap();
+            motor.forward();
+            let force = motor.actuator_state(0).unwrap().2;
+            assert!((force - expected).abs() < 1e-6, "{speed} rad/s: {force}");
         }
     }
 
@@ -364,7 +444,7 @@ mod tests {
         let mut sim = Simulation::load(file.path()).unwrap();
         sim.reset_home().unwrap();
         let state = sim
-            .body_state(sim.id(MjtObj::mjOBJ_BODY, "link").unwrap() as usize)
+            .body_state(sim.id(MjtObjBase::mjOBJ_BODY, "link").unwrap() as usize)
             .unwrap();
         for (actual, expected) in [
             (state.position, [0., 0., 1.]),
