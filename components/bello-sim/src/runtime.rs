@@ -11,9 +11,11 @@ use rand_distr::{Distribution, StandardNormal};
 use robstride_emulator::config::{
     ActuatorConfig, CanInterface, Config as BusConfig, DynamicsConfig, ScheduledEvent,
 };
-use robstride_protocol::{Frame, Request, frame_target, is_control_frame, parse_request};
+use robstride_protocol::{
+    Frame, Request, frame_target, is_control_frame, model_limits, parse_request,
+};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::os::fd::AsFd;
@@ -30,8 +32,6 @@ pub struct Config {
     pub model: PathBuf,
     pub feedback_rate_hz: f64,
     pub temperature_c: f64,
-    #[garde(custom(finite), range(min = 0.0, max = 1.0))]
-    pub command_latency_seconds: f64,
     /// Simulation fixture: hold the initial pose until every enabled motor is commanded once.
     #[serde(default)]
     pub startup_hold_until_commanded: bool,
@@ -152,7 +152,8 @@ struct BusDevices {
 
 #[derive(Default)]
 struct Queues {
-    commands: VecDeque<(Instant, String, Frame)>,
+    delays: BTreeMap<(String, u8), Duration>,
+    commands: BTreeMap<(Instant, u64), (String, Frame)>,
     feedback: BTreeMap<(Instant, u64), (String, Frame)>,
     sequence: u64,
 }
@@ -164,14 +165,19 @@ impl Queues {
         bus: &str,
         frame: Frame,
         now: Instant,
-        delay: Duration,
     ) -> Result<()> {
         if is_control_frame(&frame) {
             ensure!(
                 self.commands.len() < MAX_QUEUE,
                 "command latency queue overflow"
             );
-            self.commands.push_back((now + delay, bus.into(), frame));
+            let delay = self
+                .delays
+                .get(&(bus.to_owned(), frame_target(&frame)))
+                .copied()
+                .unwrap_or_default();
+            let key = (now + delay, self.next_sequence()?);
+            self.commands.insert(key, (bus.into(), frame));
         } else {
             // Lifecycle changes invalidate delayed targets from a previous motor state.
             if matches!(
@@ -179,7 +185,7 @@ impl Queues {
                 Some(Request::Stop { .. } | Request::Enable { .. } | Request::ParamWriteU8 { .. })
             ) {
                 self.commands
-                    .retain(|(_, b, f)| b != bus || frame_target(f) != frame_target(&frame));
+                    .retain(|_, (b, f)| b != bus || frame_target(f) != frame_target(&frame));
             }
             physics.handle(bus, frame)?;
         }
@@ -187,8 +193,12 @@ impl Queues {
     }
 
     fn apply_due(&mut self, physics: &mut RobstrideSimulation, now: Instant) -> Result<()> {
-        while self.commands.front().is_some_and(|(at, _, _)| *at <= now) {
-            let (_, bus, frame) = self.commands.pop_front().unwrap();
+        while self
+            .commands
+            .first_key_value()
+            .is_some_and(|((at, _), _)| *at <= now)
+        {
+            let (_, (bus, frame)) = self.commands.pop_first().unwrap();
             physics.handle(&bus, frame)?;
         }
         Ok(())
@@ -204,13 +214,15 @@ impl Queues {
             self.feedback.len() < MAX_QUEUE,
             "feedback delay queue overflow"
         );
-        self.feedback
-            .insert((now + frame.delay, self.sequence), (bus, frame.frame));
-        self.sequence = self
-            .sequence
-            .checked_add(1)
-            .context("feedback sequence overflow")?;
+        let key = (now + frame.delay, self.next_sequence()?);
+        self.feedback.insert(key, (bus, frame.frame));
         Ok(())
+    }
+
+    fn next_sequence(&mut self) -> Result<u64> {
+        let sequence = self.sequence;
+        self.sequence = sequence.checked_add(1).context("queue sequence overflow")?;
+        Ok(sequence)
     }
 }
 
@@ -319,6 +331,7 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         .transpose()?;
     let mut buses = Vec::new();
     let mut endpoints = BTreeMap::new();
+    let mut delays = BTreeMap::new();
     for bus in &robot.hardware.logical_buses {
         let Some(interface) = bus_interfaces.get(&bus.name) else {
             continue;
@@ -327,6 +340,13 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         let mut actuators = Vec::new();
         for motor in active.iter().filter(|m| m.bus == bus.name) {
             coordinates.insert(motor.id, robot.coordinates[&motor.coordinate]);
+            let hardware = model_limits(&motor.model)
+                .and_then(|limits| limits.hardware)
+                .with_context(|| format!("motor {} has no catalog hardware", motor.name))?;
+            delays.insert(
+                (interface.to_string(), motor.id),
+                Duration::from_secs_f64(hardware.command_delay_seconds),
+            );
             actuators.push(ActuatorConfig {
                 id: motor.id,
                 model: motor.model.clone(),
@@ -431,12 +451,14 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
     let result = (|| -> Result<()> {
         let timestep = Duration::from_secs_f64(physics.simulation.model().opt.timestep);
         let pose_period = Duration::from_secs_f64(1. / config.pose.rate_hz);
-        let delay = Duration::from_secs_f64(config.command_latency_seconds);
         let mut random = StdRng::seed_from_u64(config.imu.as_ref().map_or(0, |imu| imu.seed));
         let mut deadline = Instant::now();
         let mut next_pose = deadline;
         let mut sequence = 0;
-        let mut queues = Queues::default();
+        let mut queues = Queues {
+            delays: delays.clone(),
+            ..Queues::default()
+        };
         let stdin = std::io::stdin();
         let controls = if guide.is_some() {
             "Enter releases/resets the torso guide; Ctrl-C stops."
@@ -471,7 +493,10 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
                         } else {
                             physics.reset_home()?;
                             guide.initialize(&mut physics.simulation)?;
-                            queues = Queues::default();
+                            queues = Queues {
+                                delays: delays.clone(),
+                                ..Queues::default()
+                            };
                             deadline = Instant::now();
                             eprintln!("Torso guide reset; motors disarmed.");
                         }
@@ -486,7 +511,7 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
                     };
                     match frame {
                         WireFrame::Extended(frame) if devices.has_motors => {
-                            queues.receive(&mut physics, bus, frame, now, delay)?
+                            queues.receive(&mut physics, bus, frame, now)?
                         }
                         WireFrame::Extended(_) => (),
                         WireFrame::Standard(frame) => {
@@ -629,9 +654,18 @@ mod tests {
     #[test]
     fn delayed_commands_cannot_survive_stop_reenable_or_reset() {
         let mut physics = physics();
-        let mut queues = Queues::default();
+        let delay = Duration::from_secs_f64(
+            model_limits("RS_03")
+                .unwrap()
+                .hardware
+                .unwrap()
+                .command_delay_seconds,
+        );
+        let mut queues = Queues {
+            delays: BTreeMap::from([(("test".to_owned(), 1), delay)]),
+            ..Queues::default()
+        };
         let now = Instant::now();
-        let delay = Duration::from_millis(10);
         let command = control_frame(
             MotorParams::for_model("RS_03", 1).unwrap(),
             ControlCommand {
@@ -645,24 +679,23 @@ mod tests {
             enable_frame(253, 1),
             command,
         ] {
-            queues
-                .receive(&mut physics, "test", frame, now, delay)
-                .unwrap();
+            queues.receive(&mut physics, "test", frame, now).unwrap();
         }
         queues.apply_due(&mut physics, now).unwrap();
         physics.step().unwrap();
         assert_eq!(physics.simulation.actuator_state(0).unwrap().2, 0.);
         for frame in [stop_frame(253, 1, false), enable_frame(253, 1)] {
-            queues
-                .receive(&mut physics, "test", frame, now, delay)
-                .unwrap();
+            queues.receive(&mut physics, "test", frame, now).unwrap();
         }
         queues.apply_due(&mut physics, now + delay).unwrap();
         physics.step().unwrap();
         assert_eq!(physics.simulation.actuator_state(0).unwrap().2, 0.);
+        queues.receive(&mut physics, "test", command, now).unwrap();
         queues
-            .receive(&mut physics, "test", command, now, delay)
+            .apply_due(&mut physics, now + delay - Duration::from_micros(1))
             .unwrap();
+        physics.step().unwrap();
+        assert_eq!(physics.simulation.actuator_state(0).unwrap().2, 0.);
         queues.apply_due(&mut physics, now + delay).unwrap();
         physics.step().unwrap();
         assert!(physics.simulation.actuator_state(0).unwrap().2 > 1.9);

@@ -25,28 +25,32 @@ fn motor_follows_position_commands_over_sim_can() -> Result<()> {
     let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));
     let mut target = 0.3;
     let mut reversed = false;
+    let mut armed = false;
     while !physics.is_finished() {
-        for request in [
-            active_report_frame(0, 1, true),
-            param_write_u8_frame(0, 1, 0x7005, 0),
-            enable_frame(0, 1),
-            control_frame(
-                params,
-                ControlCommand {
-                    motor_id: 1,
-                    position: target,
-                    kp: 40.,
-                    kd: 3.,
-                    ..Default::default()
-                },
-            ),
-        ] {
-            client.send(request)?;
+        if !armed {
+            for request in [
+                active_report_frame(0, 1, true),
+                param_write_u8_frame(0, 1, 0x7005, 0),
+                enable_frame(0, 1),
+            ] {
+                client.send(request)?;
+            }
         }
+        client.send(control_frame(
+            params,
+            ControlCommand {
+                motor_id: 1,
+                position: target,
+                kp: 40.,
+                kd: 3.,
+                ..Default::default()
+            },
+        ))?;
         match client.recv() {
             Ok(frame) => {
                 if let Some(feedback) = parse_feedback(&frame, params) {
                     ensure!(feedback.motor_id == 1);
+                    armed = true;
                     if feedback.position > 0.15 {
                         target = -0.3;
                     } else if target < 0. && feedback.position < -0.15 {
@@ -89,29 +93,33 @@ fn gimbal_only_deployment_releases_startup_hold_without_arm_commands() -> Result
     let physics = std::thread::spawn(move || run(config, Some(Duration::from_secs(1))));
     let params = MotorParams::for_model("RS_05", -1).unwrap();
     let mut moved = false;
+    let mut armed = std::collections::BTreeSet::new();
     while !physics.is_finished() {
         for id in 11..=13 {
-            for request in [
-                active_report_frame(0, id, true),
-                param_write_u8_frame(0, id, 0x7005, 0),
-                enable_frame(0, id),
-                control_frame(
-                    params,
-                    ControlCommand {
-                        motor_id: id,
-                        position: 0.1,
-                        kp: 12.,
-                        kd: 0.5,
-                        ..Default::default()
-                    },
-                ),
-            ] {
-                client.send(request)?;
+            if !armed.contains(&id) {
+                for request in [
+                    active_report_frame(0, id, true),
+                    param_write_u8_frame(0, id, 0x7005, 0),
+                    enable_frame(0, id),
+                ] {
+                    client.send(request)?;
+                }
             }
+            client.send(control_frame(
+                params,
+                ControlCommand {
+                    motor_id: id,
+                    position: 0.1,
+                    kp: 12.,
+                    kd: 0.5,
+                    ..Default::default()
+                },
+            ))?;
         }
         match client.recv() {
             Ok(frame) => {
                 if let Some(feedback) = parse_feedback(&frame, params) {
+                    armed.insert(feedback.motor_id);
                     moved |= feedback.motor_id == 11 && feedback.position.abs() > 0.025;
                 }
             }

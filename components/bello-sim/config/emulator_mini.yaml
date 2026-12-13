@@ -1,7 +1,6 @@
 model: bello_mini.yaml
 feedback_rate_hz: 100
 temperature_c: 25
-command_latency_seconds: 0.01
 imu:
   name: imu
   pty_link: /tmp/bello-sim/imu
