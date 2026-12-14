@@ -8,6 +8,7 @@ use anyhow::{Result, anyhow};
 use tokio::sync::watch;
 
 use super::listener::GrpcIncoming;
+use super::timer_resolution::TimerResolution;
 use super::{Cameras, HardwareDaemon};
 use crate::api::grpc::GrpcListenSpec;
 use crate::api::grpc::HardwareGrpc;
@@ -56,6 +57,7 @@ pub async fn run(config_path: impl AsRef<Path>) -> Result<()> {
     let (server_shutdown_tx, server_shutdown_rx) = watch::channel(false);
     let (watchdog_shutdown_tx, watchdog_shutdown_rx) = watch::channel(false);
     let source = topology.cameras.take();
+    let _timer_resolution = TimerResolution::raise();
     let daemon = HardwareDaemon::start(topology, telemetry, directory)?;
     let (cameras, mut capture_tasks) = Cameras::start(source, server_shutdown_rx.clone());
     let cameras = Arc::new(cameras);

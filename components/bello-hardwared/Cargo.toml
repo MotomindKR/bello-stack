@@ -48,6 +48,9 @@ tempfile.workspace = true
 gst = { package = "gstreamer", version = "0.25", optional = true }
 gst-app = { package = "gstreamer-app", version = "0.25", features = ["v1_20"], optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Media"] }
+
 [dev-dependencies]
 tempfile.workspace = true
 
