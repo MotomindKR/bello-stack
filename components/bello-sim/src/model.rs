@@ -167,7 +167,6 @@ pub struct Motor {
     pub id: u8,
     pub model: String,
     pub direction: i8,
-    pub command_delay_ms: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,11 +286,6 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
         ensure!(
             motor.id > 0 && motor.id <= robstride_protocol::MAX_MOTOR_ID,
             "invalid CAN id"
-        );
-        ensure!(
-            motor.command_delay_ms.is_finite() && motor.command_delay_ms >= 0.,
-            "motor {} command delay must be finite and nonnegative",
-            motor.name
         );
         ensure!(
             MotorParams::for_model(&motor.model, motor.direction).is_some(),
@@ -720,8 +714,11 @@ fn export_physics(
             .iter()
             .find(|m| &m.coordinate == name)
             .with_context(|| format!("actuator {name} has no motor"))?;
-        if motor.command_delay_ms > 0. {
-            let delay = motor.command_delay_ms / 1000.;
+        let hardware = model_limits(&motor.model)
+            .and_then(|limits| limits.hardware)
+            .with_context(|| format!("{} has no catalog hardware", motor.model))?;
+        if hardware.command_delay_ms > 0. {
+            let delay = hardware.command_delay_ms / 1000.;
             actuator
                 .attributes
                 .insert("delay".into(), delay.to_string());
@@ -872,8 +869,8 @@ mod tests {
 robot_description: robot.urdf
 logical_buses: [{name: lower, host_id: 253}]
 motors:
-  - {name: second_motor, coordinate: b, bus: lower, id: 2, model: RS_03, direction: -1, command_delay_ms: 2.0}
-  - {name: first_motor, coordinate: a, bus: lower, id: 1, model: RS_03, direction: 1, command_delay_ms: 4.5}
+  - {name: second_motor, coordinate: b, bus: lower, id: 2, model: RS_03, direction: -1}
+  - {name: first_motor, coordinate: a, bus: lower, id: 1, model: RS_03, direction: 1}
 imus: [{name: imu, source_frame: imu, output_frame: base}]
 "#,
         )
@@ -1382,13 +1379,19 @@ imus: [{name: imu, source_frame: imu, output_frame: base}]
     }
 
     #[test]
-    fn export_carries_each_motor_command_delay() {
+    fn export_carries_each_motor_model_command_delay() {
         let (dir, config) = fixture();
         let path = dir.path().join("physics.xml");
         let robot = build(&config, Some(&path)).unwrap();
         let reloaded = MjModel::from_xml(&path).unwrap();
         let timestep = reloaded.opt().timestep;
-        for (name, delay) in [("a", 0.0045), ("b", 0.002)] {
+        let delay = model_limits("RS_03")
+            .unwrap()
+            .hardware
+            .unwrap()
+            .command_delay_ms
+            / 1000.;
+        for name in ["a", "b"] {
             let i = reloaded
                 .name_to_id(MjtObjBase::mjOBJ_ACTUATOR, name)
                 .unwrap();

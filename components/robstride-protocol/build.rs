@@ -33,6 +33,7 @@ struct Hardware {
     armature_kg_m2: f64,
     damping_nm_s_per_rad: f64,
     friction_nm: f64,
+    command_delay_ms: f64,
 }
 
 fn main() {
@@ -77,7 +78,7 @@ fn main() {
             || "None".to_owned(),
             |hardware| {
                 format!(
-                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?}, armature_kg_m2: {:?}, damping_nm_s_per_rad: {:?}, friction_nm: {:?} }})",
+                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?}, armature_kg_m2: {:?}, damping_nm_s_per_rad: {:?}, friction_nm: {:?}, command_delay_ms: {:?} }})",
                     hardware.no_load_speed_rpm,
                     hardware.rated_voltage,
                     hardware.peak_phase_current,
@@ -85,6 +86,7 @@ fn main() {
                     hardware.armature_kg_m2,
                     hardware.damping_nm_s_per_rad,
                     hardware.friction_nm,
+                    hardware.command_delay_ms,
                 )
             },
         );
@@ -153,6 +155,10 @@ fn validate(name: &str, limits: &Limits) {
                 "{name}.hardware.{field} must be finite and positive"
             );
         }
+        assert!(
+            hardware.command_delay_ms.is_finite() && hardware.command_delay_ms >= 0.0,
+            "{name}.hardware.command_delay_ms must be finite and nonnegative"
+        );
         assert!(
             hardware.corner_speed_rpm < hardware.no_load_speed_rpm,
             "{name}.hardware.corner_speed_rpm must be below no_load_speed_rpm"

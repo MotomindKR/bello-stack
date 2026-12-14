@@ -23,7 +23,6 @@ motors:
     id: 1
     model: RS_06
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -2.8, position_max: 2.8, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -2.95
@@ -43,7 +42,6 @@ motors:
     id: 2
     model: RS_03
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: 0, position_max: 3.2, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -0.15
@@ -60,7 +58,6 @@ motors:
     id: 3
     model: RS_10P
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.5707963267948966, position_max: 1.5707963267948966, velocity_abs: 3.0, torque_abs: 42.0 }
     health:
       safe_position_min: -1.5707963267948966
@@ -80,7 +77,6 @@ motors:
     id: 4
     model: RS_06
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: 0, position_max: 2.75, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -0.15
@@ -97,7 +93,6 @@ motors:
     id: 5
     model: RS_00
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -2.42, position_max: 2.42, velocity_abs: 20.0, torque_abs: 14.0 }
     health:
       safe_position_min: -2.57
@@ -114,7 +109,6 @@ motors:
     id: 6
     model: RS_00
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.7, position_max: 1.84, velocity_abs: 20.0, torque_abs: 14.0 }
     health:
       safe_position_min: -1.85
@@ -131,7 +125,6 @@ motors:
     id: 7
     model: RS_05
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -1.55, position_max: 1.55, velocity_abs: 20.0, torque_abs: 5.5 }
     health:
       safe_position_min: -1.7
@@ -148,7 +141,6 @@ motors:
     id: 8
     model: RS_05
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -2.11, position_max: 0, velocity_abs: 20.0, torque_abs: 5.5 }
     health:
       safe_position_min: -2.26
@@ -165,7 +157,6 @@ motors:
     id: 1
     model: RS_06
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -2.8, position_max: 2.8, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -2.95
@@ -182,7 +173,6 @@ motors:
     id: 2
     model: RS_03
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: 0, position_max: 3.2, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -0.15
@@ -199,7 +189,6 @@ motors:
     id: 3
     model: RS_10P
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.5707963267948966, position_max: 1.5707963267948966, velocity_abs: 3.0, torque_abs: 42.0 }
     health:
       safe_position_min: -1.5707963267948966
@@ -216,7 +205,6 @@ motors:
     id: 4
     model: RS_06
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: 0, position_max: 2.75, velocity_abs: 20.0, torque_abs: 30.0 }
     health:
       safe_position_min: -0.15
@@ -233,7 +221,6 @@ motors:
     id: 5
     model: RS_00
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -2.42, position_max: 2.42, velocity_abs: 20.0, torque_abs: 14.0 }
     health:
       safe_position_min: -2.57
@@ -250,7 +237,6 @@ motors:
     id: 6
     model: RS_00
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.7, position_max: 1.84, velocity_abs: 20.0, torque_abs: 14.0 }
     health:
       safe_position_min: -1.85
@@ -267,7 +253,6 @@ motors:
     id: 7
     model: RS_05
     direction: 1
-    command_delay_ms: 4.5
     limits: { position_min: -1.55, position_max: 1.55, velocity_abs: 20.0, torque_abs: 5.5 }
     health:
       safe_position_min: -1.7
@@ -284,7 +269,6 @@ motors:
     id: 8
     model: RS_05
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -2.11, position_max: 0, velocity_abs: 20.0, torque_abs: 5.5 }
     health:
       safe_position_min: -2.26
@@ -301,7 +285,6 @@ motors:
     id: 11
     model: RS_05
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.5707963267948966, position_max: 1.5707963267948966, velocity_abs: 0.2, torque_abs: 1.0 }
     health:
       safe_position_min: -1.5707963267948966
@@ -318,7 +301,6 @@ motors:
     id: 12
     model: RS_05
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.5707963267948966, position_max: 1.5707963267948966, velocity_abs: 0.2, torque_abs: 1.0 }
     health:
       safe_position_min: -1.5707963267948966
@@ -335,7 +317,6 @@ motors:
     id: 13
     model: RS_05
     direction: -1
-    command_delay_ms: 4.5
     limits: { position_min: -1.5707963267948966, position_max: 1.5707963267948966, velocity_abs: 0.2, torque_abs: 1.0 }
     health:
       safe_position_min: -1.5707963267948966

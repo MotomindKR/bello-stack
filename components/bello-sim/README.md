@@ -55,7 +55,7 @@ Each RobStride motor is a MuJoCo DC motor whose torque falls with speed, per the
 Each motor applies the catalog's output-shaft armature, viscous damping and friction to its
 joint or transmission tendon. Override a joint by name in `physics.joint_dynamics`.
 
-Each motor's `command_delay_ms` in the hardware description sets how long the emulator holds its
+Each motor model's catalog `command_delay_ms` sets how long the emulator holds its motors'
 control frames. `--export-physics` writes it as the actuator's MuJoCo `delay`.
 
 The [Mini fixed-shin profile](config/bello_mini_fixed_shin.yaml)

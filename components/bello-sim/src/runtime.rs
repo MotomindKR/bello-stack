@@ -11,7 +11,9 @@ use rand_distr::{Distribution, StandardNormal};
 use robstride_emulator::config::{
     ActuatorConfig, CanInterface, Config as BusConfig, DynamicsConfig, ScheduledEvent,
 };
-use robstride_protocol::{Frame, Request, frame_target, is_control_frame, parse_request};
+use robstride_protocol::{
+    Frame, Request, frame_target, is_control_frame, model_limits, parse_request,
+};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::IsTerminal;
@@ -338,9 +340,12 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
         let mut actuators = Vec::new();
         for motor in active.iter().filter(|m| m.bus == bus.name) {
             coordinates.insert(motor.id, robot.coordinates[&motor.coordinate]);
+            let hardware = model_limits(&motor.model)
+                .and_then(|limits| limits.hardware)
+                .with_context(|| format!("{} has no catalog hardware", motor.model))?;
             delays.insert(
                 (interface.to_string(), motor.id),
-                Duration::from_secs_f64(motor.command_delay_ms / 1000.),
+                Duration::from_secs_f64(hardware.command_delay_ms / 1000.),
             );
             actuators.push(ActuatorConfig {
                 id: motor.id,
