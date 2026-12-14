@@ -711,10 +711,23 @@ pub async fn wait_for_frame(
     client: &HardwareClient,
     ready: impl Fn(&GetStateFrameResponse) -> bool,
 ) -> Result<()> {
-    state_frame_when(client, Duration::from_secs(5), |frame| {
+    let result = state_frame_when(client, Duration::from_secs(5), |frame| {
         ready(&frame).then_some(())
     })
-    .await
+    .await;
+    if result.is_ok() {
+        return result;
+    }
+    let groups = match state_frame_request(client).await {
+        Ok(request) => client
+            .clone()
+            .get_state_frame(request)
+            .await
+            .map(|frame| format!("{:?}", frame.into_inner().groups))
+            .unwrap_or_else(|status| status.to_string()),
+        Err(error) => error.to_string(),
+    };
+    result.with_context(|| format!("last groups: {groups}"))
 }
 
 pub async fn state_frame_when<T>(
