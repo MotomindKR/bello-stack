@@ -9,7 +9,6 @@ pub struct ModelHardware {
     pub armature_kg_m2: f64,
     pub damping_nm_s_per_rad: f64,
     pub friction_nm: f64,
-    pub command_delay_seconds: f64,
 }
 
 impl ModelHardware {

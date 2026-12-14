@@ -353,6 +353,9 @@ pub struct MotorConfig {
     #[serde(default = "default_fault_damping_kd")]
     #[garde(custom(finite), range(min = 0.0_f64.next_up()))]
     pub fault_damping_kd: f64,
+    #[serde(default)]
+    #[garde(custom(finite), range(min = 0.0))]
+    pub command_delay_ms: f64,
 }
 fn default_direction() -> i8 {
     1

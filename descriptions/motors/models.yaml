@@ -13,7 +13,6 @@ models:
       armature_kg_m2: 0.0203
       damping_nm_s_per_rad: 0.00589
       friction_nm: 0.098
-      command_delay_seconds: 0.0045
   RS_01:
     position: [-12.57, 12.57]
     velocity: [-44.0, 44.0]
@@ -28,7 +27,6 @@ models:
       armature_kg_m2: 0.012
       damping_nm_s_per_rad: 0.0068
       friction_nm: 0.085
-      command_delay_seconds: 0.0045
   RS_02:
     position: [-12.57, 12.57]
     velocity: [-44.0, 44.0]
@@ -43,7 +41,6 @@ models:
       armature_kg_m2: 0.012
       damping_nm_s_per_rad: 0.0068
       friction_nm: 0.085
-      command_delay_seconds: 0.0045
   RS_03:
     position: [-12.57, 12.57]
     velocity: [-20.0, 20.0]
@@ -58,7 +55,6 @@ models:
       armature_kg_m2: 0.0629
       damping_nm_s_per_rad: 0.0254
       friction_nm: 0.27
-      command_delay_seconds: 0.0045
   RS_04:
     position: [-12.57, 12.57]
     velocity: [-15.0, 15.0]
@@ -73,7 +69,6 @@ models:
       armature_kg_m2: 0.13
       damping_nm_s_per_rad: 0.048
       friction_nm: 0.6
-      command_delay_seconds: 0.0045
   RS_05:
     position: [-12.57, 12.57]
     velocity: [-50.0, 50.0]
@@ -88,7 +83,6 @@ models:
       armature_kg_m2: 0.009
       damping_nm_s_per_rad: 0.0022
       friction_nm: 0.028
-      command_delay_seconds: 0.0045
   RS_06:
     position: [-12.57, 12.57]
     velocity: [-50.0, 50.0]
@@ -103,7 +97,6 @@ models:
       armature_kg_m2: 0.0198
       damping_nm_s_per_rad: 0.00946
       friction_nm: 0.156
-      command_delay_seconds: 0.0045
   RS_10P:
     position: [-12.57, 12.57]
     velocity: [-13.0, 13.0]
@@ -118,4 +111,3 @@ models:
       armature_kg_m2: 0.0966
       damping_nm_s_per_rad: 0.117
       friction_nm: 0.204
-      command_delay_seconds: 0.0045

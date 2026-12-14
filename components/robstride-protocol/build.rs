@@ -33,7 +33,6 @@ struct Hardware {
     armature_kg_m2: f64,
     damping_nm_s_per_rad: f64,
     friction_nm: f64,
-    command_delay_seconds: f64,
 }
 
 fn main() {
@@ -78,7 +77,7 @@ fn main() {
             || "None".to_owned(),
             |hardware| {
                 format!(
-                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?}, armature_kg_m2: {:?}, damping_nm_s_per_rad: {:?}, friction_nm: {:?}, command_delay_seconds: {:?} }})",
+                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?}, armature_kg_m2: {:?}, damping_nm_s_per_rad: {:?}, friction_nm: {:?} }})",
                     hardware.no_load_speed_rpm,
                     hardware.rated_voltage,
                     hardware.peak_phase_current,
@@ -86,7 +85,6 @@ fn main() {
                     hardware.armature_kg_m2,
                     hardware.damping_nm_s_per_rad,
                     hardware.friction_nm,
-                    hardware.command_delay_seconds,
                 )
             },
         );
@@ -149,7 +147,6 @@ fn validate(name: &str, limits: &Limits) {
             ("armature_kg_m2", hardware.armature_kg_m2),
             ("damping_nm_s_per_rad", hardware.damping_nm_s_per_rad),
             ("friction_nm", hardware.friction_nm),
-            ("command_delay_seconds", hardware.command_delay_seconds),
         ] {
             assert!(
                 value.is_finite() && value > 0.0,
