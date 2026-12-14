@@ -30,6 +30,10 @@ struct Hardware {
     rated_voltage: f64,
     peak_phase_current: f64,
     corner_speed_rpm: f64,
+    armature_kg_m2: f64,
+    damping_nm_s_per_rad: f64,
+    friction_nm: f64,
+    command_delay_ms: f64,
 }
 
 fn main() {
@@ -74,11 +78,15 @@ fn main() {
             || "None".to_owned(),
             |hardware| {
                 format!(
-                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?} }})",
+                    "Some(ModelHardware {{ no_load_speed_rpm: {:?}, rated_voltage: {:?}, peak_phase_current: {:?}, corner_speed_rpm: {:?}, armature_kg_m2: {:?}, damping_nm_s_per_rad: {:?}, friction_nm: {:?}, command_delay_ms: {:?} }})",
                     hardware.no_load_speed_rpm,
                     hardware.rated_voltage,
                     hardware.peak_phase_current,
                     hardware.corner_speed_rpm,
+                    hardware.armature_kg_m2,
+                    hardware.damping_nm_s_per_rad,
+                    hardware.friction_nm,
+                    hardware.command_delay_ms,
                 )
             },
         );
@@ -138,12 +146,19 @@ fn validate(name: &str, limits: &Limits) {
             ("rated_voltage", hardware.rated_voltage),
             ("peak_phase_current", hardware.peak_phase_current),
             ("corner_speed_rpm", hardware.corner_speed_rpm),
+            ("armature_kg_m2", hardware.armature_kg_m2),
+            ("damping_nm_s_per_rad", hardware.damping_nm_s_per_rad),
+            ("friction_nm", hardware.friction_nm),
         ] {
             assert!(
                 value.is_finite() && value > 0.0,
                 "{name}.hardware.{field} must be finite and positive"
             );
         }
+        assert!(
+            hardware.command_delay_ms.is_finite() && hardware.command_delay_ms >= 0.0,
+            "{name}.hardware.command_delay_ms must be finite and nonnegative"
+        );
         assert!(
             hardware.corner_speed_rpm < hardware.no_load_speed_rpm,
             "{name}.hardware.corner_speed_rpm must be below no_load_speed_rpm"

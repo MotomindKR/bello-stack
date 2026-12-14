@@ -3,7 +3,6 @@ offscreen_samples: 0
 startup_hold_until_commanded: true
 feedback_rate_hz: 100
 temperature_c: 25
-command_latency_seconds: 0.0
 pose:
   listen: 127.0.0.1:50052
   reference_frame: odom

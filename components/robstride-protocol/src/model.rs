@@ -6,6 +6,10 @@ pub struct ModelHardware {
     pub rated_voltage: f64,
     pub peak_phase_current: f64,
     pub corner_speed_rpm: f64,
+    pub armature_kg_m2: f64,
+    pub damping_nm_s_per_rad: f64,
+    pub friction_nm: f64,
+    pub command_delay_ms: f64,
 }
 
 impl ModelHardware {
