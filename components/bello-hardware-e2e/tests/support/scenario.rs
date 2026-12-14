@@ -718,13 +718,15 @@ pub async fn wait_for_frame(
     if result.is_ok() {
         return result;
     }
-    let request = state_frame_request(client).await?;
-    let groups = client
-        .clone()
-        .get_state_frame(request)
-        .await
-        .map(|frame| format!("{:?}", frame.into_inner().groups))
-        .unwrap_or_else(|status| status.to_string());
+    let groups = match state_frame_request(client).await {
+        Ok(request) => client
+            .clone()
+            .get_state_frame(request)
+            .await
+            .map(|frame| format!("{:?}", frame.into_inner().groups))
+            .unwrap_or_else(|status| status.to_string()),
+        Err(error) => error.to_string(),
+    };
     result.with_context(|| format!("last groups: {groups}"))
 }
 
