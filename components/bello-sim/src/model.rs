@@ -392,24 +392,6 @@ fn build_model(config: &ModelConfig, export: Option<&Path>, visuals: bool) -> Re
                     || (g.contype() == 0 && g.conaffinity() == 0)),
         "robot collisions must use primitives"
     );
-    while let Some(geom) = spec
-        .geom_iter_mut()
-        .find(|g| !visuals && g.contype() == 0 && g.conaffinity() == 0)
-    {
-        // The iterator is dropped and this is the only live handle to the element.
-        unsafe {
-            geom.delete()?;
-        }
-    }
-    while let Some(mesh) = spec
-        .mesh_iter_mut()
-        .find(|_| !visuals && !config.physics.allow_mesh_collisions)
-    {
-        // All mesh geoms were removed; there are no other live handles.
-        unsafe {
-            mesh.delete()?;
-        }
-    }
     add_neighbor_exclusions(&mut spec, &description, config.neighbor_exclusion_depth)?;
     if config.floor {
         spec.world_body_mut()

@@ -93,7 +93,6 @@ def main():
         # The mount uses the wrist mesh (millimeters) pending physical measurements.
         attachment_z = float(scene.bounds[0, 2]) * 0.001
         scene.export(meshes / f"{side}_wrist_roll.glb")
-        scene.to_mesh().export(meshes / f"{side}_wrist_roll.stl")
         wrist = root.find(f"link[@name='{side}_wrist_roll_link']")
         wrist.find("visual/geometry/mesh").set(
             "filename", f"../meshes/{side}_wrist_roll.glb"

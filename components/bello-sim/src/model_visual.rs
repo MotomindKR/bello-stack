@@ -16,24 +16,22 @@ pub(crate) fn imported_spec(urdf: &Path, visuals: bool) -> Result<(MjSpec, tempf
     let mut document = Element::parse(std::fs::File::open(urdf)?)?;
     // URDF import discards visuals by default. This must be set before parsing,
     // rather than on the resulting spec, where those geoms have already gone.
-    if visuals {
-        if document.get_child("mujoco").is_none() {
-            document
-                .children
-                .push(XMLNode::Element(Element::new("mujoco")));
-        }
-        let extension = document.get_mut_child("mujoco").unwrap();
-        if extension.get_child("compiler").is_none() {
-            extension
-                .children
-                .push(XMLNode::Element(Element::new("compiler")));
-        }
-        extension
-            .get_mut_child("compiler")
-            .unwrap()
-            .attributes
-            .insert("discardvisual".into(), "false".into());
+    if document.get_child("mujoco").is_none() {
+        document
+            .children
+            .push(XMLNode::Element(Element::new("mujoco")));
     }
+    let extension = document.get_mut_child("mujoco").unwrap();
+    if extension.get_child("compiler").is_none() {
+        extension
+            .children
+            .push(XMLNode::Element(Element::new("compiler")));
+    }
+    extension
+        .get_mut_child("compiler")
+        .unwrap()
+        .attributes
+        .insert("discardvisual".into(), (!visuals).to_string());
     let root = urdf.parent().context("URDF has no parent")?;
     let mut cache = BTreeMap::<PathBuf, Vec<ColoredMesh>>::new();
     for link in document
@@ -66,69 +64,58 @@ pub(crate) fn imported_spec(urdf: &Path, visuals: bool) -> Result<(MjSpec, tempf
                 .get("filename")
                 .context("visual mesh filename missing")?;
             let path = root.join(filename).canonicalize()?;
-            if path
-                .extension()
-                .is_some_and(|s| s.eq_ignore_ascii_case("glb"))
+            if visuals
+                && is_visual
+                && path
+                    .extension()
+                    .is_some_and(|s| s.eq_ignore_ascii_case("glb"))
             {
-                if visuals && is_visual {
-                    if !cache.contains_key(&path) {
-                        let prefix = format!("mesh_{}", cache.len());
-                        cache.insert(
-                            path.clone(),
-                            split_materials(&path, assets.path(), &prefix)?,
-                        );
-                    }
-                    for (index, (path, rgba)) in cache[&path].iter().enumerate() {
-                        let mut part = element.clone();
-                        let name = element
-                            .attributes
-                            .get("name")
-                            .map(String::as_str)
-                            .unwrap_or("visual");
-                        part.attributes
-                            .insert("name".into(), format!("{name}_material_{index}"));
-                        part.get_mut_child("geometry")
-                            .unwrap()
-                            .get_mut_child("mesh")
-                            .unwrap()
-                            .attributes
-                            .insert("filename".into(), path.to_string_lossy().into());
-                        if part.get_child("material").is_none() {
-                            let mut material = Element::new("material");
-                            material
-                                .attributes
-                                .insert("name".into(), format!("{link_name}_{name}_color_{index}"));
-                            let mut color = Element::new("color");
-                            color.attributes.insert(
-                                "rgba".into(),
-                                rgba.iter()
-                                    .enumerate()
-                                    .map(|(i, &c)| if i == 3 { c } else { linear_to_srgb(c) })
-                                    .map(|v| v.to_string())
-                                    .collect::<Vec<_>>()
-                                    .join(" "),
-                            );
-                            material.children.push(XMLNode::Element(color));
-                            part.children.push(XMLNode::Element(material));
-                        }
-                        children.push(XMLNode::Element(part));
-                    }
-                    continue;
+                if !cache.contains_key(&path) {
+                    let prefix = format!("mesh_{}", cache.len());
+                    cache.insert(
+                        path.clone(),
+                        split_materials(&path, assets.path(), &prefix)?,
+                    );
                 }
-                mesh.attributes.insert(
-                    "filename".into(),
-                    path.with_extension("stl")
-                        .canonicalize()
-                        .with_context(|| {
-                            format!("missing MuJoCo STL companion for {}", path.display())
-                        })?
-                        .to_string_lossy()
-                        .into(),
-                );
-            } else {
-                mesh.attributes
-                    .insert("filename".into(), path.to_string_lossy().into());
+                for (index, (path, rgba)) in cache[&path].iter().enumerate() {
+                    let mut part = element.clone();
+                    let name = element
+                        .attributes
+                        .get("name")
+                        .map(String::as_str)
+                        .unwrap_or("visual");
+                    part.attributes
+                        .insert("name".into(), format!("{name}_material_{index}"));
+                    part.get_mut_child("geometry")
+                        .unwrap()
+                        .get_mut_child("mesh")
+                        .unwrap()
+                        .attributes
+                        .insert("filename".into(), path.to_string_lossy().into());
+                    if part.get_child("material").is_none() {
+                        let mut material = Element::new("material");
+                        material
+                            .attributes
+                            .insert("name".into(), format!("{link_name}_{name}_color_{index}"));
+                        let mut color = Element::new("color");
+                        color.attributes.insert(
+                            "rgba".into(),
+                            rgba.iter()
+                                .enumerate()
+                                .map(|(i, &c)| if i == 3 { c } else { linear_to_srgb(c) })
+                                .map(|v| v.to_string())
+                                .collect::<Vec<_>>()
+                                .join(" "),
+                        );
+                        material.children.push(XMLNode::Element(color));
+                        part.children.push(XMLNode::Element(material));
+                    }
+                    children.push(XMLNode::Element(part));
+                }
+                continue;
             }
+            mesh.attributes
+                .insert("filename".into(), path.to_string_lossy().into());
             children.push(XMLNode::Element(element));
         }
         link.children = children;
