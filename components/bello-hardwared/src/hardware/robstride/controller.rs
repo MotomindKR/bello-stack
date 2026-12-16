@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
@@ -39,7 +39,21 @@ pub(crate) struct TimedFeedback {
 
 struct OperatingFeedback {
     since: Instant,
-    confirmed: HashSet<FeedbackKind>,
+    /// When each frame kind first showed the operating mode.
+    confirmed: HashMap<FeedbackKind, Instant>,
+}
+
+impl OperatingFeedback {
+    /// Until its kind shows the operating mode, a frame may carry the mode from before enable.
+    /// One feedback timeout after another kind showed that mode, such a frame would be too old,
+    /// so its mode counts.
+    fn predates_enable(&self, kind: FeedbackKind, received: Instant, timeout: Duration) -> bool {
+        !self.confirmed.contains_key(&kind)
+            && self
+                .confirmed
+                .values()
+                .all(|&confirmed| received.saturating_duration_since(confirmed) < timeout)
+    }
 }
 
 #[derive(Default)]
@@ -354,7 +368,7 @@ impl MotorController {
             .await_feedback("motor enabled; waiting for fresh operating feedback");
         state.operating = Some(OperatingFeedback {
             since: Instant::now(),
-            confirmed: HashSet::new(),
+            confirmed: HashMap::new(),
         });
         Ok(())
     }
@@ -578,13 +592,17 @@ impl MotorController {
             .filter(|operating| received >= operating.since);
         let fault = classify_feedback(value, &self.spec, operating.is_some(), thermal_fault);
 
+        if matches!(fault, Some((MotorFaultCause::ModeStatus, _)))
+            && operating.as_ref().is_some_and(|operating| {
+                operating.predates_enable(value.kind, received, self.feedback_timeout)
+            })
+        {
+            return;
+        }
+
         if let Some((cause, detail)) = fault {
             let fault = MotorFault { cause, detail };
-            // A non-running mode can precede the first operating sample of each frame kind,
-            // because a report built before enable can arrive after the enable reply.
-            if operating.is_some_and(|operating| {
-                cause != MotorFaultCause::ModeStatus || operating.confirmed.contains(&value.kind)
-            }) {
+            if operating.is_some() {
                 state.latched_fault.get_or_insert_with(|| fault.clone());
             }
             self.mark_fault(state, fault);
@@ -592,7 +610,7 @@ impl MotorController {
             self.check_feedback_age(state);
         } else {
             if let Some(operating) = operating {
-                operating.confirmed.insert(value.kind);
+                operating.confirmed.entry(value.kind).or_insert(received);
             }
             state.current_fault = None;
             if value.temperature >= self.spec.health.temperature_warning_c {
