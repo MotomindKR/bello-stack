@@ -168,7 +168,7 @@ fn re_zero_preserves_physical_positions_and_maps_new_commands() {
             )
         };
 
-        emulator.handle(param_write_u8_frame(HOST, MOTOR, 0x7005, 0));
+        reply(&mut emulator, param_write_u8_frame(HOST, MOTOR, 0x7005, 0));
         reply(&mut emulator, enable_frame(HOST, MOTOR));
         reply(&mut emulator, control(1.5));
         assert_eq!(version(&mut emulator, MOTOR), [0, 6, 0, 1]);

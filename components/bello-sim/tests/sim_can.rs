@@ -8,7 +8,12 @@ use robstride_protocol::{
 };
 use std::io::ErrorKind;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+// Send requests at the rate of a 1 kHz control loop. Sending them each time one
+// frame is read floods the simulator with tens of thousands of frames per
+// second, more than a 1 Mbit/s CAN bus carries.
+const REQUEST_PERIOD: Duration = Duration::from_millis(1);
 
 #[test]
 fn motor_follows_position_commands_over_sim_can() -> Result<()> {
@@ -26,26 +31,30 @@ fn motor_follows_position_commands_over_sim_can() -> Result<()> {
     let mut target = 0.3;
     let mut reversed = false;
     let mut armed = false;
+    let mut next_request = Instant::now();
     while !physics.is_finished() {
-        if !armed {
-            for request in [
-                active_report_frame(0, 1, true),
-                param_write_u8_frame(0, 1, 0x7005, 0),
-                enable_frame(0, 1),
-            ] {
-                client.send(request)?;
+        if Instant::now() >= next_request {
+            next_request = Instant::now() + REQUEST_PERIOD;
+            if !armed {
+                for request in [
+                    active_report_frame(0, 1, true),
+                    param_write_u8_frame(0, 1, 0x7005, 0),
+                    enable_frame(0, 1),
+                ] {
+                    client.send(request)?;
+                }
             }
+            client.send(control_frame(
+                params,
+                ControlCommand {
+                    motor_id: 1,
+                    position: target,
+                    kp: 40.,
+                    kd: 3.,
+                    ..Default::default()
+                },
+            ))?;
         }
-        client.send(control_frame(
-            params,
-            ControlCommand {
-                motor_id: 1,
-                position: target,
-                kp: 40.,
-                kd: 3.,
-                ..Default::default()
-            },
-        ))?;
         match client.recv() {
             Ok(frame) => {
                 if let Some(feedback) = parse_feedback(&frame, params) {
@@ -94,27 +103,31 @@ fn gimbal_only_deployment_releases_startup_hold_without_arm_commands() -> Result
     let params = MotorParams::for_model("RS_05", -1).unwrap();
     let mut moved = false;
     let mut armed = std::collections::BTreeSet::new();
+    let mut next_request = Instant::now();
     while !physics.is_finished() {
-        for id in 11..=13 {
-            if !armed.contains(&id) {
-                for request in [
-                    active_report_frame(0, id, true),
-                    param_write_u8_frame(0, id, 0x7005, 0),
-                    enable_frame(0, id),
-                ] {
-                    client.send(request)?;
+        if Instant::now() >= next_request {
+            next_request = Instant::now() + REQUEST_PERIOD;
+            for id in 11..=13 {
+                if !armed.contains(&id) {
+                    for request in [
+                        active_report_frame(0, id, true),
+                        param_write_u8_frame(0, id, 0x7005, 0),
+                        enable_frame(0, id),
+                    ] {
+                        client.send(request)?;
+                    }
                 }
+                client.send(control_frame(
+                    params,
+                    ControlCommand {
+                        motor_id: id,
+                        position: 0.1,
+                        kp: 12.,
+                        kd: 0.5,
+                        ..Default::default()
+                    },
+                ))?;
             }
-            client.send(control_frame(
-                params,
-                ControlCommand {
-                    motor_id: id,
-                    position: 0.1,
-                    kp: 12.,
-                    kd: 0.5,
-                    ..Default::default()
-                },
-            ))?;
         }
         match client.recv() {
             Ok(frame) => {

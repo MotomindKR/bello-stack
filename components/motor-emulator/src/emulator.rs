@@ -260,14 +260,17 @@ impl Emulator {
             }
             Some(Request::ParamWriteU8 {
                 host_id,
-                index: RUN_MODE_INDEX,
+                index,
                 value,
                 ..
             }) if host_id == self.host_id => {
-                actuator.impedance_mode = value == IMPEDANCE_RUN_MODE;
-                if !actuator.impedance_mode {
-                    actuator.command = None;
+                if index == RUN_MODE_INDEX {
+                    actuator.impedance_mode = value == IMPEDANCE_RUN_MODE;
+                    if !actuator.impedance_mode {
+                        actuator.command = None;
+                    }
                 }
+                self.status_reports.push(motor_id);
             }
             _ => {}
         }
@@ -506,6 +509,12 @@ mod tests {
     #[test]
     fn requests_for_another_host_are_ignored() {
         let mut emulator = Emulator::new(config(Vec::new())).unwrap();
+        emulator.handle(param_write_u8_frame(
+            0xfc,
+            1,
+            RUN_MODE_INDEX,
+            IMPEDANCE_RUN_MODE,
+        ));
         emulator.handle(enable_frame(0xfc, 1));
         emulator.handle(active_report_frame(0xfc, 1, true));
         assert!(emulator.advance(Duration::from_millis(20)).is_empty());
@@ -556,7 +565,7 @@ mod tests {
         emulator.handle(enable_frame(0xfd, 1));
         emulator.handle(active_report_frame(0xfd, 1, false));
         let replies = emulator.advance(Duration::from_millis(20));
-        assert_eq!(replies.len(), 2);
+        assert_eq!(replies.len(), 3);
         assert!(replies.iter().all(|frame| frame.id >> 24 == 2));
         emulator.handle(control_frame(
             params,
@@ -605,7 +614,9 @@ mod tests {
                 (frame.id >> 24, feedback.mode_status)
             })
             .collect();
-        assert_eq!(frames, [(2, 0), (2, RUNNING_MODE_STATUS), (24, 0)]);
+        // A Milly arm answers the same way. The RUN_MODE write and the active-report request get
+        // mode-0 replies, then enable gets a mode-2 reply.
+        assert_eq!(frames, [(2, 0), (2, 0), (2, RUNNING_MODE_STATUS), (24, 0)]);
     }
 
     #[test]
