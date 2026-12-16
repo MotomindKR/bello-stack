@@ -251,9 +251,9 @@ async fn emulate_ankles(
             }
         }
         let now = Instant::now();
-        for pending in emulator.advance_feedback(now - last) {
-            if sample.missing.is_none() || feedback_motor_id(&pending.frame) != sample.missing {
-                socket.send(pending.frame)?;
+        for frame in emulator.advance_feedback(now - last) {
+            if sample.missing.is_none() || feedback_motor_id(&frame) != sample.missing {
+                socket.send(frame)?;
             }
         }
         last = now;

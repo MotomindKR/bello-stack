@@ -49,8 +49,7 @@ fn reply(emulator: &mut Emulator, request: Frame) -> Frame {
     emulator.handle(request);
     let reports = emulator.advance_feedback(Duration::ZERO);
     assert_eq!(reports.len(), 1, "request {request:?}");
-    assert_eq!(reports[0].delay, Duration::ZERO);
-    reports[0].frame
+    reports[0]
 }
 
 fn identity(emulator: &mut Emulator, motor: u8) -> [u8; 8] {
@@ -190,7 +189,7 @@ fn re_zero_preserves_physical_positions_and_maps_new_commands() {
         emulator.handle(stationary);
         let feedback = emulator.advance(Duration::from_millis(100));
         assert_eq!(feedback.len(), 1);
-        let feedback = parse_feedback(&feedback[0].frame, params).unwrap();
+        let feedback = parse_feedback(&feedback[0], params).unwrap();
         assert!(feedback.position.abs() < 0.001);
         assert!(feedback.velocity.abs() < 0.01);
 

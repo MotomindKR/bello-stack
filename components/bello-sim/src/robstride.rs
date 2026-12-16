@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use robstride_emulator::config::Config;
-use robstride_emulator::emulator::{Emulator, MotorState, ScheduledFrame};
+use robstride_emulator::emulator::{Emulator, MotorState};
 use robstride_protocol::{Frame, MotorParams};
 
 use crate::{Simulation, model::Coordinate};
@@ -114,7 +114,7 @@ impl RobstrideSimulation {
         self.simulation.forward();
     }
 
-    pub fn step(&mut self) -> Result<Vec<(String, ScheduledFrame)>> {
+    pub fn step(&mut self) -> Result<Vec<(String, Frame)>> {
         let mut all_commanded = true;
         for bus in self.buses.values() {
             for binding in &bus.bindings {
@@ -260,7 +260,7 @@ mod tests {
             runtime.handle("vcan-test", frame).unwrap();
         }
         let frames = runtime.step().unwrap();
-        let wire = parse_feedback(&frames[0].1.frame, params).unwrap();
+        let wire = parse_feedback(&frames[0].1, params).unwrap();
         let native = runtime.simulation.actuator_state(0).unwrap();
         assert!((wire.position - native.0 - 0.2).abs() < 0.001);
         assert!((wire.torque - native.2).abs() < 0.01);
