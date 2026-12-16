@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
 use robstride_protocol::{
-    ControlCommand, Feedback, Frame, MotorParams, Request, feedback_frame, frame_target,
-    parse_control, parse_request,
+    ControlCommand, Feedback, FeedbackKind, Frame, MotorParams, Request, feedback_frame,
+    frame_target, parse_control, parse_request,
 };
 
 use crate::config::{Config, DynamicsConfig, FaultAction, ScheduledEvent};
@@ -95,6 +95,7 @@ impl Actuator {
 
     fn feedback(&self) -> Feedback {
         Feedback {
+            kind: FeedbackKind::Reply,
             motor_id: self.id,
             mode_status: self.overrides.mode_status.unwrap_or(
                 if self.enabled && self.impedance_mode {

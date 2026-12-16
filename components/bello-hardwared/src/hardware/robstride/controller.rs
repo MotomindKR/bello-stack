@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::time::{Duration, Instant};
@@ -5,8 +6,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use parking_lot::{Mutex, RwLock, RwLockWriteGuard};
 use robstride_protocol::{
-    ControlCommand, active_report_frame, control_frame, enable_frame, param_write_u8_frame,
-    stop_frame,
+    ControlCommand, FeedbackKind, active_report_frame, control_frame, enable_frame,
+    param_write_u8_frame, stop_frame,
 };
 
 use super::health::{MotorFaultCause, ThermalHealth, classify_feedback};
@@ -38,7 +39,7 @@ pub(crate) struct TimedFeedback {
 
 struct OperatingFeedback {
     since: Instant,
-    confirmed: bool,
+    confirmed: HashSet<FeedbackKind>,
 }
 
 #[derive(Default)]
@@ -293,7 +294,7 @@ impl MotorController {
         let Some(operating) = &state.operating else {
             return false;
         };
-        operating.confirmed
+        !operating.confirmed.is_empty()
             && self.bus.feedback_window() == Some(state.window)
             && state.latched_fault.is_none()
             && self.lifecycle.state().is_online()
@@ -353,7 +354,7 @@ impl MotorController {
             .await_feedback("motor enabled; waiting for fresh operating feedback");
         state.operating = Some(OperatingFeedback {
             since: Instant::now(),
-            confirmed: false,
+            confirmed: HashSet::new(),
         });
         Ok(())
     }
@@ -579,9 +580,10 @@ impl MotorController {
 
         if let Some((cause, detail)) = fault {
             let fault = MotorFault { cause, detail };
-            // A non-running mode can precede the first operating sample after enable.
+            // A non-running mode can precede the first operating sample of each frame kind,
+            // because a report built before enable can arrive after the enable reply.
             if operating.is_some_and(|operating| {
-                cause != MotorFaultCause::ModeStatus || operating.confirmed
+                cause != MotorFaultCause::ModeStatus || operating.confirmed.contains(&value.kind)
             }) {
                 state.latched_fault.get_or_insert_with(|| fault.clone());
             }
@@ -590,7 +592,7 @@ impl MotorController {
             self.check_feedback_age(state);
         } else {
             if let Some(operating) = operating {
-                operating.confirmed = true;
+                operating.confirmed.insert(value.kind);
             }
             state.current_fault = None;
             if value.temperature >= self.spec.health.temperature_warning_c {

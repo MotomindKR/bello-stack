@@ -20,7 +20,8 @@ use bello_hardware_api::{
     RenewLeaseRequest, StartControlRequest, StopControlRequest, WatchTelemetryRequest,
 };
 use robstride_protocol::{
-    ControlCommand, Feedback, Frame, MotorParams, control_frame, feedback_frame, parse_feedback,
+    ControlCommand, Feedback, FeedbackKind, Frame, MotorParams, control_frame, feedback_frame,
+    parse_feedback,
 };
 use socketcan::{CanFrame, CanSocket, EmbeddedFrame, ExtendedId, Frame as _, Socket};
 use support::process::ManagedProcess;
@@ -557,6 +558,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
     let warmup = feedback_frame(
         HOST_ID,
         Feedback {
+            kind: FeedbackKind::Reply,
             motor_id: MOTOR_ID,
             mode_status: 2,
             fault_bits: 0,
@@ -581,6 +583,7 @@ async fn grpc_can_latency_distribution() -> Result<()> {
         let frame = feedback_frame(
             HOST_ID,
             Feedback {
+                kind: FeedbackKind::Reply,
                 motor_id: MOTOR_ID,
                 mode_status: 2,
                 fault_bits: 0,

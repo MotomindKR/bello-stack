@@ -11,8 +11,37 @@ pub struct ControlCommand {
     pub kd: f64,
 }
 
+/// The motor queues replies and reports separately and the bus sends the lower CAN id first, so
+/// frames of one kind arrive in order but the two kinds do not arrive in order with each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeedbackKind {
+    /// Communication type 2, sent in reply to a host command.
+    #[default]
+    Reply,
+    /// Communication type 24, sent periodically while active reporting is on.
+    Report,
+}
+
+impl FeedbackKind {
+    fn of(frame: &Frame) -> Option<Self> {
+        match CommType::from_id(frame.id)? {
+            CommType::MotorFeedback => Some(Self::Reply),
+            CommType::ActiveReport => Some(Self::Report),
+            _ => None,
+        }
+    }
+
+    fn comm_type(self) -> CommType {
+        match self {
+            Self::Reply => CommType::MotorFeedback,
+            Self::Report => CommType::ActiveReport,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Feedback {
+    pub kind: FeedbackKind,
     pub motor_id: u8,
     pub mode_status: u8,
     pub fault_bits: u16,
@@ -144,7 +173,7 @@ pub fn feedback_frame(host: u8, feedback: Feedback, params: MotorParams) -> Fram
         | ((feedback.fault_bits & 0x3f) << 8)
         | feedback.motor_id as u16;
     let direction = params.direction as f64;
-    let mut frame = frame(CommType::MotorFeedback, status, host);
+    let mut frame = frame(feedback.kind.comm_type(), status, host);
     for (offset, value) in [
         (
             0,
@@ -178,23 +207,20 @@ pub fn feedback_frame(host: u8, feedback: Feedback, params: MotorParams) -> Fram
 }
 
 pub fn feedback_motor_id(frame: &Frame) -> Option<u8> {
-    matches!(
-        CommType::from_id(frame.id),
-        Some(CommType::MotorFeedback | CommType::ActiveReport)
-    )
-    .then(|| data_field(frame.id) as u8)
+    FeedbackKind::of(frame).map(|_| data_field(frame.id) as u8)
 }
 
 pub fn parse_feedback(frame: &Frame, params: MotorParams) -> Option<Feedback> {
     if firmware_version_reply(frame).is_some() {
         return None;
     }
-    let motor_id = feedback_motor_id(frame)?;
+    let kind = FeedbackKind::of(frame)?;
     let field = data_field(frame.id);
     let direction = params.direction as f64;
     let read = |offset| u16::from_be_bytes([frame.data[offset], frame.data[offset + 1]]);
     Some(Feedback {
-        motor_id,
+        kind,
+        motor_id: field as u8,
         fault_bits: (field >> 8) & 0x3f,
         mode_status: ((field >> 14) & 3) as u8,
         position: u16_to_float(read(0), params.position_min, params.position_max) * direction,
@@ -266,8 +292,9 @@ mod tests {
     }
 
     #[test]
-    fn feedback_round_trip_preserves_status_and_measurements() {
+    fn feedback_round_trip_preserves_kind_status_and_measurements() {
         let feedback = Feedback {
+            kind: FeedbackKind::Report,
             motor_id: 7,
             mode_status: 2,
             fault_bits: 0x15,
@@ -276,7 +303,10 @@ mod tests {
             torque: -2.0,
             temperature: 63.4,
         };
-        let decoded = parse_feedback(&feedback_frame(0xfd, feedback, params()), params()).unwrap();
+        let frame = feedback_frame(0xfd, feedback, params());
+        assert_eq!(frame.id >> 24, 24);
+        let decoded = parse_feedback(&frame, params()).unwrap();
+        assert_eq!(decoded.kind, FeedbackKind::Report);
         assert_eq!(decoded.motor_id, feedback.motor_id);
         assert_eq!(decoded.mode_status, feedback.mode_status);
         assert_eq!(decoded.fault_bits, feedback.fault_bits);
@@ -311,6 +341,7 @@ mod tests {
         for direction in [-1, 1] {
             let params = MotorParams::for_model("RS_10P", direction).unwrap();
             let decoded = parse_feedback(&wire, params).unwrap();
+            assert_eq!(decoded.kind, FeedbackKind::Reply);
             assert_eq!(decoded.motor_id, 3);
             assert_eq!(decoded.mode_status, 2);
             assert_eq!(decoded.fault_bits, 0);
