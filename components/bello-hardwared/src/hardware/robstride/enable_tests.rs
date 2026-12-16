@@ -14,7 +14,7 @@ use crate::telemetry::Telemetry;
 const HOST: u8 = 0xfd;
 const REPLY: u32 = 2;
 const REPORT: u32 = 24;
-const FEEDBACK_TIMEOUT: Duration = Duration::from_millis(200);
+const FEEDBACK_TIMEOUT: Duration = Duration::from_secs(1);
 
 #[test]
 fn report_built_before_enable_does_not_fault_a_ready_motor() {
@@ -35,7 +35,7 @@ fn report_that_never_shows_the_operating_mode_latches_after_the_feedback_timeout
     // A gap longer than the feedback timeout would restart firmware identification.
     let deadline = Instant::now() + FEEDBACK_TIMEOUT;
     while Instant::now() < deadline {
-        thread::sleep(FEEDBACK_TIMEOUT / 4);
+        thread::sleep(FEEDBACK_TIMEOUT / 50);
         motor.receive(&[(REPORT, 0)]);
     }
     motor.receive(&[(REPORT, 0), (REPLY, 2)]);
