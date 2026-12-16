@@ -169,7 +169,7 @@ fn re_zero_preserves_physical_positions_and_maps_new_commands() {
         };
 
         emulator.handle(param_write_u8_frame(HOST, MOTOR, 0x7005, 0));
-        emulator.handle(enable_frame(HOST, MOTOR));
+        reply(&mut emulator, enable_frame(HOST, MOTOR));
         reply(&mut emulator, control(1.5));
         assert_eq!(version(&mut emulator, MOTOR), [0, 6, 0, 1]);
         emulator.handle(wire(4, 0x0100 | u16::from(HOST), MOTOR, VERSION_QUERY));
@@ -185,7 +185,7 @@ fn re_zero_preserves_physical_positions_and_maps_new_commands() {
         assert_eq!(zeroed.mode_status, 0);
         assert!(zeroed.position.abs() < 0.001);
         let stationary = control(0.);
-        emulator.handle(enable_frame(HOST, MOTOR));
+        reply(&mut emulator, enable_frame(HOST, MOTOR));
         emulator.handle(stationary);
         let feedback = emulator.advance(Duration::from_millis(100));
         assert_eq!(feedback.len(), 1);
@@ -212,7 +212,7 @@ fn re_zero_preserves_physical_positions_and_maps_new_commands() {
 
         reply(&mut emulator, stop);
         reply(&mut emulator, zero);
-        emulator.handle(enable_frame(HOST, MOTOR));
+        reply(&mut emulator, enable_frame(HOST, MOTOR));
         reply(&mut emulator, control(0.));
         assert!((emulator.command(MOTOR).unwrap().unwrap().position - 1.65).abs() < 0.001);
     }
@@ -227,7 +227,7 @@ fn ota_requires_stop_and_uuid_and_handles_retries_and_order() {
     let end = end(3);
     let packets: Vec<_> = IMAGE.chunks(8).map(packet).collect();
 
-    emulator.handle(enable_frame(HOST, MOTOR));
+    reply(&mut emulator, enable_frame(HOST, MOTOR));
     assert_ne!(start(&mut emulator, uuid), 0);
     reply(&mut emulator, stop_frame(HOST, MOTOR, false));
     assert_ne!(ota(&mut emulator, 12, HOST.into(), info).0, 0);
