@@ -14,14 +14,32 @@ use crate::telemetry::Telemetry;
 const HOST: u8 = 0xfd;
 const REPLY: u32 = 2;
 const REPORT: u32 = 24;
+const FEEDBACK_TIMEOUT: Duration = Duration::from_millis(200);
 
 #[test]
-fn report_built_before_enable_does_not_latch_a_fault() {
+fn report_built_before_enable_does_not_fault_a_ready_motor() {
     let motor = EnabledMotor::start((23130, 23131));
-    motor.receive(&[(REPLY, 0), (REPLY, 2), (REPORT, 0), (REPORT, 2)]);
-    let fault = motor.controller.control_fault().map(|fault| fault.detail);
-    assert_eq!(fault, None);
-    assert!(motor.controller.feedback_ready());
+    motor.receive(&[(REPLY, 0), (REPLY, 2)]);
+    motor.assert_ready();
+    motor.receive(&[(REPORT, 0)]);
+    motor.assert_ready();
+    motor.receive(&[(REPORT, 2)]);
+    motor.assert_ready();
+}
+
+#[test]
+fn report_that_never_shows_the_operating_mode_latches_after_the_feedback_timeout() {
+    let motor = EnabledMotor::start((23160, 23161));
+    motor.receive(&[(REPLY, 2), (REPORT, 0)]);
+    motor.assert_ready();
+    // A gap longer than the feedback timeout would restart firmware identification.
+    let deadline = Instant::now() + FEEDBACK_TIMEOUT;
+    while Instant::now() < deadline {
+        thread::sleep(FEEDBACK_TIMEOUT / 4);
+        motor.receive(&[(REPORT, 0)]);
+    }
+    motor.receive(&[(REPORT, 0), (REPLY, 2)]);
+    motor.assert_latched_mode_fault();
 }
 
 #[test]
@@ -51,19 +69,20 @@ impl EnabledMotor {
             daemon_port,
             simulator_port,
         };
-        let mut config: Config = serde_yaml::from_str(
+        let mut config: Config = serde_yaml::from_str(&format!(
             r#"
 simulation: true
 buses:
-  - { name: can, transport: { type: sim, daemon_port: 1, simulator_port: 2 } }
+  - {{ name: can, transport: {{ type: sim, daemon_port: 1, simulator_port: 2 }} }}
 motors:
-  - { name: motor, coordinate: direct_joint, bus: can, id: 1, model: RS_03,
-      limits: { position_min: -1, position_max: 1 },
-      health: { safe_position_min: -1, safe_position_max: 1 } }
+  - {{ name: motor, coordinate: direct_joint, bus: can, id: 1, model: RS_03,
+      limits: {{ position_min: -1, position_max: 1 }},
+      health: {{ safe_position_min: -1, safe_position_max: 1 }} }}
 motor_groups:
-  - { name: test, motors: [motor], feedback_timeout_ms: 2000 }
+  - {{ name: test, motors: [motor], feedback_timeout_ms: {} }}
 "#,
-        )
+            FEEDBACK_TIMEOUT.as_millis()
+        ))
         .unwrap();
         config.buses[0].transport = BusTransportConfig::Sim(sim_bus);
         config.robot_description =
@@ -130,6 +149,12 @@ motor_groups:
                 .feedback()
                 .is_some_and(|sample| sample.value.temperature == temperature)
         });
+    }
+
+    fn assert_ready(&self) {
+        let fault = self.controller.control_fault().map(|fault| fault.detail);
+        assert_eq!(fault, None);
+        assert!(self.controller.feedback_ready());
     }
 
     fn assert_latched_mode_fault(&self) {
