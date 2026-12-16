@@ -130,7 +130,9 @@ motor_groups:
             .feedback()
             .map_or(30.0, |sample| sample.value.temperature);
         for &(comm_type, mode_status) in frames {
-            temperature += 1.0;
+            // Each frame carries a new temperature so the wait below can see it was
+            // handled; cycling keeps it far below the temperature fault limit.
+            temperature = 30.0 + (temperature - 29.0) % 20.0;
             let mut frame = feedback_frame(
                 HOST,
                 Feedback {
