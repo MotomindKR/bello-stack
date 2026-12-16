@@ -308,6 +308,42 @@ impl ReconnectPolicy {
     }
 }
 
+/// The reconnect delay of one device. A session that fails before it has stayed up for the
+/// maximum delay does not count as a recovery, so a device that opens and then fails at once
+/// keeps backing off instead of reopening at the initial delay forever.
+#[derive(Debug)]
+pub(crate) struct Backoff {
+    policy: ReconnectPolicy,
+    failures: u32,
+    opened_at: Option<Instant>,
+}
+
+impl Backoff {
+    pub(crate) fn new(policy: ReconnectPolicy) -> Self {
+        Self {
+            policy,
+            failures: 0,
+            opened_at: None,
+        }
+    }
+
+    pub(crate) fn opened(&mut self) {
+        self.opened_at = Some(Instant::now());
+    }
+
+    pub(crate) fn next_delay(&mut self) -> Duration {
+        if self
+            .opened_at
+            .take()
+            .is_some_and(|opened| opened.elapsed() >= self.policy.maximum_delay)
+        {
+            self.failures = 0;
+        }
+        self.failures = self.failures.saturating_add(1);
+        self.policy.delay(self.failures)
+    }
+}
+
 impl TryFrom<&ReconnectConfig> for ReconnectPolicy {
     type Error = anyhow::Error;
 
@@ -347,6 +383,38 @@ mod tests {
         assert_eq!(policy.delay(1), Duration::from_millis(100));
         assert_eq!(policy.delay(4), Duration::from_millis(800));
         assert_eq!(policy.delay(20), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn backoff_grows_while_sessions_fail_at_once() {
+        let mut backoff = Backoff::new(ReconnectPolicy {
+            initial_delay: Duration::from_millis(100),
+            maximum_delay: Duration::from_secs(1),
+        });
+        let delays: Vec<_> = (0..6)
+            .map(|_| {
+                backoff.opened();
+                backoff.next_delay()
+            })
+            .collect();
+        assert_eq!(
+            delays,
+            [100, 200, 400, 800, 1000, 1000].map(Duration::from_millis)
+        );
+    }
+
+    #[test]
+    fn backoff_resets_after_a_session_that_stayed_up() {
+        let mut backoff = Backoff::new(ReconnectPolicy {
+            initial_delay: Duration::from_millis(1),
+            maximum_delay: Duration::from_millis(20),
+        });
+        for _ in 0..4 {
+            backoff.next_delay();
+        }
+        backoff.opened();
+        thread::sleep(Duration::from_millis(25));
+        assert_eq!(backoff.next_delay(), Duration::from_millis(1));
     }
 
     #[test]

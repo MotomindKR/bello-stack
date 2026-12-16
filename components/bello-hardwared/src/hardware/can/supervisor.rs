@@ -15,7 +15,7 @@ use super::{
     StandardWrite,
 };
 use crate::config::{BusTransportConfig, O6_REPLY_TIMEOUT, O6_TX_PERIOD};
-use crate::hardware::lifecycle::{DeviceLifecycle, wait_for_stop};
+use crate::hardware::lifecycle::{Backoff, DeviceLifecycle, wait_for_stop};
 
 enum Outbound {
     Maintenance(MaintenanceRequest),
@@ -371,15 +371,14 @@ fn prepare_reconnect(
     queues: &BusTxQueues,
     detail: String,
     shutdown: &AtomicBool,
-    failures: &mut u32,
+    backoff: &mut Backoff,
 ) {
     reject_queued(queues, &detail);
     if shutdown.load(Ordering::Acquire) {
         lifecycle.enter_fault(detail);
         return;
     }
-    *failures = failures.saturating_add(1);
-    let delay = spec.reconnect.delay(*failures);
+    let delay = backoff.next_delay();
     lifecycle.begin_reconnect(format!("{detail}; retrying in {} ms", delay.as_millis()));
     warn!(bus=%spec.name, %detail, delay_ms=delay.as_millis(), "CAN bus reconnect scheduled");
     if !wait_for_stop(shutdown, delay) {
