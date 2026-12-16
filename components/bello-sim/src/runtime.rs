@@ -154,7 +154,6 @@ struct BusDevices {
 struct Queues {
     delays: BTreeMap<(String, u8), Duration>,
     commands: BTreeMap<(Instant, u64), (String, Frame)>,
-    feedback: BTreeMap<(Instant, u64), (String, Frame)>,
     sequence: u64,
 }
 
@@ -201,21 +200,6 @@ impl Queues {
             let (_, (bus, frame)) = self.commands.pop_first().unwrap();
             physics.handle(&bus, frame)?;
         }
-        Ok(())
-    }
-
-    fn feedback(
-        &mut self,
-        bus: String,
-        frame: robstride_emulator::emulator::ScheduledFrame,
-        now: Instant,
-    ) -> Result<()> {
-        ensure!(
-            self.feedback.len() < MAX_QUEUE,
-            "feedback delay queue overflow"
-        );
-        let key = (now + frame.delay, self.next_sequence()?);
-        self.feedback.insert(key, (bus, frame.frame));
         Ok(())
     }
 
@@ -524,14 +508,6 @@ pub fn run(run: RunConfig, duration: Option<Duration>) -> Result<()> {
             }
             queues.apply_due(&mut physics, now)?;
             for (bus, frame) in physics.step()? {
-                queues.feedback(bus, frame, now)?;
-            }
-            while queues
-                .feedback
-                .first_key_value()
-                .is_some_and(|((at, _), _)| *at <= now)
-            {
-                let (_, (bus, frame)) = queues.feedback.pop_first().unwrap();
                 endpoints[&bus].endpoint.write(WireFrame::Extended(frame))?;
             }
             if let (Some(imu), Some(serial)) = (&config.imu, &mut serial) {

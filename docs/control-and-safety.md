@@ -296,7 +296,7 @@ Motor health considers:
 | Reported fault bits | Any nonzero motor fault bit triggers a fault immediately |
 | Temperature | Warning changes online detail; the maximum threshold latches an over-temperature fault |
 | Safe feedback position | A measured position outside the configured health range faults |
-| Mode status | While operating feedback is expected, a non-running mode faults |
+| Mode status | While operating feedback is expected, a non-running mode latches a fault. A frame kind (command reply or periodic report) that has not yet shown the running mode may still carry a mode from before enable, so its mode is ignored until one feedback timeout after the motor first shows the running mode |
 
 Reported fault bits take precedence over thermal, safe-position, and mode
 classification for the same sample. Communication and stale-feedback checks

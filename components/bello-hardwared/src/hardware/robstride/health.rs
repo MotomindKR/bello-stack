@@ -1,5 +1,7 @@
 use std::time::{Duration, Instant};
 
+use robstride_protocol::FeedbackKind;
+
 use super::{Feedback, MotorSpec};
 
 const RUNNING_MODE_STATUS: u8 = 2;
@@ -82,10 +84,14 @@ pub(super) fn classify_feedback(
             ),
         ))
     } else if expecting_operating_feedback && value.mode_status != RUNNING_MODE_STATUS {
+        let frame = match value.kind {
+            FeedbackKind::Reply => "command reply",
+            FeedbackKind::Report => "periodic report",
+        };
         Some((
             MotorFaultCause::ModeStatus,
             format!(
-                "motor reported mode status {} while operating status {} was expected",
+                "motor reported mode status {} in a {frame} while operating status {} was expected",
                 value.mode_status, RUNNING_MODE_STATUS
             ),
         ))

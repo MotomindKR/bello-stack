@@ -1,4 +1,6 @@
 mod controller;
+#[cfg(test)]
+mod enable_tests;
 mod firmware;
 mod health;
 mod manager;

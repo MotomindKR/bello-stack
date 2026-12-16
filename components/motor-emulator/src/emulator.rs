@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, ensure};
 use robstride_protocol::{
-    ControlCommand, Feedback, Frame, MotorParams, Request, feedback_frame, frame_target,
-    parse_control, parse_request,
+    ControlCommand, Feedback, FeedbackKind, Frame, MotorParams, Request, feedback_frame,
+    frame_target, parse_control, parse_request,
 };
 
 use crate::config::{Config, DynamicsConfig, FaultAction, ScheduledEvent};
@@ -15,11 +15,11 @@ const IMPEDANCE_RUN_MODE: u8 = 0;
 const RUNNING_MODE_STATUS: u8 = 2;
 const ENABLED_NOT_RUNNING_MODE_STATUS: u8 = 1;
 const MAX_FEEDBACK_FRAMES_PER_ADVANCE: usize = 8_192;
+const MAX_QUEUED_FRAMES: usize = 65_536;
 
-#[derive(Clone, Copy, Debug)]
-pub struct ScheduledFrame {
-    pub delay: Duration,
-    pub frame: Frame,
+struct QueuedFrame {
+    due: Duration,
+    frame: Frame,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -93,8 +93,9 @@ impl Actuator {
         }
     }
 
-    fn feedback(&self) -> Feedback {
+    fn feedback(&self, kind: FeedbackKind) -> Feedback {
         Feedback {
+            kind,
             motor_id: self.id,
             mode_status: self.overrides.mode_status.unwrap_or(
                 if self.enabled && self.impedance_mode {
@@ -142,13 +143,15 @@ pub struct Emulator {
     events: VecDeque<ScheduledEvent>,
     random_state: u64,
     status_reports: Vec<u8>,
-    maintenance_replies: Vec<ScheduledFrame>,
+    maintenance_replies: Vec<Frame>,
+    transmit_queue: Vec<QueuedFrame>,
 }
 
 impl Emulator {
     /// Clear active control without rewinding transport time or fault schedules.
     pub fn disarm(&mut self) {
         self.status_reports.clear();
+        self.transmit_queue.clear();
         for actuator in self.actuators.values_mut() {
             actuator.enabled = false;
             actuator.command = None;
@@ -197,6 +200,7 @@ impl Emulator {
             random_state: 0x4d595df4d0f33173,
             status_reports: Vec::new(),
             maintenance_replies: Vec::new(),
+            transmit_queue: Vec::new(),
         })
     }
 
@@ -219,10 +223,7 @@ impl Emulator {
                 .maintenance
                 .reply(self.host_id, motor_id, !actuator.enabled, frame)
         {
-            self.maintenance_replies.push(ScheduledFrame {
-                delay: Duration::ZERO,
-                frame: reply,
-            });
+            self.maintenance_replies.push(reply);
             return;
         }
         if frame.id >> 24 == 6
@@ -240,6 +241,7 @@ impl Emulator {
                 if host_id == self.host_id && !actuator.maintenance.updating() =>
             {
                 actuator.enabled = true;
+                self.status_reports.push(motor_id);
             }
             Some(Request::Stop { clear_fault, .. }) if field == u16::from(self.host_id) => {
                 actuator.enabled = false;
@@ -254,23 +256,27 @@ impl Emulator {
             }) if host_id == self.host_id => {
                 actuator.active_reporting = enabled;
                 actuator.next_feedback = self.elapsed;
+                self.status_reports.push(motor_id);
             }
             Some(Request::ParamWriteU8 {
                 host_id,
-                index: RUN_MODE_INDEX,
+                index,
                 value,
                 ..
             }) if host_id == self.host_id => {
-                actuator.impedance_mode = value == IMPEDANCE_RUN_MODE;
-                if !actuator.impedance_mode {
-                    actuator.command = None;
+                if index == RUN_MODE_INDEX {
+                    actuator.impedance_mode = value == IMPEDANCE_RUN_MODE;
+                    if !actuator.impedance_mode {
+                        actuator.command = None;
+                    }
                 }
+                self.status_reports.push(motor_id);
             }
             _ => {}
         }
     }
 
-    pub fn advance(&mut self, elapsed: Duration) -> Vec<ScheduledFrame> {
+    pub fn advance(&mut self, elapsed: Duration) -> Vec<Frame> {
         for actuator in self.actuators.values_mut() {
             actuator.step(elapsed, &self.dynamics);
         }
@@ -307,9 +313,9 @@ impl Emulator {
         Ok(())
     }
 
-    /// Schedule protocol feedback after an external physics engine updates motor state.
+    /// Return the frames due on the bus after an external physics engine updates motor state.
     /// Does not advance the simplified first-order actuator dynamics.
-    pub fn advance_feedback(&mut self, elapsed: Duration) -> Vec<ScheduledFrame> {
+    pub fn advance_feedback(&mut self, elapsed: Duration) -> Vec<Frame> {
         self.elapsed += elapsed;
         while self
             .events
@@ -334,7 +340,7 @@ impl Emulator {
                 && !actuator.overrides.drop_feedback
             {
                 reports.push((
-                    actuator.feedback(),
+                    actuator.feedback(FeedbackKind::Reply),
                     actuator.params,
                     actuator.overrides.feedback_delay,
                     actuator.overrides.feedback_jitter,
@@ -352,7 +358,7 @@ impl Emulator {
                 feedback_steps += 1;
                 if !actuator.overrides.drop_feedback {
                     reports.push((
-                        actuator.feedback(),
+                        actuator.feedback(FeedbackKind::Report),
                         actuator.params,
                         actuator.overrides.feedback_delay,
                         actuator.overrides.feedback_jitter,
@@ -369,13 +375,32 @@ impl Emulator {
                 actuator.next_feedback = self.elapsed + self.feedback_period;
             }
         }
+        let mut dropped = 0_usize;
         for (feedback, params, delay, jitter) in reports {
+            if self.transmit_queue.len() >= MAX_QUEUED_FRAMES {
+                dropped += 1;
+                continue;
+            }
             let jitter = self.random_delay(jitter);
-            due.push(ScheduledFrame {
-                delay: delay + jitter,
+            self.transmit_queue.push(QueuedFrame {
+                due: self.elapsed + delay + jitter,
                 frame: feedback_frame(self.host_id, feedback, params),
             });
         }
+        if dropped != 0 {
+            tracing::warn!(
+                dropped,
+                limit = MAX_QUEUED_FRAMES,
+                "delayed feedback queue full"
+            );
+        }
+        let (mut released, queued) = std::mem::take(&mut self.transmit_queue)
+            .into_iter()
+            .partition::<Vec<_>, _>(|queued| queued.due <= self.elapsed);
+        self.transmit_queue = queued;
+        // CAN arbitration sends the lowest identifier first, so a reply overtakes an older report.
+        released.sort_by_key(|queued| queued.frame.id);
+        due.extend(released.into_iter().map(|queued| queued.frame));
         due
     }
 
@@ -441,7 +466,7 @@ mod tests {
             },
         ));
         let frames = emulator.advance(Duration::from_millis(20));
-        let feedback = parse_feedback(&frames.last().unwrap().frame, params).unwrap();
+        let feedback = parse_feedback(frames.last().unwrap(), params).unwrap();
         assert_eq!(feedback.mode_status, 2);
         assert!(feedback.position > 0.0);
     }
@@ -478,15 +503,18 @@ mod tests {
         assert!(emulator.advance(Duration::from_millis(10)).is_empty());
         let frames = emulator.advance(Duration::from_millis(10));
         assert!(!frames.is_empty());
-        assert_eq!(
-            parse_feedback(&frames[0].frame, params).unwrap().fault_bits,
-            3
-        );
+        assert_eq!(parse_feedback(&frames[0], params).unwrap().fault_bits, 3);
     }
 
     #[test]
     fn requests_for_another_host_are_ignored() {
         let mut emulator = Emulator::new(config(Vec::new())).unwrap();
+        emulator.handle(param_write_u8_frame(
+            0xfc,
+            1,
+            RUN_MODE_INDEX,
+            IMPEDANCE_RUN_MODE,
+        ));
         emulator.handle(enable_frame(0xfc, 1));
         emulator.handle(active_report_frame(0xfc, 1, true));
         assert!(emulator.advance(Duration::from_millis(20)).is_empty());
@@ -509,11 +537,8 @@ mod tests {
         emulator.handle(active_report_frame(0xfd, 1, true));
         emulator.handle(param_write_u8_frame(0xfd, 1, RUN_MODE_INDEX, 1));
         emulator.handle(enable_frame(0xfd, 1));
-        let feedback = parse_feedback(
-            &emulator.advance(Duration::from_millis(10))[0].frame,
-            params,
-        )
-        .unwrap();
+        let feedback =
+            parse_feedback(&emulator.advance(Duration::from_millis(10))[0], params).unwrap();
         assert_eq!(feedback.mode_status, ENABLED_NOT_RUNNING_MODE_STATUS);
 
         emulator.handle(param_write_u8_frame(
@@ -522,11 +547,8 @@ mod tests {
             RUN_MODE_INDEX,
             IMPEDANCE_RUN_MODE,
         ));
-        let feedback = parse_feedback(
-            &emulator.advance(Duration::from_millis(10))[0].frame,
-            params,
-        )
-        .unwrap();
+        let feedback =
+            parse_feedback(&emulator.advance(Duration::from_millis(10))[0], params).unwrap();
         assert_eq!(feedback.mode_status, RUNNING_MODE_STATUS);
     }
 
@@ -542,7 +564,9 @@ mod tests {
         ));
         emulator.handle(enable_frame(0xfd, 1));
         emulator.handle(active_report_frame(0xfd, 1, false));
-        assert!(emulator.advance(Duration::from_millis(20)).is_empty());
+        let replies = emulator.advance(Duration::from_millis(20));
+        assert_eq!(replies.len(), 3);
+        assert!(replies.iter().all(|frame| frame.id >> 24 == 2));
         emulator.handle(control_frame(
             params,
             ControlCommand {
@@ -555,15 +579,44 @@ mod tests {
         ));
         let frames = emulator.advance(Duration::from_millis(1));
         assert_eq!(frames.len(), 1);
-        assert_eq!(
-            parse_feedback(&frames[0].frame, params)
-                .unwrap()
-                .mode_status,
-            2
-        );
+        assert_eq!(parse_feedback(&frames[0], params).unwrap().mode_status, 2);
         assert!(emulator.advance(Duration::from_millis(20)).is_empty());
         emulator.handle(active_report_frame(0xfd, 1, true));
-        assert!(!emulator.advance(Duration::from_millis(10)).is_empty());
+        let frames = emulator.advance(Duration::from_millis(10));
+        assert!(frames.iter().any(|frame| frame.id >> 24 == 24));
+    }
+
+    #[test]
+    fn enable_reply_overtakes_a_report_queued_before_enable() {
+        let events = vec![ScheduledEvent {
+            at_ms: 0,
+            actuator_id: 1,
+            action: FaultAction::SetFeedbackDelay { delay_ms: 5 },
+        }];
+        let mut emulator = Emulator::new(config(events)).unwrap();
+        let params = MotorParams::for_model("RS_03", 1).unwrap();
+        emulator.handle(param_write_u8_frame(
+            0xfd,
+            1,
+            RUN_MODE_INDEX,
+            IMPEDANCE_RUN_MODE,
+        ));
+        emulator.handle(active_report_frame(0xfd, 1, true));
+        assert!(emulator.advance(Duration::ZERO).is_empty());
+        emulator.handle(enable_frame(0xfd, 1));
+        assert!(emulator.advance(Duration::ZERO).is_empty());
+
+        let frames: Vec<_> = emulator
+            .advance(Duration::from_millis(5))
+            .iter()
+            .map(|frame| {
+                let feedback = parse_feedback(frame, params).unwrap();
+                (frame.id >> 24, feedback.mode_status)
+            })
+            .collect();
+        // A Milly arm answers the same way. The RUN_MODE write and the active-report request get
+        // mode-0 replies, then enable gets a mode-2 reply.
+        assert_eq!(frames, [(2, 0), (2, 0), (2, RUNNING_MODE_STATUS), (24, 0)]);
     }
 
     #[test]
@@ -571,6 +624,7 @@ mod tests {
         let mut emulator = Emulator::new(config(Vec::new())).unwrap();
         emulator.handle(active_report_frame(0xfd, 1, true));
         let frames = emulator.advance(Duration::from_secs(1_000));
-        assert_eq!(frames.len(), MAX_FEEDBACK_FRAMES_PER_ADVANCE);
+        let reports = frames.iter().filter(|frame| frame.id >> 24 == 24).count();
+        assert_eq!(reports, MAX_FEEDBACK_FRAMES_PER_ADVANCE);
     }
 }

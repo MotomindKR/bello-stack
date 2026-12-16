@@ -24,6 +24,9 @@ mod hands;
 #[path = "sim_can/configuration.rs"]
 mod configuration;
 
+#[path = "sim_can/enable_order.rs"]
+mod enable_order;
+
 #[path = "sim_can/model_identity.rs"]
 mod model_identity;
 

@@ -1,7 +1,7 @@
 use std::io::Write;
 
 use bello_sim_can::{SimBus, SimSocket};
-use robstride_protocol::{Feedback, Frame, Request, feedback_frame, parse_request};
+use robstride_protocol::{Feedback, FeedbackKind, Frame, Request, feedback_frame, parse_request};
 
 use super::*;
 use crate::config::{BusTransportConfig, Config};
@@ -64,6 +64,7 @@ runtime:
     wait_for_monitoring_request(&second_peer);
 
     let feedback = |velocity| Feedback {
+        kind: FeedbackKind::Reply,
         motor_id: 1,
         position: 0.0,
         velocity,

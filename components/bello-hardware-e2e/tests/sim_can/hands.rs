@@ -78,7 +78,7 @@ async fn emulate(
             pending_reply = None;
         }
         for feedback in arm.advance(now - last) {
-            socket.send(feedback.frame)?;
+            socket.send(feedback)?;
         }
         last = now;
         sleep(Duration::from_millis(1)).await;

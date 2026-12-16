@@ -1,5 +1,3 @@
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -10,38 +8,7 @@ use socketcan::{CanFrame, CanSocket, EmbeddedFrame, ExtendedId, Frame as _, Sock
 use std::io;
 
 use crate::config::{CanInterface, Config};
-use crate::emulator::{Emulator, ScheduledFrame};
-
-struct PendingFrame {
-    transmit_at: Instant,
-    sequence: u64,
-    frame: Frame,
-}
-
-impl PartialEq for PendingFrame {
-    fn eq(&self, other: &Self) -> bool {
-        self.transmit_at == other.transmit_at && self.sequence == other.sequence
-    }
-}
-
-impl Eq for PendingFrame {}
-
-impl PartialOrd for PendingFrame {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for PendingFrame {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .transmit_at
-            .cmp(&self.transmit_at)
-            .then_with(|| other.sequence.cmp(&self.sequence))
-    }
-}
-
-const MAX_PENDING_FRAMES: usize = 65_536;
+use crate::emulator::Emulator;
 
 enum Socket {
     Sim(SimSocket),
@@ -110,8 +77,6 @@ pub fn run(config: Config) -> Result<()> {
     tracing::info!(%interface, actuator_count, "Robstride emulator online");
     let mut emulator = Emulator::new(config)?;
     let mut last_step = Instant::now();
-    let mut pending = BinaryHeap::<PendingFrame>::new();
-    let mut next_sequence = 0_u64;
 
     loop {
         match socket.read() {
@@ -130,32 +95,8 @@ pub fn run(config: Config) -> Result<()> {
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(last_step);
         last_step = now;
-        let mut dropped = 0_usize;
-        for ScheduledFrame { delay, frame } in emulator.advance(elapsed) {
-            if pending.len() >= MAX_PENDING_FRAMES {
-                dropped += 1;
-                continue;
-            }
-            pending.push(PendingFrame {
-                transmit_at: now + delay,
-                sequence: next_sequence,
-                frame,
-            });
-            next_sequence = next_sequence.wrapping_add(1);
-        }
-        if dropped != 0 {
-            tracing::warn!(
-                dropped,
-                limit = MAX_PENDING_FRAMES,
-                "delayed feedback queue full"
-            );
-        }
-
-        while pending.peek().is_some_and(|frame| frame.transmit_at <= now) {
-            let pending_frame = pending.pop().expect("peeked pending frame");
-            socket
-                .write(pending_frame.frame)
-                .context("writing CAN frame")?;
+        for frame in emulator.advance(elapsed) {
+            socket.write(frame).context("writing CAN frame")?;
         }
     }
 }

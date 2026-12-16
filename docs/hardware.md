@@ -201,7 +201,11 @@ Valid feedback is checked for:
 - nonzero motor-reported fault bits;
 - temperature warning and over-temperature fault;
 - position outside the configured safe feedback range;
-- non-operating mode status while operating feedback is expected; and
+- non-operating mode status while operating feedback is expected. A command
+  reply and a periodic report come from separate mailboxes, so a report built
+  before enable can follow the enable reply. A frame kind's mode counts once
+  that kind has shown the operating mode, or one feedback timeout after any
+  kind first showed it; and
 - staleness relative to `feedback_timeout_ms`.
 
 Temperature warning is a lifecycle detail, not a fault. At the maximum

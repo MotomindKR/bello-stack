@@ -10,7 +10,7 @@ use bello_hardware_api::{
 };
 use bello_hardware_client::{CommandFrame, ControlOptions, CoordinateTarget, Robot};
 #[cfg(unix)]
-use robstride_protocol::{Feedback, Frame, MotorParams, feedback_frame};
+use robstride_protocol::{Feedback, FeedbackKind, Frame, MotorParams, feedback_frame};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
@@ -119,6 +119,7 @@ pub async fn queued_feedback_keeps_its_age(
         feedback_frame(
             253,
             Feedback {
+                kind: FeedbackKind::Reply,
                 motor_id,
                 mode_status: 2,
                 fault_bits: 0,
