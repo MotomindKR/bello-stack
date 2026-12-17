@@ -8,6 +8,7 @@ use robstride_protocol::{Feedback, Frame, Request, feedback_frame, parse_request
 use super::{MotorController, MotorFaultCause, MotorManager};
 use crate::config::{BusTransportConfig, Config, ResolvedTopology};
 use crate::domain::MotorName;
+use crate::domain::{DeviceState, TelemetryPayload};
 use crate::hardware::can::BusManager;
 use crate::telemetry::Telemetry;
 
@@ -56,9 +57,39 @@ fn reply_that_leaves_the_operating_mode_latches_a_fault() {
     motor.assert_latched_mode_fault();
 }
 
+#[test]
+fn motor_held_outside_its_safe_range_publishes_each_excursion_once() {
+    let motor = EnabledMotor::start((23170, 23171));
+    let mut events = motor.telemetry.subscribe();
+    for step in 0..20 {
+        motor.receive_at(&[(REPORT, 2)], 1.2 + f64::from(step) * 0.01);
+    }
+    motor.receive_at(&[(REPORT, 2)], 0.0);
+    motor.receive_at(&[(REPORT, 2)], -1.3);
+    let mut faults = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let TelemetryPayload::Health(health) = event.payload
+            && health.component == "motor/motor"
+            && health.status.state == DeviceState::Fault
+        {
+            faults.push(health.status.detail);
+        }
+    }
+    assert_eq!(faults.len(), 2, "one fault per excursion: {faults:?}");
+    assert!(
+        faults[0].starts_with("feedback position 1.19"),
+        "{faults:?}"
+    );
+    assert!(
+        faults[1].starts_with("feedback position -1.30"),
+        "{faults:?}"
+    );
+}
+
 struct EnabledMotor {
     controller: MotorController,
     simulator: SimSocket,
+    telemetry: Telemetry,
     _motors: MotorManager,
     _buses: BusManager,
 }
@@ -94,11 +125,12 @@ motor_groups:
             .set_read_timeout(Some(Duration::from_secs(2)))
             .unwrap();
         let buses = BusManager::start(&topology, telemetry.clone()).unwrap();
-        let motors = MotorManager::start(&topology, &buses, telemetry).unwrap();
+        let motors = MotorManager::start(&topology, &buses, telemetry.clone()).unwrap();
         let controller = motors.controller(&MotorName::from("motor")).unwrap();
         let motor = Self {
             controller,
             simulator,
+            telemetry,
             _motors: motors,
             _buses: buses,
         };
@@ -125,6 +157,10 @@ motor_groups:
     // Sends one frame per (communication type, mode status) pair and waits
     // until the controller has handled the last one.
     fn receive(&self, frames: &[(u32, u8)]) {
+        self.receive_at(frames, 0.0);
+    }
+
+    fn receive_at(&self, frames: &[(u32, u8)], position: f64) {
         let mut temperature = self
             .controller
             .feedback()
@@ -139,6 +175,7 @@ motor_groups:
                     motor_id: 1,
                     mode_status,
                     temperature,
+                    position,
                     ..Feedback::default()
                 },
                 self.controller.spec.params,
