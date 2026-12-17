@@ -13,7 +13,7 @@ use super::{
     BusSpec, BusTxQueues, FrameSinks, FrameWriter, prepare_reconnect, reject_queued, run_tx,
 };
 use crate::domain::BusName;
-use crate::hardware::lifecycle::DeviceLifecycle;
+use crate::hardware::lifecycle::{Backoff, DeviceLifecycle};
 
 pub(super) trait BlockingSocket: Sized + Send + 'static {
     type Writer: FrameWriter + Send + 'static;
@@ -29,12 +29,12 @@ pub(super) fn run<S: BlockingSocket>(
     lifecycle: DeviceLifecycle,
     shutdown: Arc<AtomicBool>,
 ) {
-    let mut failures = 0_u32;
+    let mut backoff = Backoff::new(spec.reconnect);
     lifecycle.mark_connecting(format!("opening {}", spec.transport.label()));
     while !shutdown.load(Ordering::Acquire) {
         match S::open_pair(&spec) {
             Ok((writer, reader)) => {
-                failures = 0;
+                backoff.opened();
                 queues.access.connected(None);
                 lifecycle.mark_online(format!("{} online", spec.transport.label()));
                 if let Err(detail) = run_session(writer, reader, &spec, &queues, &frames, &shutdown)
@@ -42,7 +42,7 @@ pub(super) fn run<S: BlockingSocket>(
                     if shutdown.load(Ordering::Acquire) {
                         break;
                     }
-                    prepare_reconnect(&spec, &lifecycle, &queues, detail, &shutdown, &mut failures);
+                    prepare_reconnect(&spec, &lifecycle, &queues, detail, &shutdown, &mut backoff);
                 }
             }
             Err(error) => prepare_reconnect(
@@ -51,7 +51,7 @@ pub(super) fn run<S: BlockingSocket>(
                 &queues,
                 error.to_string(),
                 &shutdown,
-                &mut failures,
+                &mut backoff,
             ),
         }
     }

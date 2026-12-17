@@ -13,7 +13,7 @@ use super::{
     prepare_reconnect, reject_queued, run_tx,
 };
 use crate::config::BusTransportConfig;
-use crate::hardware::lifecycle::DeviceLifecycle;
+use crate::hardware::lifecycle::{Backoff, DeviceLifecycle};
 use bello_sim_can::WireFrame;
 
 const TRANSFER_TIMEOUT: Duration = Duration::from_millis(50);
@@ -33,19 +33,19 @@ pub(super) fn run(
             return;
         }
     };
-    let mut failures = 0;
+    let mut backoff = Backoff::new(spec.reconnect);
     lifecycle.mark_connecting(format!("opening {}", spec.transport.label()));
     while !shutdown.load(Ordering::Acquire) {
         let result = runtime.block_on(async {
             let socket = connect(&spec).await?;
-            failures = 0;
+            backoff.opened();
             run_session(socket, &spec, &queues, &frames, &shutdown, &lifecycle).await
         });
         if shutdown.load(Ordering::Acquire) {
             break;
         }
         if let Err(detail) = result {
-            prepare_reconnect(&spec, &lifecycle, &queues, detail, &shutdown, &mut failures);
+            prepare_reconnect(&spec, &lifecycle, &queues, detail, &shutdown, &mut backoff);
         }
     }
     reject_queued(&queues, "GS-USB supervisor stopped");

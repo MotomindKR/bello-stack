@@ -11,7 +11,7 @@ use tracing::warn;
 
 use super::{OutboundBytes, SerialChunk, SerialSpec};
 use crate::domain::SerialDeviceName;
-use crate::hardware::lifecycle::{DeviceLifecycle, wait_for_stop};
+use crate::hardware::lifecycle::{Backoff, DeviceLifecycle, wait_for_stop};
 
 pub(super) fn run(
     spec: SerialSpec,
@@ -22,12 +22,12 @@ pub(super) fn run(
     lifecycle: DeviceLifecycle,
     stop: Arc<AtomicBool>,
 ) {
-    let mut failures = 0_u32;
+    let mut backoff = Backoff::new(spec.reconnect);
     lifecycle.mark_connecting(format!("opening serial port {}", spec.port));
     while !stop.load(Ordering::Acquire) {
         let detail = match open_port(&spec) {
             Ok(port) => {
-                failures = 0;
+                backoff.opened();
                 while reconnect.try_recv().is_ok() {}
                 lifecycle.mark_online(format!("serial port {} online", spec.port));
                 match run_session(port, &outbound, &chunks, &reconnect, &stop, &spec.name) {
@@ -53,8 +53,7 @@ pub(super) fn run(
         }
         reject_outbound(&outbound, &detail);
         clear_chunks(&chunk_queue);
-        failures = failures.saturating_add(1);
-        let delay = spec.reconnect.delay(failures);
+        let delay = backoff.next_delay();
         lifecycle.begin_reconnect(format!("{detail}; retrying in {} ms", delay.as_millis()));
         warn!(device=%spec.name, %detail, delay_ms=delay.as_millis(), "serial reconnect scheduled");
         if wait_for_stop(&stop, delay) {
