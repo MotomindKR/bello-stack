@@ -57,16 +57,19 @@ def _read_state_frame(
 
     deadline = time.monotonic() + (robot._rpc_timeout if timeout is None else timeout)
     request_started_ns = time.monotonic_ns()
-    cause: grpc.RpcError | None = None
+    # Text, not the RpcError: a kept error and this frame would reference each other, leaving
+    # a cycle per timed-out read for the garbage collector to free with every thread paused.
+    last_refusal = ""
     while (remaining := deadline - time.monotonic()) > 0.0:
         try:
             response = robot._stub.GetStateFrame(request, timeout=remaining)
         except grpc.RpcError as error:
-            cause = error
-            if error.code() == grpc.StatusCode.DEADLINE_EXCEEDED:
-                break
-            if error.code() != grpc.StatusCode.FAILED_PRECONDITION:
+            code = error.code()
+            if code not in (grpc.StatusCode.DEADLINE_EXCEEDED, grpc.StatusCode.FAILED_PRECONDITION):
                 raise rpc_error("get state frame", error) from error
+            last_refusal = f"{code.name}: {error.details()}"
+            if code == grpc.StatusCode.DEADLINE_EXCEEDED:
+                break
             time.sleep(min(_STATE_FRAME_RETRY_SECONDS, max(0.0, deadline - time.monotonic())))
         else:
             received_ns = time.monotonic_ns()
@@ -77,7 +80,8 @@ def _read_state_frame(
                 received_monotonic_ns=received_ns,
                 round_trip_ns=max(0, received_ns - request_started_ns),
             )
-    raise TimeoutError("timed out waiting for complete hardware state") from cause
+    detail = f" (last reply {last_refusal})" if last_refusal else ""
+    raise TimeoutError(f"timed out waiting for complete hardware state{detail}")
 
 
 def _decode_frame(

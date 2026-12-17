@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import gc
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -637,6 +639,27 @@ def test_state_frame_cache_wait_honors_timeout(
         pytest.raises(TimeoutError, match="complete hardware state"),
     ):
         robot.state_frame(groups=(robot.group("leg"),), imus=("body",), timeout=0.001)
+
+
+def test_timed_out_state_frame_leaves_no_reference_cycles(
+    hardware_server: RunningServer,
+) -> None:
+    hardware_server.service.state_frame_incomplete_count = 1_000
+    with Robot.connect(hardware_server.endpoint) as robot:
+        group = robot.group("leg")
+        gc.collect()
+        gc.set_debug(gc.DEBUG_SAVEALL)
+        try:
+            for _ in range(3):
+                with contextlib.suppress(TimeoutError):
+                    robot.state_frame(groups=(group,), imus=("body",), timeout=0.05)
+            gc.collect()
+            leaked = [item for item in gc.garbage if isinstance(item, grpc.RpcError)]
+        finally:
+            gc.set_debug(0)
+            gc.garbage.clear()
+
+    assert leaked == []
 
 
 def test_state_frame_transport_unavailable_is_not_retried(
