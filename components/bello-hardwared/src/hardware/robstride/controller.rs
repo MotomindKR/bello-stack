@@ -18,7 +18,7 @@ use crate::domain::{DeviceStatus, GroupName, ImpedanceCommand, MotorTelemetry, T
 use crate::hardware::can::{
     BusError, BusHandle, CanFrame, FeedbackWindow, PendingBatch, PeriodicControl,
 };
-use crate::hardware::lifecycle::DeviceLifecycle;
+use crate::hardware::lifecycle::{DeviceLifecycle, DeviceState};
 use crate::telemetry::Telemetry;
 
 const RUN_MODE_INDEX: u16 = 0x7005;
@@ -424,8 +424,18 @@ impl MotorController {
         target == self.bus.spec.host_id
     }
 
+    /// Publishes a fault when it starts, not on every frame that still shows it: a detail such
+    /// as the feedback position changes with each frame, and republishing it would flood the
+    /// health stream for as long as the motor stays faulted.
     fn mark_fault(&self, state: &mut FeedbackState, fault: MotorFault) {
-        self.lifecycle.enter_fault(fault.detail.clone());
+        let ongoing = self.lifecycle.state() == DeviceState::Fault
+            && state
+                .current_fault
+                .as_ref()
+                .is_some_and(|current| current.cause == fault.cause);
+        if !ongoing {
+            self.lifecycle.enter_fault(fault.detail.clone());
+        }
         state.current_fault = Some(fault);
     }
 
